@@ -25,6 +25,7 @@
 #import "App/About/About.h"
 #import "App/Donate/Donate.h"
 #import "Pages.h"
+#import "PrismHeroHeader.h"
 
 static const CGFloat kRowHeight = 56;
 static char kRowKey, kInsetKey;
@@ -76,7 +77,9 @@ static UIViewController *modSettingsPage(void) {
             mod,
         ]),
     ]];
-    return [[SGModPage alloc] initWithTitle:@"Prism" intro:nil sections:sections footer:nil];
+    SGModPage *page = [[SGModPage alloc] initWithTitle:@"Prism" intro:nil sections:sections footer:nil];
+    page.headerView = [[SGPrismHeroHeader alloc] initWithFrame:CGRectZero];
+    return page;
 }
 
 #pragma mark - row in the settings list and the side drawer

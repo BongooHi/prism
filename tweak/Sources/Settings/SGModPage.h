@@ -48,6 +48,10 @@
 @end
 
 @interface SGModPage : SGPage
+// Optional hero header view placed above the first section (replaces intro when set).
+// While the hero is visible at the top of the table, the navigation bar title stays hidden and
+// fades in smoothly once the user scrolls past the hero.
+@property (nonatomic, strong) UIView *headerView;
 - (instancetype)initWithTitle:(NSString *)title intro:(NSString *)intro sections:(NSArray<SGModSection *> *)sections footer:(NSString *)footer;
 @end
 

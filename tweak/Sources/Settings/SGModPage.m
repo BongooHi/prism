@@ -413,6 +413,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     NSArray<NSArray<SGModRow *> *> *_shown;   // each section's rows that show now (SGModRow.visible)
     UIView *_intro;
     UIView *_footer;
+    UILabel *_navTitleLabel;
     NSTimer *_ticker;
     BOOL _live;
 }
@@ -484,19 +485,54 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.tableView.tableHeaderView = _intro;
+    if (self.headerView) {
+        self.tableView.tableHeaderView = self.headerView;
+        UILabel *label = [UILabel new];
+        label.text = self.title;
+        label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        label.textColor = UIColor.whiteColor;
+        [label sizeToFit];
+        label.alpha = 0;
+        _navTitleLabel = label;
+        self.navigationItem.titleView = label;
+    } else {
+        self.tableView.tableHeaderView = _intro;
+    }
     self.tableView.tableFooterView = _footer;
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    if (_intro) SGFitNote(self.tableView, _intro, 24, 0);
+    if (self.headerView) {
+        CGFloat width = self.tableView.bounds.size.width;
+        if (width > 0 && fabs(self.headerView.bounds.size.width - width) > 0.5) {
+            CGFloat height = [self.headerView sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height;
+            if (height <= 0) height = self.headerView.bounds.size.height;
+            self.headerView.frame = CGRectMake(0, 0, width, height);
+            self.tableView.tableHeaderView = self.headerView;
+        }
+    } else if (_intro) {
+        SGFitNote(self.tableView, _intro, 24, 0);
+    }
     if (_footer) SGFitNote(self.tableView, _footer, 16, 24);
+}
+
+- (void)updateNavTitleAlpha {
+    if (!_navTitleLabel || !self.headerView) return;
+    CGFloat offset = self.tableView.contentOffset.y + self.tableView.adjustedContentInset.top;
+    CGFloat threshold = MAX(36, self.headerView.bounds.size.height * 0.55);
+    CGFloat alpha = MIN(1, MAX(0, (offset - threshold * 0.45) / (threshold * 0.55)));
+    _navTitleLabel.alpha = alpha;
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    [self updateNavTitleAlpha];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     SGInsetForBars(self.tableView);
+    [self updateNavTitleAlpha];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
