@@ -271,13 +271,105 @@ static UIColor *tintOf(CGImageRef image, UIColor *surface) {
     return [UIColor colorWithRed:mixed[0] green:mixed[1] blue:mixed[2] alpha:1];
 }
 
+static NSArray<NSNumber *> *packColor(UIColor *color) {
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (!color || ![color getRed:&r green:&g blue:&b alpha:&a]) return nil;
+    return @[@(r), @(g), @(b), @(a)];
+}
+
+static UIColor *unpackColor(id obj) {
+    if (![obj isKindOfClass:NSArray.class] || [(NSArray *)obj count] < 4) return nil;
+    NSArray *a = obj;
+    return [UIColor colorWithRed:[a[0] doubleValue] green:[a[1] doubleValue] blue:[a[2] doubleValue] alpha:[a[3] doubleValue]];
+}
+
+static NSString *paletteCacheKey(NSString *identity, SGRPaletteRequest request, BOOL contrast) {
+    if (!identity.length) return nil;
+    int bw = request.backdropSize.width > 0 ? (int)kBackdropWidth : 0;
+    int bh = request.backdropSize.width > 0 && request.backdropSize.height > 0
+           ? (int)MIN(kBackdropMaxHeight, round(kBackdropWidth * request.backdropSize.height / request.backdropSize.width)) : 0;
+    return [NSString stringWithFormat:@"v1|%@|%dx%d|d%d|a%d|f%d|c%d", identity, bw, bh, request.dissolve, request.amoled, request.flow, contrast];
+}
+
+static SGRPalette *decodeCachedPalette(NSData *data) {
+    if (!data.length) return nil;
+    id root = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
+    if (![root isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *dict = root;
+    UIColor *edge = unpackColor(dict[@"edge"]);
+    UIColor *field = unpackColor(dict[@"field"]);
+    if (!edge || !field) return nil;
+    SGRPalette *p = [SGRPalette new];
+    p.edgeColor = edge;
+    p.fieldColor = field;
+    if ([dict[@"backdrop"] isKindOfClass:NSData.class]) p.backdrop = [UIImage imageWithData:dict[@"backdrop"]];
+    if ([dict[@"dissolve"] isKindOfClass:NSData.class]) p.dissolve = [UIImage imageWithData:dict[@"dissolve"]];
+    if ([dict[@"flow"] isKindOfClass:NSArray.class]) {
+        NSMutableArray<UIColor *> *flow = [NSMutableArray array];
+        for (id item in dict[@"flow"]) {
+            UIColor *c = unpackColor(item);
+            if (c) [flow addObject:c];
+        }
+        if (flow.count == 5) p.flowColors = flow;
+    }
+    return p;
+}
+
+static NSData *encodeCachedPalette(SGRPalette *p) {
+    if (!p || !p.edgeColor || !p.fieldColor) return nil;
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    NSArray *edge = packColor(p.edgeColor), *field = packColor(p.fieldColor);
+    if (!edge || !field) return nil;
+    dict[@"edge"] = edge;
+    dict[@"field"] = field;
+    if (p.backdrop) {
+        NSData *png = UIImagePNGRepresentation(p.backdrop);
+        if (png) dict[@"backdrop"] = png;
+    }
+    if (p.dissolve) {
+        NSData *png = UIImagePNGRepresentation(p.dissolve);
+        if (png) dict[@"dissolve"] = png;
+    }
+    if (p.flowColors.count == 5) {
+        NSMutableArray *flow = [NSMutableArray arrayWithCapacity:5];
+        for (UIColor *c in p.flowColors) {
+            NSArray *packed = packColor(c);
+            if (packed) [flow addObject:packed];
+        }
+        if (flow.count == 5) dict[@"flow"] = flow;
+    }
+    return [NSPropertyListSerialization dataWithPropertyList:dict format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+}
+
 @implementation SGRPalette
 
 + (void)paletteForImage:(UIImage *)image request:(SGRPaletteRequest)request completion:(void (^)(SGRPalette *palette))completion {
+    [self paletteForImage:image identity:nil request:request completion:completion];
+}
+
++ (void)paletteForImage:(UIImage *)image identity:(NSString *)identity request:(SGRPaletteRequest)request completion:(void (^)(SGRPalette *palette))completion {
     if (!completion) return;
-    CGFloat ceiling = SGRIncreaseContrast() ? kMaxLuminanceContrast : kMaxLuminance;
-    CGFloat flowCeiling = SGRIncreaseContrast() ? kMaxLuminance : kFlowLuminanceMax;
+    BOOL contrast = SGRIncreaseContrast();
+    CGFloat ceiling = contrast ? kMaxLuminanceContrast : kMaxLuminance;
+    CGFloat flowCeiling = contrast ? kMaxLuminance : kFlowLuminanceMax;
+    NSString *cacheKey = paletteCacheKey(identity, request, contrast);
+    if (cacheKey) {
+        SGRPalette *memHit = SGCacheReadObject(@"artwork-palette-obj", cacheKey);
+        if ([memHit isKindOfClass:SGRPalette.class]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(memHit); });
+            return;
+        }
+    }
     dispatch_async(paletteQueue(), ^{
+        if (cacheKey) {
+            NSData *diskData = SGCacheReadData(@"artwork-palette", cacheKey, 14 * 24 * 60 * 60);
+            SGRPalette *diskHit = decodeCachedPalette(diskData);
+            if (diskHit) {
+                SGCacheWriteObject(@"artwork-palette-obj", cacheKey, diskHit, 1);
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(diskHit); });
+                return;
+            }
+        }
         SGRPalette *palette = nil;
         CGImageRef cg = image.CGImage;
         UIColor *edge = cg && CGImageGetWidth(cg) && CGImageGetHeight(cg) ? edgeColorOf(cg) : nil;
@@ -300,6 +392,11 @@ static UIColor *tintOf(CGImageRef image, UIColor *surface) {
                 CGImageRef blurred = newBlurred(cg, (size_t)kDissolveWidth, height, kDissolveSigma);
                 if (blurred) palette.dissolve = finished(blurred, NO, 0, kFadeFrom, 0, kDissolveOpaque, 1);
                 CGImageRelease(blurred);
+            }
+            if (cacheKey) {
+                SGCacheWriteObject(@"artwork-palette-obj", cacheKey, palette, 1);
+                NSData *encoded = encodeCachedPalette(palette);
+                if (encoded) SGCacheWriteData(@"artwork-palette", cacheKey, encoded);
             }
             static dispatch_once_t once;
             double ms = (CFAbsoluteTimeGetCurrent() - start) * 1000;

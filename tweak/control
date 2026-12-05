@@ -1,7 +1,7 @@
-Package: com.spotipw
-Name: spoti.pw
+Package: com.bongoohi.prism
+Name: Prism
 Architecture: iphoneos-arm
-Description: Liquid Glass for the Spotify iOS app
-Maintainer: spoti.pw
-Author: spoti.pw
+Description: Liquid Glass & Apple Music-inspired Spotify iOS tweak (independent GPL-3.0 evolution of spoti.pw)
+Maintainer: BongooHi
+Author: BongooHi (based on spoti.pw by Vojtěch Škopek)
 Section: Tweaks

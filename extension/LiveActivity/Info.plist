@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Spotify</string>
+	<string>Prism</string>
 	<key>CFBundleExecutable</key>
 	<string>SpotifyGlassLiveActivity</string>
 	<key>CFBundleIdentifier</key>

@@ -6,7 +6,7 @@
 #import <UIKit/UIKit.h>
 #import "Settings/SGModPage.h"
 
-extern NSString *const SGUpdateURL;   // spoti.pw's; the site and the repo are in Settings/SGPageStyle.h
+extern NSString *const SGUpdateURL;   // Prism's GitHub Releases endpoint; site and repo are in Settings/SGPageStyle.h
 extern NSString *const SGUpdateCheckedNotification;   // on the main thread, after a check ends either way
 
 // One line of a release's changelog: what changed, under the heading Release Please put it under,
@@ -59,9 +59,10 @@ SGModRow *SGSigningWarningRow(void);          // nil while the signature is soun
 void SGCheckSigningOnce(void);
 void SGShowSigningFixIfPending(void);   // the sheet the tour held back, if any
 
-// Backup.m: the settings out to a JSON file through the share sheet, and back in from one, replacing
-// what is set and restarting.
+// Backup.m: full backup exporter (settings + directory hooks) and cross-tweak importer
+// (Prism, spoti.pw, Chroma, Taurus, PwEevee).
 void SGExportSettings(void);
 void SGImportSettings(void);
+SGModSection *SGBackupSection(void);
 
 UIViewController *SGAboutPage(void);   // the Mod page

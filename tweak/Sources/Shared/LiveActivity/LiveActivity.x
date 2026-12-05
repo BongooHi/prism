@@ -58,9 +58,16 @@ static void tick(void) API_AVAILABLE(ios(17.0));
 // An NSTimer cannot be asked to change pace, so changing it is putting one down and another up.
 static void startTimer(NSTimeInterval every) API_AVAILABLE(ios(17.0)) {
     [sg_timer invalidate];
+    sg_timer = nil;
+    if (SGAppIsBackgrounded()) return;
     sg_tickEvery = every;
     sg_timer = [NSTimer timerWithTimeInterval:every repeats:YES block:^(NSTimer *t) { tick(); }];
     [NSRunLoop.mainRunLoop addTimer:sg_timer forMode:NSRunLoopCommonModes];
+}
+
+static void stopTimer(void) API_AVAILABLE(ios(17.0)) {
+    [sg_timer invalidate];
+    sg_timer = nil;
 }
 
 // Sends `shown`, what the activity is to show as one string, unless it is showing that already; starts
@@ -277,6 +284,15 @@ void SGSetLiveActivityEnabled(BOOL on) {
                 if (![note.object isKindOfClass:NSString.class]) return;
                 runAction(note.object);
                 if (sg_timer) tick();
+            }];
+            // Strictly pause the polling timer when entering the background and resume on foreground return.
+            [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                stopTimer();
+            }];
+            [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                if (!SGFlag(SGKeyLiveActivity, NO)) return;
+                startTimer(kTick);
+                tick();
             }];
         });
         startTimer(kTick);

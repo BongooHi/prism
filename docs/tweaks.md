@@ -4,8 +4,9 @@
 
     tweak/                      the Theos project: Makefile, control, the bundle filter plist
     tweak/Sources/Core/         what every file builds on: logging, preferences, view-tree walking, glass panes, the
-                                look this launch runs (SGUIMode.h), the forced-flag registry (SGFlagForce.h) and C
-                                functions Spotify imports hooked by rebinding its import slots (SGRebind.h)
+                                look this launch runs (SGUIMode.h), the forced-flag registry (SGFlagForce.h),
+                                battery/thermal/background guardrails (SGPower.h), two-tier memory + disk cache
+                                (SGCache.h), and C functions Spotify imports hooked by rebinding its import slots (SGRebind.h)
     tweak/Sources/Headers/      reverse-engineered Spotify classes, one header each, only the selectors used
     tweak/Sources/Settings/     the Mod Settings framework: SGPage (a page on Spotify's stack), SGModPage (sections
                                 of rows: switches, choices, sliders, links, and rows shown only while a switch
@@ -19,8 +20,9 @@
     extension/LiveActivity/     the Live Activity widget, a WidgetKit extension of its own
     extension/AppGroups/        a dylib loaded by Spotify and its home screen widget that moves Spotify's App Groups
                                 into a group the re-signed IPA has; without it the widget stays a placeholder
-    scripts/                    pipeline.sh (build + inject), build-extension.sh (the widget extension, without an
-                                Xcode project), merge-appintents.py (the widget's intents into Spotify's), insert-dylib.py (a load command into
+    scripts/                    pipeline.sh (build + inject), inject-icons.py (registers Prism's CFBundleAlternateIcons
+                                and picker thumbnails), build-extension.sh (the widget extension, without an Xcode project),
+                                merge-appintents.py (the widget's intents into Spotify's), insert-dylib.py (a load command into
                                 Spotify's widget), install.sh (sign + install), record-trees.py, record-session.py,
                                 dump-log.sh, extract-flags.py
     trees/                      recorded view trees, one per screen; the input for every new hook. trees/clean/ holds
@@ -130,6 +132,8 @@ Shared:
                   LiveActivityIntents run inside Spotify and take a second or two to show on the card. The widget is extension/LiveActivity; ActivityKit pairs the two
                   by the attributes' type in LiveActivityShared.swift, compiled into both. It starts only with Spotify
                   in front; its switch and its view apply at once
+    Power/        Battery & Performance settings (PowerSettings.m): Auto Low-Power Throttle toggle, configurable
+                  battery threshold slider, disk + memory caching switch, and cache clear action backed by Core/SGPower and Core/SGCache
 
 Native:
 
@@ -200,12 +204,12 @@ Redesigned:
 
 App:
 
-    ModSettings.x  the root page and the rows that open it from Spotify's settings and the side drawer
-    Pages.m        the Appearance card with Redesigned UI, the Player and Lyrics pages, which Navbar page opens
-    About/         the update check against the repo's GitHub Releases, the Updates page it fills (the state, and
-                   the changelog of every release newer than the build, a line per commit) and the sheet a newer
-                   release brings up on its own a few seconds after Spotify opens, once per release; backup, the
-                   signing warning and the Mod page with the reset
+    AppIcon.m      live App Icon Picker (Prism Classic + 4 alternate Liquid Glass icons via CFBundleAlternateIcons)
+    ModSettings.x  the root Prism Settings page and the rows that open it from Spotify's settings and the side drawer
+    Pages.m        the Appearance card with Redesigned UI + App Icon, the Player and Lyrics pages, which Navbar page opens
+    About/         the update check against BongooHi/prism GitHub Releases, the Updates page it fills, full backup
+                   exporter (settings + directory hooks) & cross-tweak importer (Prism, spoti.pw, Chroma, Taurus,
+                   PwEevee), the signing warning, GPL-3.0 licenses + upstream spoti.pw attribution, and the reset
     Onboarding/    the welcome page over Home on the first launch, with Redesigned UI, offered again from the Mod page
 
 Every key a feature stores starts with `spotifyglass.`, whatever it holds: Reset all settings on
@@ -219,7 +223,7 @@ and Live Activity. The root page in `App/ModSettings.x` holds the Appearance car
 
 ## Make targets
 
-    make build      # out/spoti.pw-<version>.ipa with FLEX in it
+    make build      # out/Prism-<version>.ipa with FLEX in it
     make release    # the same without FLEX
     make install    # build without FLEX, sign with your certificate, install over USB
     make install FLEX=1   # the same with FLEX, which is what make trees reads through

@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
+#import "AppIcon.h"
 #import "Pages.h"
 #import "Shared/ArtistBlock/ArtistBlock.h"
 #import "Shared/Gestures/Gestures.h"
@@ -18,7 +19,7 @@
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Redesigned/Kit/SGRAccent.h"
 
-NSString *const SGRedesignedUIInfo = @"The newest version of spoti.pw, leaning towards Apple Music's style. It is not compatible with the legacy look's settings.\n\nThe legacy look gives you more freedom, yet still looks like Spotify.";
+NSString *const SGRedesignedUIInfo = @"Prism's Liquid Glass interface, inspired by Apple Music. Turning this off reverts to stock/legacy Spotify UI without wiping your saved settings.\n\nThe legacy look keeps Spotify's own screens while letting you customize them.";
 
 void SGSetRedesignedUI(BOOL on) {
     SGSetEnabled(SGKeyRedesign, on);
@@ -52,7 +53,8 @@ SGModSection *SGAppearanceSection(void) {
     if (!SGRedesignAvailable()) {
         NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObject:unavailableRow()];
         [rows addObjectsFromArray:SGNativeAppearanceRows()];
-        return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify.");
+        [rows addObject:SGAppIconRow()];
+        return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify. App Icon applies immediately.");
     }
     SGModRow *redesign = SGOptionRow(@"Redesigned UI", nil, SGKeyRedesign);
     redesign.glows = YES;
@@ -63,7 +65,8 @@ SGModSection *SGAppearanceSection(void) {
     };
     NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObject:SGWithSymbol(redesign, @"sparkles")];
     [rows addObjectsFromArray:SGRedesignedUIStored() ? SGRAppearanceRows() : SGNativeAppearanceRows()];
-    return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify.");
+    [rows addObject:SGAppIconRow()];
+    return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify. App Icon applies immediately.");
 }
 
 UIViewController *SGNavbarPage(void) {

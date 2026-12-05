@@ -135,7 +135,9 @@ static NSDictionary *noActions(void) {
     _watching = YES;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification,
-                                      NSProcessInfoPowerStateDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification]) {
+                                      UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification,
+                                      NSProcessInfoPowerStateDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification,
+                                      SGPowerThrottleDidChangeNotification]) {
         [center addObserver:self selector:@selector(updateMotionSoon) name:name object:nil];
     }
     SGRObservePlayerTransition(self, ^(id owner) { [owner updateMotion]; }, ^(id owner) { [owner updateMotion]; });
@@ -150,12 +152,23 @@ static NSDictionary *noActions(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ [self updateMotion]; });
 }
 
+- (void)setHidden:(BOOL)hidden {
+    [super setHidden:hidden];
+    [self updateMotion];
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    [super setAlpha:alpha];
+    [self updateMotion];
+}
+
 - (void)updateMotion {
     if (!_flow) return;
     // A locked phone keeps the player in its window, so being in front counts as much as being in one.
-    BOOL front = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    BOOL moving = _flows && !_flow.hidden && self.window && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
-               && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld;
+    BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    BOOL visible = self.window != nil && !self.hidden && self.alpha > 0.01;
+    BOOL moving = _flows && !_flow.hidden && visible && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
+               && !SGPowerIsThrottled() && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld;
     if (moving == _flow.moving) return;
     _flow.moving = moving;
     static NSUInteger logged;
@@ -209,7 +222,7 @@ static NSDictionary *noActions(void) {
     SGRPaletteRequest request = {CGSizeZero, NO, YES, _flows};
     if (_showsBackdrop && !_flows) request.backdropSize = CGSizeMake(self.bounds.size.width > 0 ? self.bounds.size.width : 402, [self backdropHeightNow]);
     __weak SGRArtworkField *weakSelf = self;
-    [SGRPalette paletteForImage:image request:request completion:^(SGRPalette *palette) {
+    [SGRPalette paletteForImage:image identity:identity request:request completion:^(SGRPalette *palette) {
         SGRArtworkField *field = weakSelf;
         if (!field || !palette || generation != field->_generation) return;
         [field applyPalette:palette animated:animated && field.window != nil];

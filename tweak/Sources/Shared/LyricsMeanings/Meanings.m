@@ -98,6 +98,8 @@ static NSDictionary<NSString *, NSString *> *headers(void) {
              @"Accept": @"application/json"};
 }
 
+static const NSTimeInterval kMeaningsDiskCacheTTL = 7 * 24 * 60 * 60;
+
 static void getJSON(NSString *base, NSDictionary<NSString *, NSString *> *query, void (^done)(NSDictionary *response)) {
     NSURLComponents *url = [NSURLComponents componentsWithString:base];
     NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray array];
@@ -105,6 +107,18 @@ static void getJSON(NSString *base, NSDictionary<NSString *, NSString *> *query,
         [items addObject:[NSURLQueryItem queryItemWithName:name value:value]];
     }];
     url.queryItems = items;
+    NSString *cacheKey = url.URL.absoluteString;
+    if (cacheKey.length) {
+        NSData *cached = SGCacheReadData(@"meanings-http", cacheKey, kMeaningsDiskCacheTTL);
+        if (cached.length) {
+            id root = [NSJSONSerialization JSONObjectWithData:cached options:0 error:nil];
+            id response = [root isKindOfClass:NSDictionary.class] ? root[@"response"] : nil;
+            if ([response isKindOfClass:NSDictionary.class]) {
+                dispatch_async(dispatch_get_main_queue(), ^{ done(response); });
+                return;
+            }
+        }
+    }
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:10];
     [headers() enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
@@ -117,6 +131,8 @@ static void getJSON(NSString *base, NSDictionary<NSString *, NSString *> *query,
         if (![response isKindOfClass:NSDictionary.class]) {
             SGLog(@"meanings: %@ answered %ld, error %@", url.path, (long)status, error);
             response = nil;
+        } else if (cacheKey.length && data.length) {
+            SGCacheWriteData(@"meanings-http", cacheKey, data);
         }
         dispatch_async(dispatch_get_main_queue(), ^{ done(response); });
     }] resume];
@@ -194,11 +210,11 @@ static void fetchReferents(NSNumber *song, NSUInteger page, NSMutableArray<SGLyr
 #pragma mark - asking once per track
 
 // Main queue only: every meaning Genius has for a track, empty for none.
-static NSMutableDictionary<NSString *, NSArray<SGLyricsMeaning *> *> *sg_meanings;
+static NSCache<NSString *, NSArray<SGLyricsMeaning *> *> *sg_meanings;
 static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 
 static void answer(NSString *trackID, NSArray<SGLyricsMeaning *> *meanings, BOOL keep) {
-    if (keep) sg_meanings[trackID] = meanings;
+    if (keep && meanings) [sg_meanings setObject:meanings forKey:trackID];
     NSArray *waiting = sg_waiting[trackID];
     [sg_waiting removeObjectForKey:trackID];
     for (void (^each)(NSArray<SGLyricsMeaning *> *) in waiting) each(meanings);
@@ -206,10 +222,11 @@ static void answer(NSString *trackID, NSArray<SGLyricsMeaning *> *meanings, BOOL
 
 static void meaningsOf(NSString *trackID, void (^done)(NSArray<SGLyricsMeaning *> *meanings)) {
     if (!sg_meanings) {
-        sg_meanings = [NSMutableDictionary dictionary];
+        sg_meanings = [NSCache new];
+        sg_meanings.countLimit = 80;
         sg_waiting = [NSMutableDictionary dictionary];
     }
-    NSArray<SGLyricsMeaning *> *known = sg_meanings[trackID];
+    NSArray<SGLyricsMeaning *> *known = [sg_meanings objectForKey:trackID];
     if (known) {
         done(known);
         return;

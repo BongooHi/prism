@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Prism — Classic Optical Refraction</title>
+  <defs>
+    <!-- Full-bleed obsidian-navy background -->
+    <linearGradient id="bg-grad" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#0E152C"/>
+      <stop offset="55%" stop-color="#080C1B"/>
+      <stop offset="100%" stop-color="#04060E"/>
+    </linearGradient>
+    <radialGradient id="bg-glow" cx="50%" cy="52%" r="48%">
+      <stop offset="0%" stop-color="#1F3368" stop-opacity="0.58"/>
+      <stop offset="56%" stop-color="#101B3A" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#04060E" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Incoming white light beam -->
+    <linearGradient id="beam-in-grad" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="45%" stop-color="#EFF6FF" stop-opacity="0.64"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+    </linearGradient>
+    <linearGradient id="beam-core-grad" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="65%" stop-color="#FFFFFF" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="1"/>
+    </linearGradient>
+
+    <!-- Spectral bands (cyan, violet, warm amber — clean & restrained) -->
+    <linearGradient id="spec-cyan" x1="0%" y1="30%" x2="100%" y2="70%">
+      <stop offset="0%" stop-color="#7AF2FF" stop-opacity="0.95"/>
+      <stop offset="46%" stop-color="#28D4FF" stop-opacity="0.74"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="spec-violet" x1="0%" y1="30%" x2="100%" y2="70%">
+      <stop offset="0%" stop-color="#C8A0FF" stop-opacity="0.94"/>
+      <stop offset="48%" stop-color="#8B5CF6" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#6D28D9" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="spec-amber" x1="0%" y1="30%" x2="100%" y2="70%">
+      <stop offset="0%" stop-color="#FFD482" stop-opacity="0.95"/>
+      <stop offset="48%" stop-color="#FFA33E" stop-opacity="0.74"/>
+      <stop offset="100%" stop-color="#F97316" stop-opacity="0.14"/>
+    </linearGradient>
+
+    <!-- Internal refracted light beam inside glass prism -->
+    <linearGradient id="internal-refract" x1="0%" y1="45%" x2="100%" y2="55%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.80"/>
+      <stop offset="52%" stop-color="#E4F2FF" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#D6C4FF" stop-opacity="0.54"/>
+    </linearGradient>
+
+    <!-- Bright frosted-white faceted glass prism -->
+    <linearGradient id="prism-base" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.44"/>
+      <stop offset="48%" stop-color="#E4EEFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+    </linearGradient>
+    <linearGradient id="facet-left" x1="0" y1="0" x2="1" y2="0.85">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/>
+      <stop offset="55%" stop-color="#F0F6FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="facet-right" x1="0.2" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#C8DDFF" stop-opacity="0.16"/>
+      <stop offset="60%" stop-color="#7A96D0" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="facet-bottom" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.30"/>
+    </linearGradient>
+    <linearGradient id="prism-rim" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="42%" stop-color="#EAF2FF" stop-opacity="0.72"/>
+      <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.94"/>
+    </linearGradient>
+
+    <clipPath id="prism-clip">
+      <path d="M 458.82 264.00 C 478.78 229.44 501.22 229.44 521.18 264.00 L 770.59 696.00 C 790.55 730.56 779.32 750.00 739.42 750.00 L 240.58 750.00 C 200.68 750.00 189.45 730.56 209.41 696.00 Z"/>
+    </clipPath>
+    <!-- Mask that cleanly excludes the prism interior so beams meet the glass edge with optical precision -->
+    <mask id="outside-prism">
+      <rect width="1024" height="1024" fill="#FFFFFF"/>
+      <path d="M 458.82 264.00 C 478.78 229.44 501.22 229.44 521.18 264.00 L 770.59 696.00 C 790.55 730.56 779.32 750.00 739.42 750.00 L 240.58 750.00 C 200.68 750.00 189.45 730.56 209.41 696.00 Z" fill="#000000"/>
+    </mask>
+    <filter id="beam-soft" x="-15%" y="-30%" width="130%" height="160%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+  </defs>
+
+  <!-- Layer 0: Full-bleed background -->
+  <g id="background">
+    <rect width="1024" height="1024" fill="url(#bg-grad)"/>
+    <rect width="1024" height="1024" fill="url(#bg-glow)"/>
+  </g>
+
+  <!-- Layer 1: Incoming crisp white light beam -->
+  <g id="foreground-beam-in" mask="url(#outside-prism)">
+    <path d="M -8 567.6 L 331.4 498.4 L 337.4 527.4 L -8 589.6 Z" fill="url(#beam-in-grad)" opacity="0.52" filter="url(#beam-soft)"/>
+    <path d="M -8 567.6 L 331.4 498.4 L 337.4 527.4 L -8 589.6 Z" fill="url(#beam-in-grad)"/>
+    <path d="M -8 574.1 L 331.4 506.9 L 333.4 517.9 L -8 583.1 Z" fill="url(#beam-core-grad)"/>
+  </g>
+
+  <!-- Layer 2: Restrained spectral dispersion fan -->
+  <g id="foreground-spectrum-out" mask="url(#outside-prism)">
+    <g opacity="0.44" filter="url(#beam-soft)">
+      <path d="M 618.5 457.8 L 1032 500 L 1032 568 L 647.5 509.0 Z" fill="url(#spec-cyan)"/>
+      <path d="M 645.5 503.0 L 1032 562 L 1032 632 L 672.4 552.2 Z" fill="url(#spec-violet)"/>
+      <path d="M 670.4 546.2 L 1032 626 L 1032 698 L 697.4 597.4 Z" fill="url(#spec-amber)"/>
+    </g>
+    <path d="M 618.5 457.8 L 1032 500 L 1032 568 L 647.5 509.0 Z" fill="url(#spec-cyan)"/>
+    <path d="M 645.5 503.0 L 1032 562 L 1032 632 L 672.4 552.2 Z" fill="url(#spec-violet)"/>
+    <path d="M 670.4 546.2 L 1032 626 L 1032 698 L 697.4 597.4 Z" fill="url(#spec-amber)"/>
+  </g>
+
+  <!-- Layer 3: Frosted-white faceted glass prism -->
+  <g id="foreground-prism">
+    <path d="M 458.82 264.00 C 478.78 229.44 501.22 229.44 521.18 264.00 L 770.59 696.00 C 790.55 730.56 779.32 750.00 739.42 750.00 L 240.58 750.00 C 200.68 750.00 189.45 730.56 209.41 696.00 Z" fill="url(#prism-base)"/>
+    <g clip-path="url(#prism-clip)">
+      <path d="M 307.4 498.4 L 644.5 459.8 L 719.4 597.4 L 307.4 527.4 Z" fill="url(#internal-refract)"/>
+      <path d="M 490.0 186.0 L 490.0 570.0 L 154.2 774.0 Z" fill="url(#facet-left)"/>
+      <path d="M 490.0 186.0 L 825.8 774.0 L 490.0 570.0 Z" fill="url(#facet-right)"/>
+      <path d="M 154.2 774.0 L 490.0 570.0 L 825.8 774.0 Z" fill="url(#facet-bottom)"/>
+      <line x1="490.0" y1="210.0" x2="490.0" y2="570.0"
+            stroke="#FFFFFF" stroke-opacity="0.38" stroke-width="3"/>
+      <line x1="490.0" y1="570.0" x2="178.2" y2="750.0"
+            stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2.5"/>
+      <line x1="490.0" y1="570.0" x2="801.8" y2="750.0"
+            stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2.5"/>
+    </g>
+    <path d="M 464.02 269.00 C 480.65 240.20 499.35 240.20 515.98 269.00 L 761.93 695.00 C 778.56 723.80 769.21 740.00 735.95 740.00 L 244.05 740.00 C 210.79 740.00 201.44 723.80 218.07 695.00 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="2.5"/>
+    <path d="M 458.82 264.00 C 478.78 229.44 501.22 229.44 521.18 264.00 L 770.59 696.00 C 790.55 730.56 779.32 750.00 739.42 750.00 L 240.58 750.00 C 200.68 750.00 189.45 730.56 209.41 696.00 Z" fill="none" stroke="url(#prism-rim)" stroke-width="11" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -58,14 +58,21 @@ static void adoptEarlierLibrary(SGDSPFileKind kind, NSString *documents, NSStrin
         ]];
     });
     NSFileManager *files = NSFileManager.defaultManager;
-    NSString *earlier = [[documents stringByAppendingPathComponent:@"spoti.pw/JamesDSP"] stringByAppendingPathComponent:libraryName(kind)];
+    NSArray<NSString *> *earlierDirs = @[
+        [[documents stringByAppendingPathComponent:@"spoti.pw/Audio effects"] stringByAppendingPathComponent:libraryName(kind)],
+        [[documents stringByAppendingPathComponent:@"spoti.pw/JamesDSP"] stringByAppendingPathComponent:libraryName(kind)],
+    ];
     NSUInteger moved = 0;
-    for (NSString *name in [files contentsOfDirectoryAtPath:earlier error:nil]) {
-        if ([name hasPrefix:@"."] || [installedByEngine containsObject:name]) continue;
-        NSString *from = [earlier stringByAppendingPathComponent:name];
-        BOOL isDirectory = NO;
-        if (![files fileExistsAtPath:from isDirectory:&isDirectory] || isDirectory) continue;
-        if ([files moveItemAtPath:from toPath:[directory stringByAppendingPathComponent:name] error:nil]) moved++;
+    for (NSString *earlier in earlierDirs) {
+        for (NSString *name in [files contentsOfDirectoryAtPath:earlier error:nil]) {
+            if ([name hasPrefix:@"."] || [installedByEngine containsObject:name]) continue;
+            NSString *from = [earlier stringByAppendingPathComponent:name];
+            BOOL isDirectory = NO;
+            if (![files fileExistsAtPath:from isDirectory:&isDirectory] || isDirectory) continue;
+            NSString *dest = [directory stringByAppendingPathComponent:name];
+            if ([files fileExistsAtPath:dest]) continue;
+            if ([files moveItemAtPath:from toPath:dest error:nil]) moved++;
+        }
     }
     if (moved) SGLog(@"dsp: %lu files moved into the %@ library", (unsigned long)moved, libraryName(kind));
 }
@@ -73,7 +80,7 @@ static void adoptEarlierLibrary(SGDSPFileKind kind, NSString *documents, NSStrin
 NSString *SGDSPLibraryDirectory(SGDSPFileKind kind) {
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *directory = [[documents stringByAppendingPathComponent:@"spoti.pw/Audio effects"] stringByAppendingPathComponent:libraryName(kind)];
+    NSString *directory = [[documents stringByAppendingPathComponent:@"Prism/Audio effects"] stringByAppendingPathComponent:libraryName(kind)];
     os_unfair_lock_lock(&lock);
     BOOL isDirectory = NO;
     if (![NSFileManager.defaultManager fileExistsAtPath:directory isDirectory:&isDirectory] || !isDirectory) {

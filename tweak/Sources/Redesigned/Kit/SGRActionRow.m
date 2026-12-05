@@ -200,7 +200,19 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
     [self addTarget:self action:@selector(sgr_down) forControlEvents:UIControlEventTouchDown];
     [self addTarget:self action:@selector(sgr_up) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self addTarget:self action:@selector(sgr_tap) forControlEvents:UIControlEventTouchUpInside];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(sgr_appBackgrounded) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(sgr_appBackgrounded) name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(sgr_appBecameActive) name:UIApplicationDidBecomeActiveNotification object:nil];
     return self;
+}
+
+- (void)sgr_appBackgrounded {
+    [self sgr_followDownload:0];
+}
+
+- (void)sgr_appBecameActive {
+    if (self.window && self.source) [self feedFrom:self.source];
 }
 
 - (void)layoutSubviews {
@@ -227,6 +239,7 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
 }
 
 - (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [_downloadTimer invalidate];
 }
 
@@ -302,7 +315,7 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
 
 // Reads the state again every `interval` seconds; 0 stops.
 - (void)sgr_followDownload:(NSTimeInterval)interval {
-    if (interval <= 0) {
+    if (interval <= 0 || SGAppIsBackgrounded() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
         [_downloadTimer invalidate];
         _downloadTimer = nil;
         return;

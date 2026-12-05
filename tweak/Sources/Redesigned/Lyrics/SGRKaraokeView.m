@@ -715,12 +715,17 @@ static const NSUInteger kLinesPerFrame = 4;
 
 // Eases from wherever the blur is on screen, so a line coming into focus sharpens instead of snapping.
 - (void)setBlur:(CGFloat)blur {
+    if (SGPowerIsThrottled()) blur = 0;
     if (blur == _blur) return;
     id shown = [self.layer.presentationLayer valueForKeyPath:kBlurPath];
     CGFloat from = [shown isKindOfClass:NSNumber.class] ? [shown doubleValue] : _blur;
     _blur = blur;
     if (!self.layer.filters) return;
     [self.layer setValue:@(blur) forKeyPath:kBlurPath];
+    if (SGPowerIsThrottled()) {
+        [self.layer removeAnimationForKey:@"blur"];
+        return;
+    }
     CABasicAnimation *ease = [CABasicAnimation animationWithKeyPath:kBlurPath];
     ease.fromValue = @(from);
     ease.toValue = @(blur);
@@ -1120,13 +1125,26 @@ typedef struct {
     // away rather than by the view going: see scheduleLink.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scheduleLink) name:UIApplicationDidBecomeActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scheduleLink) name:UIApplicationWillResignActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scheduleLink) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scheduleLink) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(powerThrottleChanged) name:SGPowerThrottleDidChangeNotification object:nil];
     return self;
 }
 
 - (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [_link invalidate];
+    _link = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     free(_spans);
     free(_breaks);
+}
+
+- (void)powerThrottleChanged {
+    if (SGPowerIsThrottled()) {
+        for (SGRKaraokeLineView *view in _shown.allValues) view.blur = 0;
+    }
+    [self scheduleLink];
 }
 
 - (void)tapped:(UITapGestureRecognizer *)tap {
@@ -1233,21 +1251,43 @@ typedef struct {
 // phone locked on the player kept the card ticking at 120 Hz against a screen that was off: 117 of
 // the 137 wake ups a second the mod cost over stock Spotify were this one link, measured with
 // scripts/battery-probe.sh. Nothing of the card is seen from the background, so nothing is drawn.
+- (void)setHidden:(BOOL)hidden {
+    BOOL changed = self.hidden != hidden;
+    [super setHidden:hidden];
+    if (changed) [self scheduleLink];
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    BOOL wasVisible = self.alpha > 0.01;
+    [super setAlpha:alpha];
+    if (wasVisible != (alpha > 0.01)) [self scheduleLink];
+}
+
+- (BOOL)isEffectivelyVisible {
+    if (!self.window || SGAppIsBackgrounded()) return NO;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return NO;
+    for (UIView *v = self; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
+        if (v.hidden || v.alpha <= 0.01) return NO;
+    }
+    return YES;
+}
+
 - (void)scheduleLink {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(startLink) object:nil];
     [_link invalidate];
     _link = nil;
-    if (!self.window) return;
+    if (![self isEffectivelyVisible]) return;
     NSTimeInterval wait = SGPlayerTransitionEnds() - CACurrentMediaTime();
     if (wait <= 0) [self startLink];
     else [self performSelector:@selector(startLink) withObject:nil afterDelay:wait + kTransitionSlack inModes:@[NSRunLoopCommonModes]];
 }
 
 - (void)startLink {
-    if (!self.window || _link) return;
-    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (![self isEffectivelyVisible] || _link) return;
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
-    _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
+    _link.preferredFrameRateRange = SGPowerIsThrottled()
+        ? CAFrameRateRangeMake(24, 30, 30)
+        : CAFrameRateRangeMake(80, 120, 120);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 

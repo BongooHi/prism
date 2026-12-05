@@ -506,15 +506,40 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     _shown = [self rowsToShow];
     [self.tableView reloadData];
     if (!_live) return;
-    // The counters climb while the page is open; the labels are written straight into the cells so
-    // that a reload never lands under a switch being dragged. A cancelled back swipe appears the
-    // page again without it ever disappearing, so the old timer goes first.
-    [_ticker invalidate];
-    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(readValues) userInfo:nil repeats:YES];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center removeObserver:self name:UIApplicationWillEnterForegroundNotification object:nil];
+    [center addObserver:self selector:@selector(stopTicker) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(startTickerIfVisible) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [self startTicker];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center removeObserver:self name:UIApplicationWillEnterForegroundNotification object:nil];
+    [self stopTicker];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_ticker invalidate];
+    _ticker = nil;
+}
+
+- (void)startTicker {
+    [_ticker invalidate];
+    _ticker = nil;
+    if (!_live || SGAppIsBackgrounded()) return;
+    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(readValues) userInfo:nil repeats:YES];
+}
+
+- (void)startTickerIfVisible {
+    if (self.viewIfLoaded.window) [self startTicker];
+}
+
+- (void)stopTicker {
     [_ticker invalidate];
     _ticker = nil;
 }

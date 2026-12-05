@@ -398,6 +398,14 @@ static void replace(void) {
     if (sg_open) setOpen(NO, NO);
     %orig;
 }
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if (sg_open) setOpen(NO, NO);
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    SGRPlayerLyricsOverlay *overlay = host ? objc_getAssociatedObject(host, &kOverlayKey) : nil;
+    if (overlay.superview) [overlay removeFromSuperview];
+}
 %end
 
 %hook _TtC20NowPlaying_ModesImpl23InformationElementsUnit

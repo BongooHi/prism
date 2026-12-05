@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Prism — Refracted Equalizer</title>
+  <defs>
+    <!-- Deep midnight gradient -->
+    <linearGradient id="bg-midnight" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#111B3D"/>
+      <stop offset="52%" stop-color="#090E23"/>
+      <stop offset="100%" stop-color="#040610"/>
+    </linearGradient>
+    <radialGradient id="bg-aura" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#283F82" stop-opacity="0.54"/>
+      <stop offset="60%" stop-color="#111C42" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#040610" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle faceted glass diamond plate -->
+    <linearGradient id="diamond-fill" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.15"/>
+      <stop offset="50%" stop-color="#9BB6F0" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="diamond-left-half" x1="0" y1="0.1" x2="1" y2="0.9">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.01"/>
+    </linearGradient>
+    <linearGradient id="diamond-rim" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.78"/>
+      <stop offset="48%" stop-color="#B0C8FF" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.56"/>
+    </linearGradient>
+    <linearGradient id="refract-band" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#2CE8FF" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#9B72FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FF5EA4" stop-opacity="0.34"/>
+    </linearGradient>
+
+    <!-- Frosted glass vertical bars -->
+    <linearGradient id="bar-grad-1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E8FCFF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#80E9FF" stop-opacity="0.76"/>
+    </linearGradient>
+    <linearGradient id="bar-grad-2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F4FAFF" stop-opacity="0.97"/>
+      <stop offset="100%" stop-color="#B8DAFF" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="bar-grad-3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.99"/>
+      <stop offset="55%" stop-color="#F2F6FF" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#D6E0FF" stop-opacity="0.80"/>
+    </linearGradient>
+    <linearGradient id="bar-grad-4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FBF3FF" stop-opacity="0.97"/>
+      <stop offset="100%" stop-color="#D0B4FF" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="bar-grad-5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFF2F9" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFA0CC" stop-opacity="0.76"/>
+    </linearGradient>
+    <linearGradient id="bar-rim" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.76"/>
+    </linearGradient>
+    <linearGradient id="bar-highlight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+
+    <clipPath id="diamond-clip">
+      <path d="M 468.16 187.84 C 495.34 160.66 528.66 160.66 555.84 187.84 L 836.16 468.16 C 863.34 495.34 863.34 528.66 836.16 555.84 L 555.84 836.16 C 528.66 863.34 495.34 863.34 468.16 836.16 L 187.84 555.84 C 160.66 528.66 160.66 495.34 187.84 468.16 Z"/>
+    </clipPath>
+    <filter id="refract-blur" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+  </defs>
+
+  <!-- Layer 0: Deep midnight background -->
+  <g id="background">
+    <rect width="1024" height="1024" fill="url(#bg-midnight)"/>
+    <rect width="1024" height="1024" fill="url(#bg-aura)"/>
+  </g>
+
+  <!-- Layer 1: Subtle glass diamond/prism silhouette -->
+  <g id="foreground-diamond-plate">
+    <path d="M 468.16 187.84 C 495.34 160.66 528.66 160.66 555.84 187.84 L 836.16 468.16 C 863.34 495.34 863.34 528.66 836.16 555.84 L 555.84 836.16 C 528.66 863.34 495.34 863.34 468.16 836.16 L 187.84 555.84 C 160.66 528.66 160.66 495.34 187.84 468.16 Z" fill="url(#diamond-fill)"/>
+    <g clip-path="url(#diamond-clip)">
+      <ellipse cx="512" cy="512" rx="295" ry="230" fill="url(#refract-band)" filter="url(#refract-blur)"/>
+      <!-- Clean vertical prism facet split (no awkward horizontal cut) -->
+      <polygon points="512,120 120,512 512,904" fill="url(#diamond-left-half)"/>
+      <line x1="512" y1="140" x2="512" y2="884" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="2"/>
+    </g>
+    <path d="M 472.40 195.60 C 496.95 171.05 527.05 171.05 551.60 195.60 L 828.40 472.40 C 852.95 496.95 852.95 527.05 828.40 551.60 L 551.60 828.40 C 527.05 852.95 496.95 852.95 472.40 828.40 L 195.60 551.60 C 171.05 527.05 171.05 496.95 195.60 472.40 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
+    <path d="M 468.16 187.84 C 495.34 160.66 528.66 160.66 555.84 187.84 L 836.16 468.16 C 863.34 495.34 863.34 528.66 836.16 555.84 L 555.84 836.16 C 528.66 863.34 495.34 863.34 468.16 836.16 L 187.84 555.84 C 160.66 528.66 160.66 495.34 187.84 468.16 Z" fill="none" stroke="url(#diamond-rim)" stroke-width="6"/>
+  </g>
+
+  <!-- Layer 2: Minimalist frosted glass equalizer bars -->
+  <g id="foreground-audio-bars">
+    <rect x="281.0" y="431.0" width="62" height="162" rx="31" fill="url(#bar-grad-1)" stroke="url(#bar-rim)" stroke-width="3.5"/>
+    <rect x="290.0" y="442.0" width="44.0" height="55.1" rx="22.0" fill="url(#bar-highlight)"/>
+    <rect x="381.0" y="347.0" width="62" height="330" rx="31" fill="url(#bar-grad-2)" stroke="url(#bar-rim)" stroke-width="3.5"/>
+    <rect x="390.0" y="358.0" width="44.0" height="112.2" rx="22.0" fill="url(#bar-highlight)"/>
+    <rect x="481.0" y="263.0" width="62" height="498" rx="31" fill="url(#bar-grad-3)" stroke="url(#bar-rim)" stroke-width="3.5"/>
+    <rect x="490.0" y="274.0" width="44.0" height="169.3" rx="22.0" fill="url(#bar-highlight)"/>
+    <rect x="581.0" y="347.0" width="62" height="330" rx="31" fill="url(#bar-grad-4)" stroke="url(#bar-rim)" stroke-width="3.5"/>
+    <rect x="590.0" y="358.0" width="44.0" height="112.2" rx="22.0" fill="url(#bar-highlight)"/>
+    <rect x="681.0" y="431.0" width="62" height="162" rx="31" fill="url(#bar-grad-5)" stroke="url(#bar-rim)" stroke-width="3.5"/>
+    <rect x="690.0" y="442.0" width="44.0" height="55.1" rx="22.0" fill="url(#bar-highlight)"/>
+  </g>
+</svg>

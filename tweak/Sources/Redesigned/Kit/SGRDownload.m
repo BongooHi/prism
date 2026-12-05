@@ -178,7 +178,23 @@ static UIColor *tintFor(SGRDownloadState state) {
     _stop = [CAShapeLayer layer];
     [_ring.layer addSublayer:_stop];
     [self sgr_paint];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(sgr_syncMotion) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(sgr_syncMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [center addObserver:self selector:@selector(sgr_syncMotion) name:SGPowerThrottleDidChangeNotification object:nil];
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)sgr_syncMotion {
+    if (SGAppIsBackgrounded() || SGPowerIsThrottled() || !self.window) {
+        [_arc removeAnimationForKey:@"sgr.spin"];
+    } else if (_showsState && _state == SGRDownloadWaiting) {
+        [self sgr_setProgress:-1 animated:NO];
+    }
 }
 
 - (void)sgr_paint {
@@ -230,13 +246,15 @@ static UIColor *tintFor(SGRDownloadState state) {
     if (turning) {
         [CATransaction setDisableActions:YES];
         _arc.strokeEnd = 0.28;
-        if (![_arc animationForKey:@"sgr.spin"]) {
+        if (!SGAppIsBackgrounded() && !SGPowerIsThrottled() && ![_arc animationForKey:@"sgr.spin"]) {
             CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
             spin.fromValue = @0;
             spin.toValue = @(2 * M_PI);
             spin.duration = 1;
             spin.repeatCount = HUGE_VALF;
             [_arc addAnimation:spin forKey:@"sgr.spin"];
+        } else if (SGAppIsBackgrounded() || SGPowerIsThrottled()) {
+            [_arc removeAnimationForKey:@"sgr.spin"];
         }
     } else {
         BOOL wasTurning = [_arc animationForKey:@"sgr.spin"] != nil;

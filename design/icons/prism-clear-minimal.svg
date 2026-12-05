@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Prism — Ultra-Clean Frosted</title>
+  <defs>
+    <!-- Refined cool-silver / slate gradient native to first-party Apple icons -->
+    <linearGradient id="bg-silver" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#DFE6F1"/>
+      <stop offset="50%" stop-color="#C2CEE0"/>
+      <stop offset="100%" stop-color="#A0B0C8"/>
+    </linearGradient>
+    <radialGradient id="bg-zenith" cx="50%" cy="16%" r="66%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.54"/>
+      <stop offset="62%" stop-color="#E6EDF7" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#A0B0C8" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Back facet: cool frosted slate-steel glass (strong silhouette contrast) -->
+    <linearGradient id="facet-back-fill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5B7090" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#3C4E6B" stop-opacity="0.46"/>
+    </linearGradient>
+    <linearGradient id="facet-back-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#6A80A0" stop-opacity="0.55"/>
+    </linearGradient>
+
+    <!-- Mid facet: translucent frosted ice-white glass -->
+    <linearGradient id="facet-mid-fill" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.74"/>
+      <stop offset="55%" stop-color="#E4EDF9" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#C0D0E8" stop-opacity="0.46"/>
+    </linearGradient>
+    <linearGradient id="facet-mid-rim" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.62"/>
+    </linearGradient>
+
+    <!-- Front facet: crisp high-contrast pure white architectural prism -->
+    <linearGradient id="facet-front-fill" x1="0.2" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#F7FAFF"/>
+      <stop offset="100%" stop-color="#E5EDF8"/>
+    </linearGradient>
+    <linearGradient id="facet-front-sheen" x1="0" y1="0" x2="1" y2="0.6">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="facet-front-rim" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="60%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#C2D2E8" stop-opacity="0.95"/>
+    </linearGradient>
+
+    <!-- Whisper-subtle depth separation between overlapping glass facets -->
+    <filter id="layer-lift" x="-16%" y="-16%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#2C3D58" flood-opacity="0.20"/>
+    </filter>
+
+    <clipPath id="front-clip">
+      <path d="M 475.63 287.00 C 498.18 247.94 525.82 247.94 548.37 287.00 L 779.31 687.00 C 801.86 726.06 788.04 750.00 742.94 750.00 L 281.06 750.00 C 235.96 750.00 222.14 726.06 244.69 687.00 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Layer 0: Cool-silver / slate background -->
+  <g id="background">
+    <rect width="1024" height="1024" fill="url(#bg-silver)"/>
+    <rect width="1024" height="1024" fill="url(#bg-zenith)"/>
+  </g>
+
+  <!-- Layer 1: Back translucent cool-slate geometric facet -->
+  <g id="foreground-facet-back">
+    <path d="M 409.63 323.00 C 432.18 283.94 459.82 283.94 482.37 323.00 L 707.54 713.00 C 730.09 752.06 716.27 776.00 671.17 776.00 L 220.83 776.00 C 175.73 776.00 161.91 752.06 184.46 713.00 Z" fill="url(#facet-back-fill)" stroke="url(#facet-back-rim)" stroke-width="5.5"/>
+  </g>
+
+  <!-- Layer 2: Middle translucent frosted-white geometric facet -->
+  <g id="foreground-facet-mid" filter="url(#layer-lift)">
+    <path d="M 537.63 257.00 C 560.18 217.94 587.82 217.94 610.37 257.00 L 835.54 647.00 C 858.09 686.06 844.27 710.00 799.17 710.00 L 348.83 710.00 C 303.73 710.00 289.91 686.06 312.46 647.00 Z" fill="url(#facet-mid-fill)" stroke="url(#facet-mid-rim)" stroke-width="6"/>
+  </g>
+
+  <!-- Layer 3: Front high-contrast pure white primary prism -->
+  <g id="foreground-facet-front" filter="url(#layer-lift)">
+    <path d="M 475.63 287.00 C 498.18 247.94 525.82 247.94 548.37 287.00 L 779.31 687.00 C 801.86 726.06 788.04 750.00 742.94 750.00 L 281.06 750.00 C 235.96 750.00 222.14 726.06 244.69 687.00 Z" fill="url(#facet-front-fill)"/>
+    <g clip-path="url(#front-clip)">
+      <path d="M 192.0 184.0 L 632.0 184.0 L 358.3 790.0 L 128.3 790.0 Z" fill="url(#facet-front-sheen)"/>
+    </g>
+    <path d="M 482.56 289.00 C 500.81 257.38 523.19 257.38 541.44 289.00 L 772.38 689.00 C 790.64 720.62 779.45 740.00 742.94 740.00 L 281.06 740.00 C 244.55 740.00 233.36 720.62 251.62 689.00 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="2.5"/>
+    <path d="M 475.63 287.00 C 498.18 247.94 525.82 247.94 548.37 287.00 L 779.31 687.00 C 801.86 726.06 788.04 750.00 742.94 750.00 L 281.06 750.00 C 235.96 750.00 222.14 726.06 244.69 687.00 Z" fill="none" stroke="url(#facet-front-rim)" stroke-width="6.5"/>
+  </g>
+</svg>

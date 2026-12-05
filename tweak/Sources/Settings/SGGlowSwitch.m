@@ -1,3 +1,4 @@
+#import "Core/SGCore.h"
 #import "SGGlowSwitch.h"
 
 static const CGFloat kWidth = 56, kHeight = 32, kKnobInset = 3, kKnobStretch = 5;
@@ -173,7 +174,7 @@ static CAShapeLayer *newStroke(CGFloat width) {
 }
 
 - (void)updateMotion {
-    BOOL moving = self.window && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL moving = self.window && !SGAppIsBackgrounded() && !UIAccessibilityIsReduceMotionEnabled() && !SGPowerIsThrottled();
     for (CAGradientLayer *colors in @[_rimColors, _glowColors, _washColors]) {
         if (!moving) {
             [colors removeAnimationForKey:kTurnKey];
@@ -193,8 +194,14 @@ static CAShapeLayer *newStroke(CGFloat width) {
 // The app going to the background drops layer animations; they start again on the way back.
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationWillEnterForegroundNotification object:nil];
-    if (self.window) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self];
+    if (self.window) {
+        [center addObserver:self selector:@selector(updateMotion) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [center addObserver:self selector:@selector(updateMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+        [center addObserver:self selector:@selector(updateMotion) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(updateMotion) name:SGPowerThrottleDidChangeNotification object:nil];
+    }
     [self updateMotion];
 }
 
@@ -239,7 +246,7 @@ static CAShapeLayer *newStroke(CGFloat width) {
 }
 
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    [_haptic prepare];
+    if (!SGPowerIsThrottled()) [_haptic prepare];
     [self setPressed:YES];
     return YES;
 }
@@ -260,7 +267,7 @@ static CAShapeLayer *newStroke(CGFloat width) {
 
 - (void)flip {
     [self setOn:!self.on animated:YES];
-    [_haptic impactOccurred];
+    if (!SGPowerIsThrottled()) [_haptic impactOccurred];
     [self sendActionsForControlEvents:UIControlEventValueChanged];
 }
 

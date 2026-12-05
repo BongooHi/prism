@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Prism — Liquid Glass Disc</title>
+  <defs>
+    <!-- Dark smoked-glass background -->
+    <linearGradient id="bg-smoked" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#1E212B"/>
+      <stop offset="55%" stop-color="#11131A"/>
+      <stop offset="100%" stop-color="#08090E"/>
+    </linearGradient>
+    <radialGradient id="bg-vignette" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#343B4E" stop-opacity="0.48"/>
+      <stop offset="65%" stop-color="#141720" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#06070B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Restrained pearlescent iridescent ring -->
+    <linearGradient id="irid-sweep-a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5CEBFF"/>
+      <stop offset="34%" stop-color="#A688FF"/>
+      <stop offset="68%" stop-color="#FF6BA6"/>
+      <stop offset="100%" stop-color="#FFD484"/>
+    </linearGradient>
+    <linearGradient id="irid-sweep-b" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#68F2CE" stop-opacity="0.72"/>
+      <stop offset="46%" stop-color="#5CEBFF" stop-opacity="0"/>
+      <stop offset="64%" stop-color="#B084FF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#FF7EB6" stop-opacity="0.65"/>
+    </linearGradient>
+
+    <!-- Translucent frosted glass disc body -->
+    <linearGradient id="disc-frost" x1="0.12" y1="0.08" x2="0.88" y2="0.92">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="38%" stop-color="#E2ECFC" stop-opacity="0.18"/>
+      <stop offset="66%" stop-color="#BCCCE8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <!-- Smooth CD optical sheen fans -->
+    <linearGradient id="sheen-white" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.44"/>
+      <stop offset="50%" stop-color="#EAF5FF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="sheen-prism" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4EEBFF" stop-opacity="0.26"/>
+      <stop offset="50%" stop-color="#BA8EFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FF72AC" stop-opacity="0.26"/>
+    </linearGradient>
+
+    <!-- Specular glass edges -->
+    <linearGradient id="disc-rim" x1="0.1" y1="0.05" x2="0.9" y2="0.95">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="32%" stop-color="#DAE8FF" stop-opacity="0.38"/>
+      <stop offset="68%" stop-color="#CFDDF5" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.86"/>
+    </linearGradient>
+    <linearGradient id="hub-frost" x1="0.15" y1="0.1" x2="0.85" y2="0.9">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="50%" stop-color="#E0E8F8" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="hub-rim" x1="0.1" y1="0.1" x2="0.9" y2="0.9">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.78"/>
+    </linearGradient>
+
+    <clipPath id="disc-clip">
+      <path d="M 838.00 512.00 A 326.00 326.00 0 1 0 186.00 512.00 A 326.00 326.00 0 1 0 838.00 512.00 Z M 600.00 512.00 A 88.00 88.00 0 1 1 424.00 512.00 A 88.00 88.00 0 1 1 600.00 512.00 Z" fill-rule="evenodd"/>
+    </clipPath>
+    <filter id="irid-glow" x="-18%" y="-18%" width="136%" height="136%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+    <filter id="sheen-soft" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+
+  <!-- Layer 0: Dark smoked-glass background -->
+  <g id="background">
+    <rect width="1024" height="1024" fill="url(#bg-smoked)"/>
+    <rect width="1024" height="1024" fill="url(#bg-vignette)"/>
+  </g>
+
+  <!-- Layer 1: Subtle iridescent ring centered behind the glass disc -->
+  <g id="foreground-iridescent-ring">
+    <path d="M 866.00 512.00 A 354.00 354.00 0 1 0 158.00 512.00 A 354.00 354.00 0 1 0 866.00 512.00 Z M 798.00 512.00 A 286.00 286.00 0 1 1 226.00 512.00 A 286.00 286.00 0 1 1 798.00 512.00 Z" fill="url(#irid-sweep-a)" fill-rule="evenodd" opacity="0.34" filter="url(#irid-glow)"/>
+    <path d="M 866.00 512.00 A 354.00 354.00 0 1 0 158.00 512.00 A 354.00 354.00 0 1 0 866.00 512.00 Z M 798.00 512.00 A 286.00 286.00 0 1 1 226.00 512.00 A 286.00 286.00 0 1 1 798.00 512.00 Z" fill="url(#irid-sweep-a)" fill-rule="evenodd" opacity="0.78"/>
+    <path d="M 866.00 512.00 A 354.00 354.00 0 1 0 158.00 512.00 A 354.00 354.00 0 1 0 866.00 512.00 Z M 798.00 512.00 A 286.00 286.00 0 1 1 226.00 512.00 A 286.00 286.00 0 1 1 798.00 512.00 Z" fill="url(#irid-sweep-b)" fill-rule="evenodd" opacity="0.68"/>
+    <circle cx="512" cy="512" r="353" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="2.5"/>
+  </g>
+
+  <!-- Layer 2: Translucent frosted glass disc -->
+  <g id="foreground-glass-disc">
+    <path d="M 838.00 512.00 A 326.00 326.00 0 1 0 186.00 512.00 A 326.00 326.00 0 1 0 838.00 512.00 Z M 600.00 512.00 A 88.00 88.00 0 1 1 424.00 512.00 A 88.00 88.00 0 1 1 600.00 512.00 Z" fill="url(#disc-frost)" fill-rule="evenodd"/>
+    <g clip-path="url(#disc-clip)">
+      <path d="M 512 512 L 192.50 395.71 A 340 340 0 0 1 452.96 177.17 Z" fill="url(#sheen-white)" filter="url(#sheen-soft)"/>
+      <path d="M 512 512 L 831.50 628.29 A 340 340 0 0 1 571.04 846.83 Z" fill="url(#sheen-white)" filter="url(#sheen-soft)"/>
+      <path d="M 512 512 L 682.00 217.55 A 340 340 0 0 1 844.57 441.31 Z" fill="url(#sheen-prism)" filter="url(#sheen-soft)"/>
+      <path d="M 512 512 L 342.00 806.45 A 340 340 0 0 1 179.43 582.69 Z" fill="url(#sheen-prism)" filter="url(#sheen-soft)"/>
+      <!-- Minimal concentric optical rings -->
+      <circle cx="512" cy="512" r="274" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2.2"/>
+      <circle cx="512" cy="512" r="222" fill="none" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="2"/>
+      <circle cx="512" cy="512" r="176" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
+    </g>
+    <circle cx="512" cy="512" r="324" fill="none" stroke="url(#disc-rim)" stroke-width="7"/>
+  </g>
+
+  <!-- Layer 3: Elevated frosted clamp ring & spindle center -->
+  <g id="foreground-disc-hub">
+    <path d="M 660.00 512.00 A 148.00 148.00 0 1 0 364.00 512.00 A 148.00 148.00 0 1 0 660.00 512.00 Z M 600.00 512.00 A 88.00 88.00 0 1 1 424.00 512.00 A 88.00 88.00 0 1 1 600.00 512.00 Z" fill="url(#hub-frost)" fill-rule="evenodd"/>
+    <circle cx="512" cy="512" r="148" fill="none" stroke="url(#hub-rim)" stroke-width="4"/>
+    <circle cx="512" cy="512" r="88" fill="none" stroke="url(#hub-rim)" stroke-width="5.5"/>
+    <circle cx="512" cy="512" r="84" fill="#07080D" fill-opacity="0.90"/>
+  </g>
+</svg>

@@ -1,10 +1,10 @@
-name: Build IPA from your own Spotify IPA
+name: Build Prism IPA from your own Spotify IPA
 
 on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "Direct link to a decrypted Spotify IPA"
+        description: "Direct link to a decrypted Spotify 9.1.78 IPA"
         required: true
         type: string
       upload_method:
@@ -37,7 +37,7 @@ jobs:
       - name: Install tools
         run: |
           brew install make dpkg ldid
-          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+          python3 -m pip install --break-system-packages pillow git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download IPA
         run: |
@@ -50,14 +50,14 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: inputs.upload_method != 'filebin'
         with:
-          name: spoti.ipa
+          name: Prism.ipa
           path: out/*.ipa
           if-no-files-found: error
 
       - name: Upload to filebin.net
         if: inputs.upload_method != 'artifacts'
         run: |
-          BIN="spotifyglass-${{ github.run_id }}"
+          BIN="prism-${{ github.run_id }}"
           echo "### filebin.net download" >> "$GITHUB_STEP_SUMMARY"
           for f in out/*.ipa; do
             curl -fsS -X POST -H "Content-Type: application/octet-stream" --data-binary "@$f" "https://filebin.net/$BIN/$(basename "$f")" >/dev/null

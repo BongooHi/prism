@@ -14,7 +14,8 @@
 #import <stdatomic.h>
 
 static const NSTimeInterval kTimeout = 6;
-static const NSUInteger kKeptTracks = 40;
+static const NSUInteger kKeptTracks = 100;
+static const NSTimeInterval kLyricsDiskCacheTTL = 7 * 24 * 60 * 60;
 
 // What the switches were called while Musixmatch was the only source; read once, to carry an
 // existing install's settings over to the order.
@@ -65,16 +66,37 @@ static NSMutableURLRequest *requestFor(NSURL *url, NSDictionary<NSString *, NSSt
     return request;
 }
 
+static NSString *cacheKeyForRequest(NSURLRequest *request) {
+    NSString *method = request.HTTPMethod.uppercaseString;
+    if (method.length && ![method isEqualToString:@"GET"]) return nil;
+    NSString *urlString = request.URL.absoluteString;
+    if (!urlString.length) return nil;
+    NSString *lang = request.allHTTPHeaderFields[@"Accept-Language"];
+    return lang.length ? [NSString stringWithFormat:@"%@|lang=%@", urlString, lang] : urlString;
+}
+
 static void send(NSURLRequest *request, void (^done)(NSData *body)) {
     if (!request) {
         dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
         return;
     }
+    NSString *cacheKey = cacheKeyForRequest(request);
+    if (cacheKey) {
+        NSData *cached = SGCacheReadData(@"lyrics-http", cacheKey, kLyricsDiskCacheTTL);
+        if (cached.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{ done(cached); });
+            return;
+        }
+    }
     NSURL *url = request.URL;
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         SGLyricsNoteReply(response, error);
-        if (error || status >= 400) SGLog(@"lyrics: %@ answered %ld, error %@", url.host, (long)status, error);
+        if (error || status >= 400) {
+            SGLog(@"lyrics: %@ answered %ld, error %@", url.host, (long)status, error);
+        } else if (cacheKey && data.length) {
+            SGCacheWriteData(@"lyrics-http", cacheKey, data);
+        }
         dispatch_async(dispatch_get_main_queue(), ^{ done(status >= 400 ? nil : data); });
     }] resume];
 }
@@ -229,7 +251,7 @@ static void learnFrom(SGLyricsQuery *query, SGLyricsResult *result) {
 #pragma mark - the walk
 
 // Main queue only, except sg_missing and sg_credits.
-static NSMutableDictionary<NSString *, id> *sg_kept;
+static NSCache<NSString *, id> *sg_kept;
 static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 static NSMutableSet<NSString *> *sg_missing;
 static NSMutableDictionary<NSString *, NSString *> *sg_credits;
@@ -241,7 +263,8 @@ static const NSUInteger kNotedTracks = 200;
 static void setUp(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        sg_kept = [NSMutableDictionary dictionary];
+        sg_kept = [NSCache new];
+        sg_kept.countLimit = kKeptTracks;
         sg_waiting = [NSMutableDictionary dictionary];
         sg_missing = [NSMutableSet set];
         sg_credits = [NSMutableDictionary dictionary];
@@ -308,8 +331,7 @@ static void finish(SGLyricsWalk *walk) {
     BOOL everyoneAsked = !walk.passedOver.count;
     BOOL failed = atomic_load(&sg_failures) != walk.failuresAtStart;
     if (lyrics || (everyoneAsked && !failed) || merged.instrumental) {
-        if (sg_kept.count >= kKeptTracks) [sg_kept removeAllObjects];
-        sg_kept[trackID] = lyrics ?: NSNull.null;
+        [sg_kept setObject:(lyrics ?: NSNull.null) forKey:trackID];
         if (!lyrics) {
             @synchronized (sg_missing) { [sg_missing addObject:trackID]; }
         }
@@ -412,7 +434,7 @@ void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result)) {
             done(nil);
             return;
         }
-        id kept = sg_kept[trackID];
+        id kept = [sg_kept objectForKey:trackID];
         if (kept) {
             done(kept == NSNull.null ? nil : kept);
             return;

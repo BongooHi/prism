@@ -81,6 +81,11 @@ static void *watch(void *unused) {
     double lastSample = 0;
     for (;;) {
     while (atomic_load(&sg_watches) > 0) {
+        if (SGAppIsBackgrounded()) {
+            atomic_store(&sg_pending, 0);
+            usleep(250000);
+            continue;
+        }
         uint64_t pending = atomic_load(&sg_pending);
         uint64_t now = mach_absolute_time();
         if (!pending) {

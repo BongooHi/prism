@@ -112,6 +112,7 @@ static void tick(void) {
 
 // Main thread, as everything the timer touches is.
 static void setTicking(BOOL on) {
+    if (on && SGAppIsBackgrounded()) on = NO;
     if (on == (sg_timer != nil)) return;
     if (!on) {
         [sg_timer invalidate];
@@ -170,6 +171,17 @@ static BOOL playingBy(NSDictionary *info) {
     if (!SGFlag(SGKeyLockScreenLyrics, NO)) return;
     sg_lock = [NSObject new];
     %init;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        setTicking(NO);
+    }];
+    [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        NSDictionary *info;
+        @synchronized (sg_lock) { info = sg_spotifyInfo; }
+        BOOL playing = playingBy(info) && info[MPNowPlayingInfoPropertyElapsedPlaybackTime] != nil;
+        setTicking(playing);
+        if (playing) tick();
+    }];
     // The timer waits for Spotify to report a playing track; nothing before that has a line to show.
     SGLog(@"lock screen lyrics: on");
 }

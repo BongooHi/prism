@@ -516,7 +516,7 @@ static BOOL applyMaster(void) {
         atomic_store_explicit(&sg_running, true, memory_order_release);
         SGLog(@"dsp: on");
     }
-    setTending(YES);
+    setTending(!SGAppIsBackgrounded());
     return everything;
 }
 
@@ -585,5 +585,14 @@ void SGDSPCompanderResponse(NSArray<NSNumber *> *gains, NSInteger count, double 
         SGLog(@"dsp: Spotify does not import AudioOutputUnitStart, the effects cannot reach its sound");
         return;
     }
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        dispatch_async(applyQueue(), ^{ setTending(NO); });
+    }];
+    [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        dispatch_async(applyQueue(), ^{
+            if (atomic_load(&sg_running)) setTending(YES);
+        });
+    }];
     SGLog(@"dsp: listening for Spotify's output unit (%@)", SGDSPSwitch(SGKeyDSP) ? @"on" : @"off");
 }

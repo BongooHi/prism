@@ -11,7 +11,7 @@ static NSString *const kNextKey = @"spotipw.donate.next";
 static NSString *const kAfterTourKey = @"spotipw.donate.aftertour";
 static const NSTimeInterval kDay = 86400;
 static const NSTimeInterval kFirstAsk = 2 * kDay, kEvery = 14 * kDay, kAfterDonating = 90 * kDay;
-static const NSTimeInterval kSettle = 20, kRetry = 5;
+static const NSTimeInterval kRetry = 5;
 static const NSInteger kTries = 24;
 
 static UIColor *rgb(uint32_t v, CGFloat alpha) {
@@ -181,7 +181,7 @@ static CAShapeLayer *newStroke(CGFloat width) {
 
 - (void)updateMotion {
     _glow.hidden = UIAccessibilityIsReduceTransparencyEnabled();
-    BOOL moving = self.window && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL moving = self.window && !SGAppIsBackgrounded() && !UIAccessibilityIsReduceMotionEnabled() && !SGPowerIsThrottled();
     for (CAGradientLayer *colors in @[_rimColors, _glowColors]) {
         if (!moving) {
             [colors removeAllAnimations];
@@ -214,9 +214,19 @@ static CAShapeLayer *newStroke(CGFloat width) {
 // Backgrounding drops layer animations; they start again on the way back.
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationWillEnterForegroundNotification object:nil];
-    if (self.window) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self];
+    if (self.window) {
+        [center addObserver:self selector:@selector(updateMotion) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [center addObserver:self selector:@selector(updateMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+        [center addObserver:self selector:@selector(updateMotion) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(updateMotion) name:SGPowerThrottleDidChangeNotification object:nil];
+    }
     [self updateMotion];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 @end
@@ -351,13 +361,13 @@ static char kCardGlassKey;
     [self.view addSubview:_card];
 
     UIView *hero = [self hero];
-    UILabel *eyebrow = [self label:@"A STUDENT PROJECT" font:[UIFont systemFontOfSize:12 weight:UIFontWeightBold] color:SGKofiColor()];
+    UILabel *eyebrow = [self label:@"OPEN SOURCE · GPL-3.0" font:[UIFont systemFontOfSize:12 weight:UIFontWeightBold] color:SGKofiColor()];
     eyebrow.attributedText = [[NSAttributedString alloc] initWithString:eyebrow.text attributes:@{NSKernAttributeName: @1.4}];
-    UILabel *title = [self label:@"Enjoying spoti.pw?" font:[UIFont systemFontOfSize:26 weight:UIFontWeightBold] color:UIColor.whiteColor];
-    UILabel *body = [self label:@"I'm a student and I build it for free, in my spare time. If it made your music better, a coffee helps me keep going."
+    UILabel *title = [self label:@"Enjoying Prism?" font:[UIFont systemFontOfSize:26 weight:UIFontWeightBold] color:UIColor.whiteColor];
+    UILabel *body = [self label:@"Prism is an independent GPL-3.0 evolution of spoti.pw by Vojtěch Škopek. If you'd like to support the original creator of spoti.pw, you can buy him a coffee."
                            font:[UIFont systemFontOfSize:15] color:[UIColor colorWithWhite:1 alpha:0.72]];
 
-    SGKofiButton *donate = [[SGKofiButton alloc] initWithTitle:@"Buy me a coffee" prominent:YES];
+    SGKofiButton *donate = [[SGKofiButton alloc] initWithTitle:@"Support upstream (spoti.pw)" prominent:YES];
     [donate addTarget:self action:@selector(donate) forControlEvents:UIControlEventTouchUpInside];
 
     UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
@@ -366,7 +376,7 @@ static char kCardGlassKey;
     UIButton *later = [UIButton buttonWithConfiguration:config primaryAction:nil];
     [later addTarget:self action:@selector(later) forControlEvents:UIControlEventTouchUpInside];
 
-    UILabel *thanks = [self label:@"Also built on JamesDSP and EeveeSpotify. Thank you to everyone behind them."
+    UILabel *thanks = [self label:@"Prism · GPL-3.0 · Built on spoti.pw, libbs2b, WDL, and EeveeSpotify."
                              font:[UIFont systemFontOfSize:11] color:[UIColor colorWithWhite:1 alpha:0.38]];
 
     UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[hero, eyebrow, title, body, donate, later, thanks]];
@@ -473,8 +483,8 @@ void SGShowDonateSheet(void) {
 }
 
 SGModRow *SGDonateRow(void) {
-    SGModRow *row = SGWithSymbol(SGActionRow(@"Support spoti.pw", @"Buy the student behind it a coffee", ^{ SGShowDonateSheet(); }), @"cup.and.saucer.fill");
-    row.color = SGKofiColor();
+    SGModRow *row = SGWithSymbol(SGActionRow(@"Prism on GitHub", @"Open-source GPL-3.0 evolution of spoti.pw", ^{ SGOpenURL(SGRepoURL); }), @"sparkles");
+    row.color = SGGreen();
     return row;
 }
 
@@ -508,12 +518,5 @@ void SGOfferDonate(void) {
 }
 
 void SGWatchForDonate(void) {
-    nextAsk();
-    __block id observer = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                                          object:nil
-                                                                           queue:NSOperationQueue.mainQueue
-                                                                      usingBlock:^(NSNotification *note) {
-        [NSNotificationCenter.defaultCenter removeObserver:observer];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSettle * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ offerWhenClear(kTries); });
-    }];
+    // Prism does not display unsolicited nag sheets on launch.
 }

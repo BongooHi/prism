@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Prism — OLED Stealth</title>
+  <defs>
+    <!-- Internal cyan-to-magenta refraction glow (strictly inside triangle) -->
+    <radialGradient id="glow-cyan" cx="37%" cy="62%" r="36%">
+      <stop offset="0%" stop-color="#00EEFF" stop-opacity="0.80"/>
+      <stop offset="52%" stop-color="#00B4FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-magenta" cx="63%" cy="62%" r="36%">
+      <stop offset="0%" stop-color="#FF2090" stop-opacity="0.80"/>
+      <stop offset="52%" stop-color="#C81DFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-violet" cx="50%" cy="54%" r="30%">
+      <stop offset="0%" stop-color="#9A5CFF" stop-opacity="0.68"/>
+      <stop offset="65%" stop-color="#5B21B6" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Faceted translucent internal refraction core -->
+    <linearGradient id="core-fill" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#1CEEFF" stop-opacity="0.62"/>
+      <stop offset="50%" stop-color="#9C5CFF" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#FF2F96" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="core-left-facet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#38EEFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="core-rim" x1="0%" y1="30%" x2="100%" y2="70%">
+      <stop offset="0%" stop-color="#7AF5FF" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#D6B2FF" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#FF82C4" stop-opacity="0.72"/>
+    </linearGradient>
+
+    <!-- Sleek, unified thin specular-edged glass triangle outline -->
+    <linearGradient id="glass-tube-body" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#363E54" stop-opacity="0.95"/>
+      <stop offset="48%" stop-color="#171B27" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#282E42" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="outer-specular" x1="0.12" y1="0.02" x2="0.88" y2="0.98">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="28%" stop-color="#DEE9FF" stop-opacity="0.66"/>
+      <stop offset="56%" stop-color="#8C9AB8" stop-opacity="0.34"/>
+      <stop offset="84%" stop-color="#E2EAFA" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.94"/>
+    </linearGradient>
+    <!-- Top-left pure specular catch-light perfectly following the exact rounded triangle path -->
+    <linearGradient id="top-left-glint" x1="0.15" y1="0.0" x2="0.68" y2="0.58">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.68"/>
+      <stop offset="75%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="inner-refract-edge" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#1CEEFF" stop-opacity="0.68"/>
+      <stop offset="50%" stop-color="#A866FF" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#FF3399" stop-opacity="0.68"/>
+    </linearGradient>
+
+    <clipPath id="stealth-inner-clip">
+      <path d="M 484.29 266.00 C 502.02 235.28 521.98 235.28 539.71 266.00 L 786.82 694.00 C 804.55 724.72 794.58 742.00 759.11 742.00 L 264.89 742.00 C 229.42 742.00 219.45 724.72 237.18 694.00 Z"/>
+    </clipPath>
+    <clipPath id="core-clip">
+      <path d="M 489.48 389.00 C 503.44 364.82 520.56 364.82 534.52 389.00 L 662.69 611.00 C 676.65 635.18 668.09 650.00 640.17 650.00 L 383.83 650.00 C 355.91 650.00 347.35 635.18 361.31 611.00 Z"/>
+    </clipPath>
+    <filter id="core-soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+  </defs>
+
+  <!-- Layer 0: True pitch-black OLED background -->
+  <g id="background">
+    <rect width="1024" height="1024" fill="#000000"/>
+  </g>
+
+  <!-- Layer 1: Subtle glowing cyan-to-magenta internal refraction core -->
+  <g id="foreground-refraction-core" clip-path="url(#stealth-inner-clip)">
+    <rect x="180" y="200" width="664" height="580" fill="url(#glow-cyan)" filter="url(#core-soft)"/>
+    <rect x="180" y="200" width="664" height="580" fill="url(#glow-magenta)" filter="url(#core-soft)"/>
+    <rect x="180" y="200" width="664" height="580" fill="url(#glow-violet)" filter="url(#core-soft)"/>
+
+    <!-- Jewel-like translucent crystal core -->
+    <path d="M 489.48 389.00 C 503.44 364.82 520.56 364.82 534.52 389.00 L 662.69 611.00 C 676.65 635.18 668.09 650.00 640.17 650.00 L 383.83 650.00 C 355.91 650.00 347.35 635.18 361.31 611.00 Z" fill="url(#core-fill)"/>
+    <g clip-path="url(#core-clip)">
+      <polygon points="512.0,350.0 512.0,550.0 338.8,650.0"
+               fill="url(#core-left-facet)"/>
+      <line x1="512.0" y1="350.0" x2="512.0" y2="550.0"
+            stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="3"/>
+      <line x1="512.0" y1="550.0" x2="338.8" y2="650.0"
+            stroke="#7AF5FF" stroke-opacity="0.45" stroke-width="2.5"/>
+      <line x1="512.0" y1="550.0" x2="685.2" y2="650.0"
+            stroke="#FF82C4" stroke-opacity="0.45" stroke-width="2.5"/>
+    </g>
+    <path d="M 489.48 389.00 C 503.44 364.82 520.56 364.82 534.52 389.00 L 662.69 611.00 C 676.65 635.18 668.09 650.00 640.17 650.00 L 383.83 650.00 C 355.91 650.00 347.35 635.18 361.31 611.00 Z" fill="none" stroke="url(#core-rim)" stroke-width="3"/>
+  </g>
+
+  <!-- Layer 2: Thin specular-edged glass triangle outline -->
+  <g id="foreground-triangle-outline">
+    <path d="M 475.63 261.00 C 498.91 220.68 525.09 220.68 548.37 261.00 L 796.63 691.00 C 819.91 731.32 806.82 754.00 760.26 754.00 L 263.74 754.00 C 217.18 754.00 204.09 731.32 227.37 691.00 Z" fill="#FFFFFF" fill-opacity="0.025"/>
+    <!-- Unified machined glass outline tube -->
+    <path d="M 475.63 261.00 C 498.91 220.68 525.09 220.68 548.37 261.00 L 796.63 691.00 C 819.91 731.32 806.82 754.00 760.26 754.00 L 263.74 754.00 C 217.18 754.00 204.09 731.32 227.37 691.00 Z" fill="none" stroke="url(#glass-tube-body)" stroke-width="20" stroke-linejoin="round"/>
+    <!-- Subtle refracted inner rim sheen hugging the inside of the tube -->
+    <path d="M 484.29 266.00 C 502.02 235.28 521.98 235.28 539.71 266.00 L 786.82 694.00 C 804.55 724.72 794.58 742.00 759.11 742.00 L 264.89 742.00 C 229.42 742.00 219.45 724.72 237.18 694.00 Z" fill="none" stroke="url(#inner-refract-edge)" stroke-width="3" stroke-linejoin="round"/>
+    <!-- Razor-crisp specular glass edge -->
+    <path d="M 475.63 261.00 C 498.91 220.68 525.09 220.68 548.37 261.00 L 796.63 691.00 C 819.91 731.32 806.82 754.00 760.26 754.00 L 263.74 754.00 C 217.18 754.00 204.09 731.32 227.37 691.00 Z" fill="none" stroke="url(#outer-specular)" stroke-width="6.5" stroke-linejoin="round"/>
+    <!-- Precision directional top-left catch-light along the exact same rounded curve -->
+    <path d="M 475.63 261.00 C 498.91 220.68 525.09 220.68 548.37 261.00 L 796.63 691.00 C 819.91 731.32 806.82 754.00 760.26 754.00 L 263.74 754.00 C 217.18 754.00 204.09 731.32 227.37 691.00 Z" fill="none" stroke="url(#top-left-glint)" stroke-width="3.5" stroke-linejoin="round"/>
+  </g>
+</svg>

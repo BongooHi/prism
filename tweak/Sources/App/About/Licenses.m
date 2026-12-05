@@ -1,8 +1,18 @@
-// Mod > Licenses: the mod's own license, then each third-party one the build ships code under, in full,
-// since the MIT license asks for its text to travel with every copy.
+// Mod > Licenses: Prism's GPL-3.0 license, upstream spoti.pw attribution to Vojtěch Škopek,
+// and the full texts of the third-party licenses shipped in this build.
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "About.h"
+
+static NSString *const kGPLv3Notice =
+    @"Prism is an independent evolution of spoti.pw, originally created by Vojtěch Škopek "
+    @"(https://github.com/skopevoj/spoti.pw).\n\n"
+    @"This program is free software: you can redistribute it and/or modify it under the terms of the "
+    @"GNU General Public License as published by the Free Software Foundation, either version 3 of "
+    @"the License, or (at your option) any later version.\n\n"
+    @"This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; "
+    @"without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. "
+    @"See the GNU General Public License for more details.";
 
 static NSString *const kMIT =
     @"Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated "
@@ -30,11 +40,12 @@ static NSString *const kZlib =
     @"3. This notice may not be removed or altered from any source distribution.";
 
 UIViewController *SGLicensesPage(void) {
-    SGModRow *mod = SGLinkRow(@"spoti.pw", @"PolyForm Strict License 1.0.0", [SGRepoURL stringByAppendingString:@"/blob/main/LICENSE"]);
+    SGModRow *prism = SGLinkRow(@"Prism", @"GNU General Public License v3.0", [SGRepoURL stringByAppendingString:@"/blob/main/LICENSE"]);
+    SGModRow *upstream = SGLinkRow(@"spoti.pw (Upstream)", @"Original creator: Vojtěch Škopek · GPL-3.0", @"https://github.com/skopevoj/spoti.pw");
     SGModRow *bs2b = SGLinkRow(@"libbs2b", @"Crossfeed · MIT License", @"https://github.com/alexmarsev/libbs2b");
     SGModRow *wdl = SGLinkRow(@"WDL", @"Liveprog's EEL2 · zlib License", @"https://github.com/justinfrankel/WDL");
-    return [[SGModPage alloc] initWithTitle:@"Licenses" intro:@"The mod's own license, and the code from others it includes." sections:@[
-        SGSection(nil, @[mod]),
+    return [[SGModPage alloc] initWithTitle:@"Licenses" intro:@"Prism's license, upstream attribution, and third-party notices." sections:@[
+        SGNotedSection(nil, @[prism, upstream], kGPLv3Notice),
         SGNotedSection(nil, @[bs2b], [@"Copyright (c) 2005 Boris Mikhaylov\n\n" stringByAppendingString:kMIT]),
         SGNotedSection(nil, @[wdl], [@"Copyright (C) 2004-2013 Cockos Incorporated\nCopyright (C) 1999-2003 Nullsoft, Inc.\n\n"
                                      stringByAppendingString:kZlib]),

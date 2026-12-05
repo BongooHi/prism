@@ -35,6 +35,7 @@ typedef struct {
 @property (nonatomic, readonly) NSArray<UIColor *> *flowColors;
 // nil to the completion when the image has no bitmap to read (a symbol, a CIImage).
 + (void)paletteForImage:(UIImage *)image request:(SGRPaletteRequest)request completion:(void (^)(SGRPalette *palette))completion;
++ (void)paletteForImage:(UIImage *)image identity:(NSString *)identity request:(SGRPaletteRequest)request completion:(void (^)(SGRPalette *palette))completion;
 
 // `surface` tinted a little towards the artwork's dominant colour (brought down to a luminance of 0.05, then
 // 35% of it mixed in), so a tile or row on the surface quietly takes its cover's colour while white text on

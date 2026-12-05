@@ -58,9 +58,25 @@ void SGRHomeProbeEnd(SGRHomeProbe probe, CFTimeInterval began) {
     CFTimeInterval _time[SGRHomeProbeCount];
 }
 
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appBackgrounded) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_link invalidate];
+    _link = nil;
+}
+
+- (void)appBackgrounded {
+    if (_link) [self finish];
+}
+
 - (void)watch:(UIScrollView *)list {
     _layouts++;
-    if (_link || !(list.isDragging || list.isDecelerating)) return;
+    if (_link || SGAppIsBackgrounded() || !(list.isDragging || list.isDecelerating)) return;
     _list = list;
     _start = CACurrentMediaTime();
     _last = _worst = _frameSum = 0;
