@@ -51,8 +51,20 @@ need cyan "uv tool install 'cyan @ git+https://github.com/asdfzxcvbn/pyzule-rw'"
 # cyan skips -k with only a warning when its environment has no Pillow.
 if [ -n "$ICON" ]; then
   [ -f "$ICON" ] || { echo "no such icon: $ICON" >&2; exit 1; }
-  "$(dirname "$(readlink -f "$(command -v cyan)")")/python" -c 'import PIL' 2>/dev/null \
-    || { echo "cyan has no Pillow for --icon -> uv tool install --force --with pillow 'cyan @ git+https://github.com/asdfzxcvbn/pyzule-rw'" >&2; exit 1; }
+  CYAN_BIN="$(readlink -f "$(command -v cyan)")"
+  CYAN_PY="$(head -1 "$CYAN_BIN" | sed -n 's/^#![[:space:]]*//p')"
+  # Handle `#!/usr/bin/env python3` as well as direct `/path/to/python` shebangs.
+  if [ -z "$CYAN_PY" ] || ! $CYAN_PY -c 'import PIL' 2>/dev/null; then
+    CYAN_DIR="$(dirname "$CYAN_BIN")"
+    if [ -x "$CYAN_DIR/python3" ] && "$CYAN_DIR/python3" -c 'import PIL' 2>/dev/null; then
+      :
+    elif [ -x "$CYAN_DIR/python" ] && "$CYAN_DIR/python" -c 'import PIL' 2>/dev/null; then
+      :
+    else
+      echo "cyan has no Pillow for --icon -> uv tool install --force --with pillow 'cyan @ git+https://github.com/asdfzxcvbn/pyzule-rw'" >&2
+      exit 1
+    fi
+  fi
 fi
 
 APP_DIR="$(unzip -Z1 "$IN" | grep -oE '^Payload/[^/]+\.app/' | sort -u | head -1)"
