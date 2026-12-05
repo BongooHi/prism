@@ -477,7 +477,8 @@ static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL act
     } else if (hold.state != UIGestureRecognizerStateChanged) {
         __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (weakSelf) weakSelf->_holdingHome = NO;
+            __strong typeof(weakSelf) strong = weakSelf;
+            if (strong) strong->_holdingHome = NO;
         });
     }
 }
@@ -638,7 +639,8 @@ static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL act
         [weakSelf applyLayoutForCollapsed:collapsed];
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
-        if (weakSelf) weakSelf->_morphAnim = nil;
+        __strong typeof(weakSelf) strong = weakSelf;
+        if (strong) strong->_morphAnim = nil;
     }];
     _morphAnim = anim;
     [anim startAnimation];
