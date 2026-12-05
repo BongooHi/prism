@@ -293,10 +293,11 @@ static NSDictionary<NSString *, id> *normalizeImportedSettings(NSDictionary *raw
     NSDictionary<NSString *, NSString *> *aliases = crossTweakAliases();
     NSUInteger ignored = 0;
 
-    [raw enumerateKeysAndObjectsUsingBlock:^(id rawKey, id value, BOOL *stop) {
+    for (id rawKey in raw) {
+        id value = raw[rawKey];
         if (![rawKey isKindOfClass:NSString.class] || !value || value == NSNull.null) {
             ignored++;
-            return;
+            continue;
         }
         NSString *key = (NSString *)rawKey;
         NSString *targetKey = nil;
@@ -324,13 +325,13 @@ static NSDictionary<NSString *, id> *normalizeImportedSettings(NSDictionary *raw
 
         if (!targetKey || !isSetting(targetKey)) {
             ignored++;
-            return;
+            continue;
         }
 
         // Convert hex strings (e.g. "#FF2D55" from Chroma/Taurus) when mapping into accent color keys
         if ([targetKey isEqualToString:@"spotifyglass.accent"] || [targetKey isEqualToString:@"spotifyglass.redesign.accent"]) {
             NSNumber *rgb = parseHexRGB(mappedValue);
-            if (!rgb) { ignored++; return; }
+            if (!rgb) { ignored++; continue; }
             mappedValue = rgb;
             // Apply accent to redesigned look as well if coming from a non-Prism tweak that only had one accent key
             if (![raw objectForKey:@"spotifyglass.redesign.accent"] && [targetKey isEqualToString:@"spotifyglass.accent"]) {
@@ -340,10 +341,10 @@ static NSDictionary<NSString *, id> *normalizeImportedSettings(NSDictionary *raw
 
         if (![NSPropertyListSerialization propertyList:mappedValue isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
             ignored++;
-            return;
+            continue;
         }
         normalized[targetKey] = mappedValue;
-    }];
+    }
 
     if (ignoredOut) *ignoredOut = ignored;
     return normalized;
