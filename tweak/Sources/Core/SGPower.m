@@ -45,7 +45,7 @@ static BOOL computeThrottled(void) {
     if (!SGPowerAutoThrottleEnabled()) return NO;
     NSProcessInfo *info = NSProcessInfo.processInfo;
     if (info.isLowPowerModeEnabled) return YES;
-    if (info.thermalState >= NSProcessInfoThermalStateSerious) return YES;
+    if (info.thermalState >= NSProcessInfoThermalStateCritical) return YES;
     int pct = atomic_load(&sg_batteryPercent);
     bool charging = atomic_load(&sg_charging);
     if (pct >= 0 && !charging && pct <= (int)SGPowerBatteryThreshold()) return YES;
@@ -78,7 +78,7 @@ void SGPowerNotifyChanged(void) {
 BOOL SGPowerIsThrottled(void) {
     if (!SGPowerAutoThrottleEnabled()) return NO;
     return atomic_load(&sg_throttled) || NSProcessInfo.processInfo.isLowPowerModeEnabled
-        || NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
+        || NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateCritical;
 }
 
 BOOL SGAppIsBackgrounded(void) {

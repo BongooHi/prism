@@ -72,7 +72,7 @@ UIFont *SGRMonospacedDigitsFont(UIFont *font) {
 }
 
 BOOL SGRReduceMotion(void) {
-    return UIAccessibilityIsReduceMotionEnabled() || SGPowerIsThrottled();
+    return UIAccessibilityIsReduceMotionEnabled();
 }
 
 BOOL SGRReduceTransparency(void) {

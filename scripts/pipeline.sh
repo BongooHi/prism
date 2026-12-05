@@ -24,7 +24,9 @@ FLEX_DEB="$ROOT/vendor/com.hopeless.autoflex_0.0.1_iphoneos-arm.deb"
 BUNDLE_ID="${BUNDLE_ID:-}"
 mkdir -p "$ROOT/out"
 
-IN="" OUT="" WITH_FLEX=1 INSTALL=0 NAME="" ICON="$ROOT/design/icons/prism-classic.png"
+# Keep stock Spotify icon as the default installed app icon; Prism icons are injected as selectable
+# CFBundleAlternateIcons via scripts/inject-icons.py (pass --icon P.png to override primary).
+IN="" OUT="" WITH_FLEX=1 INSTALL=0 NAME="" ICON=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) OUT="$2"; shift 2 ;;

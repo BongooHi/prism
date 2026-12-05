@@ -30,7 +30,8 @@ static NSArray<SGAppIconOption *> *allIconOptions(void) {
             return opt;
         };
         options = @[
-            make(nil, @"prism-classic", @"Prism Classic", @"Optical Refraction · Primary", @"triangle.fill"),
+            make(nil, @"spotify-default", @"Spotify (Default)", @"Stock Spotify App Icon", @"music.note"),
+            make(@"PrismClassic", @"prism-classic", @"Prism Classic", @"Optical Refraction", @"triangle.fill"),
             make(@"PrismGlassDisc", @"prism-glass-disc", @"Glass Disc", @"Liquid Vinyl / CD", @"opticaldisc.fill"),
             make(@"PrismWaveform", @"prism-waveform", @"Waveform", @"Refracted Equalizer", @"waveform"),
             make(@"PrismClearMinimal", @"prism-clear-minimal", @"Clear Minimal", @"Ultra-Clean Frosted", @"square.stack.3d.up.fill"),
@@ -55,18 +56,35 @@ static NSString *currentIconTitle(void) {
             return opt.title;
         }
     }
-    return @"Prism Classic";
+    return @"Spotify (Default)";
+}
+
+static UIImage *primaryBundleIcon(void) {
+    NSDictionary *icons = NSBundle.mainBundle.infoDictionary[@"CFBundleIcons"];
+    NSDictionary *primary = [icons isKindOfClass:NSDictionary.class] ? icons[@"CFBundlePrimaryIcon"] : nil;
+    NSArray *files = [primary isKindOfClass:NSDictionary.class] ? primary[@"CFBundleIconFiles"] : nil;
+    NSString *last = [files.lastObject isKindOfClass:NSString.class] ? files.lastObject : nil;
+    if (last.length) {
+        UIImage *img = [UIImage imageNamed:last];
+        if (img) return img;
+    }
+    return [UIImage imageNamed:@"AppIcon60x60"] ?: [UIImage imageNamed:@"AppIcon"];
 }
 
 static UIImage *previewImageFor(SGAppIconOption *option) {
     NSBundle *bundle = NSBundle.mainBundle;
-    NSString *path = [bundle pathForResource:option.slug ofType:@"png" inDirectory:@"PrismIcons"];
-    if (!path && option.iconName.length) {
-        path = [bundle pathForResource:[option.iconName stringByAppendingString:@"@3x"] ofType:@"png"]
-            ?: [bundle pathForResource:[option.iconName stringByAppendingString:@"@2x"] ofType:@"png"]
-            ?: [bundle pathForResource:option.iconName ofType:@"png"];
+    UIImage *raw = nil;
+    if (!option.iconName) {
+        raw = primaryBundleIcon();
+    } else {
+        NSString *path = [bundle pathForResource:option.slug ofType:@"png" inDirectory:@"PrismIcons"];
+        if (!path) {
+            path = [bundle pathForResource:[option.iconName stringByAppendingString:@"@3x"] ofType:@"png"]
+                ?: [bundle pathForResource:[option.iconName stringByAppendingString:@"@2x"] ofType:@"png"]
+                ?: [bundle pathForResource:option.iconName ofType:@"png"];
+        }
+        raw = path ? [UIImage imageWithContentsOfFile:path] : nil;
     }
-    UIImage *raw = path ? [UIImage imageWithContentsOfFile:path] : nil;
     CGSize target = CGSizeMake(48, 48);
     if (raw) {
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:target];

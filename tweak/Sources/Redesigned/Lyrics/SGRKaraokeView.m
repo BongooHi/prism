@@ -1251,39 +1251,23 @@ typedef struct {
 // phone locked on the player kept the card ticking at 120 Hz against a screen that was off: 117 of
 // the 137 wake ups a second the mod cost over stock Spotify were this one link, measured with
 // scripts/battery-probe.sh. Nothing of the card is seen from the background, so nothing is drawn.
-- (void)setHidden:(BOOL)hidden {
-    BOOL changed = self.hidden != hidden;
-    [super setHidden:hidden];
-    if (changed) [self scheduleLink];
-}
-
-- (void)setAlpha:(CGFloat)alpha {
-    BOOL wasVisible = self.alpha > 0.01;
-    [super setAlpha:alpha];
-    if (wasVisible != (alpha > 0.01)) [self scheduleLink];
-}
-
-- (BOOL)isEffectivelyVisible {
+- (BOOL)canRunLink {
     if (!self.window || SGAppIsBackgrounded()) return NO;
-    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return NO;
-    for (UIView *v = self; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
-        if (v.hidden || v.alpha <= 0.01) return NO;
-    }
-    return YES;
+    return UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
 
 - (void)scheduleLink {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(startLink) object:nil];
     [_link invalidate];
     _link = nil;
-    if (![self isEffectivelyVisible]) return;
+    if (![self canRunLink]) return;
     NSTimeInterval wait = SGPlayerTransitionEnds() - CACurrentMediaTime();
     if (wait <= 0) [self startLink];
     else [self performSelector:@selector(startLink) withObject:nil afterDelay:wait + kTransitionSlack inModes:@[NSRunLoopCommonModes]];
 }
 
 - (void)startLink {
-    if (![self isEffectivelyVisible] || _link) return;
+    if (![self canRunLink] || _link) return;
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     _link.preferredFrameRateRange = SGPowerIsThrottled()
         ? CAFrameRateRangeMake(24, 30, 30)

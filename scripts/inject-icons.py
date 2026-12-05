@@ -20,8 +20,8 @@ from pathlib import Path
 
 from PIL import Image
 
-PRIMARY_SLUG = "prism-classic"
 ALTERNATES = [
+    ("PrismClassic", "prism-classic"),
     ("PrismGlassDisc", "prism-glass-disc"),
     ("PrismWaveform", "prism-waveform"),
     ("PrismClearMinimal", "prism-clear-minimal"),
@@ -79,7 +79,7 @@ def main() -> int:
         return 1
 
     # Verify all icon PNGs exist before touching the IPA
-    required = [PRIMARY_SLUG] + [slug for _, slug in ALTERNATES]
+    required = [slug for _, slug in ALTERNATES]
     for slug in required:
         p = icons_dir / f"{slug}.png"
         if not p.is_file():

@@ -23,21 +23,19 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Player.h"
 
-static const CGFloat kLyricsGlyphSize = 20;
+static const CGFloat kLyricsGlyphSize = 17;
 // Filled and at full strength while the lyrics are up, the way the Music app marks the control that is on.
 static NSString *const kLyricsSymbol = @"quote.bubble", *const kLyricsSymbolOpen = @"quote.bubble.fill";
 // Where the three glyphs sit, as parts of the footer's width.
 static const CGFloat kLeading = 0.2, kMiddle = 0.5, kTrailing = 0.8;
 static const CGFloat kGlyphMaxWidth = 30;
 
-// Issue #54: Spotify ends its bottom stack 61pt above the screen's bottom (01.txt:127, 576.67 + 236 of
-// 874), so the row's middle sat 83pt up, well clear of the home indicator, and the controls crowded it.
-// The Music app keeps that row just over the home indicator: its middle this far above the safe area's
-// bottom, and never less than kRowMinBottom above the screen's on a phone without a home indicator.
-static const CGFloat kRowAboveSafeArea = 20, kRowMinBottom = 34;
-// The controls follow a share of the row's move when nothing stands between them, so the gaps above
-// and below them even out instead of all the room opening under them.
-static const CGFloat kControlsShare = 0.3;
+// Issue #54: Spotify ends its bottom stack well above the home indicator, so the footer row sits
+// elevated and the playback controls crowd the scrubber. Pull the footer closer to the home
+// indicator (middle kRowAboveSafeArea above safeAreaInsets.bottom) and let the controls follow so
+// the vertical rhythm matches Apple Music.
+static const CGFloat kRowAboveSafeArea = 12, kRowMinBottom = 26;
+static const CGFloat kControlsShare = 0.42;
 
 static char kConnectKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kReachKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph;
@@ -147,33 +145,54 @@ static UIView *rowAbove(UIView *row) {
 }
 
 static void lowerRow(UIView *row) {
-    UIView *stack = row.superview, *player = stack.superview;
     UIWindow *window = row.window;
-    if (![stack isKindOfClass:UIStackView.class] || !player || !window) return;
-    // Where the stack put the row, the row's own transform left out, and where it belongs.
-    CGFloat middle = [stack convertPoint:row.center toView:player].y;
+    if (!window || !row.superview) return;
+    // Find the enclosing vertical UIStackView (npv.bottomStackView), even if Spotify wraps the unit view;
+    // if Spotify replaced it with another container, fall back to row's direct superview.
+    UIView *arranged = row;
+    UIView *container = row.superview;
+    for (UIView *v = row; v.superview && ![v.superview isKindOfClass:UIWindow.class]; v = v.superview) {
+        if ([v.superview isKindOfClass:UIStackView.class] && ((UIStackView *)v.superview).axis == UILayoutConstraintAxisVertical) {
+            arranged = v;
+            container = v.superview;
+            break;
+        }
+    }
+    UIView *player = container.superview;
+    if (!player) return;
+    // Walk up to the full-height player view so geometry stays in the player's own coordinates
+    // (invariant while the player sheet slides up or is dragged down).
+    for (UIView *v = player; v && v.superview && ![v.superview isKindOfClass:UIWindow.class]; v = v.superview) {
+        if (v.bounds.size.height >= window.bounds.size.height - 20) {
+            player = v;
+            break;
+        }
+    }
+
+    // Where the container put `arranged`, `arranged`'s own transform left out, and where it belongs.
+    CGFloat middle = [container convertPoint:arranged.center toView:player].y;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
     CGFloat move = MAX(0, round(target - middle));
     CGAffineTransform down = CGAffineTransformMakeTranslation(0, move);
-    if (!CGAffineTransformEqualToTransform(row.transform, down)) row.transform = down;
+    if (!CGAffineTransformEqualToTransform(arranged.transform, down)) arranged.transform = down;
 
     // Only the controls, and only straight above: a volume row between them keeps its place and theirs.
-    UIView *above = rowAbove(row);
+    UIView *above = rowAbove(arranged);
     BOOL controls = [NSStringFromClass(unitOf(above).class) containsString:@"PlaybackControlsElementsUnit"];
     CGAffineTransform follow = CGAffineTransformMakeTranslation(0, controls ? round(move * kControlsShare) : 0);
     if (above && controls && !CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
 
-    SGRFooterReach *reach = objc_getAssociatedObject(row, &kReachKey);
+    SGRFooterReach *reach = objc_getAssociatedObject(arranged, &kReachKey);
     if (!reach) {
         reach = [SGRFooterReach new];
-        reach.row = row;
-        objc_setAssociatedObject(row, &kReachKey, reach, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        reach.row = arranged;
+        objc_setAssociatedObject(arranged, &kReachKey, reach, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (reach.superview != player) [player addSubview:reach];
-    CGRect stackFrame = [stack convertRect:stack.bounds toView:player];
-    CGRect drawn = [row convertRect:row.bounds toView:player];
-    CGFloat from = CGRectGetMaxY(stackFrame);
+    CGRect containerFrame = [container convertRect:container.bounds toView:player];
+    CGRect drawn = [arranged convertRect:arranged.bounds toView:player];
+    CGFloat from = CGRectGetMaxY(containerFrame);
     CGRect band = CGRectMake(CGRectGetMinX(drawn), from, drawn.size.width, MAX(0, CGRectGetMaxY(drawn) - from));
     if (!CGRectEqualToRect(reach.frame, band)) reach.frame = band;
 
@@ -185,6 +204,12 @@ static void lowerRow(UIView *row) {
 }
 
 %hook _TtC20NowPlaying_ModesImpl18FooterElementsUnit
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host) lowerRow(host);
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
