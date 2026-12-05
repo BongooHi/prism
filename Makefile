@@ -1,4 +1,7 @@
 # Entry points; the real work is in scripts/. IPA defaults to the first file in ipa/.
+# Target Spotify version: 9.1.86 (override with TARGET_SPOTIFY_VERSION=... if needed).
+TARGET_SPOTIFY_VERSION ?= 9.1.86
+export TARGET_SPOTIFY_VERSION
 IPA ?= $(firstword $(wildcard ipa/*.ipa))
 
 # What goes on the phone is the mod alone. FLEX is the inspector `make trees` reads the screens

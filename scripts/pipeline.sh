@@ -62,14 +62,19 @@ rm -f "$ROOT/out/.info.plist"
 # The name carries the mod's version, not Spotify's: it is the one the About page shows and the one
 # worth telling builds apart by. version.txt is read the way tweak/Makefile reads it, so a build from
 # a fork left behind by a release is named for the version it really is.
+TARGET_SPOTIFY_VERSION="${TARGET_SPOTIFY_VERSION:-9.1.86}"
 MOD_VERSION="$(cat "$ROOT/version.txt" 2>/dev/null || true)"
 : "${MOD_VERSION:=0.0.0}"
 OUT="${OUT:-$ROOT/out/Prism-$MOD_VERSION.ipa}"
-echo "==> Prism $MOD_VERSION on Spotify $SPOTIFY_VERSION -> $OUT"
+echo "==> Prism $MOD_VERSION on Spotify $SPOTIFY_VERSION (target $TARGET_SPOTIFY_VERSION) -> $OUT"
+if [ "$SPOTIFY_VERSION" != "$TARGET_SPOTIFY_VERSION" ]; then
+  echo "    note: IPA is Spotify $SPOTIFY_VERSION (Prism targets $TARGET_SPOTIFY_VERSION); continuing anyway"
+fi
 
-# The flag table is generated rather than committed, so it always matches the IPA being built.
-if [ ! -f "$ROOT/tweak/Sources/Shared/Flags/SGFlagList.m" ]; then
-  echo "==> extracting the flag table (once, about 40 s)"
+# The flag table is generated rather than committed, so it always matches the IPA being built
+# (re-extracted automatically when switching Spotify versions, e.g. 9.1.78 -> 9.1.86).
+if [ ! -f "$ROOT/tweak/Sources/Shared/Flags/SGFlagList.m" ] || ! grep -q "from Spotify ${SPOTIFY_VERSION}\." "$ROOT/tweak/Sources/Shared/Flags/SGFlagList.m" 2>/dev/null; then
+  echo "==> extracting the flag table for Spotify $SPOTIFY_VERSION (once per version, about 40 s)"
   "$ROOT/scripts/extract-flags.py" "$IN"
 fi
 

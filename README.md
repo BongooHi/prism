@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/iOS-26%2B%20%7C%2016.1%2B-000000?style=for-the-badge&logo=ios&logoColor=white" alt="iOS 26+ | 16.1+">
-  <img src="https://img.shields.io/badge/Spotify-9.1.78-1ED760?style=for-the-badge&logo=spotify&logoColor=white" alt="Spotify 9.1.78">
+  <img src="https://img.shields.io/badge/Spotify-9.1.86-1ED760?style=for-the-badge&logo=spotify&logoColor=white" alt="Spotify 9.1.86">
   <img src="https://img.shields.io/badge/Objective--C-3A95E3?style=for-the-badge&logo=apple&logoColor=white" alt="Objective-C">
   <img src="https://img.shields.io/badge/GitHub_Actions-2671E5?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions">
   <img src="https://img.shields.io/badge/License-GPL_v3-blue?style=for-the-badge" alt="GPL-3.0">
@@ -24,7 +24,7 @@
 
 **Prism** is an independent, open-source GPL-3.0 evolution of [spoti.pw](https://github.com/skopevoj/spoti.pw) (based on v0.21.1) — a no-jailbreak Theos tweak that rebuilds Spotify for iOS with Apple's Liquid Glass design language, injected into your own decrypted IPA and signed with your own certificate.
 
-Built and tested on **Spotify 9.1.78** — use that version's decrypted IPA. Because the tweak hooks Spotify's internal classes, other Spotify versions may fail or misbehave.
+Built and tested on **Spotify 9.1.86** — use that version's decrypted IPA. Because the tweak hooks Spotify's internal classes, other Spotify versions may fail or misbehave.
 
 | Capability | Minimum iOS |
 |---|---|
@@ -50,11 +50,11 @@ The Liquid Glass redesign relies on system `UIGlassEffect` (iOS 26+). Below iOS 
 
 ## Build it
 
-No Spotify IPA is distributed. Supply your own decrypted **Spotify 9.1.78** IPA to produce an unsigned `Prism-<version>.ipa` ready for SideStore, Feather, TrollStore, or any certificate signer. Each [GitHub Release](https://github.com/BongooHi/prism/releases) also attaches the compiled `.deb`.
+No Spotify IPA is distributed. Supply your own decrypted **Spotify 9.1.86** IPA to produce an unsigned `Prism-<version>.ipa` ready for SideStore, Feather, TrollStore, or any certificate signer. Each [GitHub Release](https://github.com/BongooHi/prism/releases) also attaches the compiled `.deb`.
 
 ### Build with GitHub Actions
 
-Fork this repo, enable Actions, and run **Build Prism IPA from your own Spotify IPA**. Provide a direct link to your decrypted Spotify 9.1.78 `.ipa` — the URL is masked in logs and the built `Prism.ipa` is returned as a workflow artifact.
+Fork this repo, enable Actions, and run **Build Prism IPA from your own Spotify IPA**. Provide a direct link to your decrypted Spotify 9.1.86 `.ipa` — the URL is masked in logs and the built `Prism.ipa` is returned as a workflow artifact.
 
 ### Build on a Mac
 
@@ -65,7 +65,7 @@ brew install make ldid dpkg zsign ideviceinstaller libimobiledevice
 uv tool install --with pillow "cyan @ git+https://github.com/asdfzxcvbn/pyzule-rw"
 ```
 
-Place your decrypted Spotify 9.1.78 `.ipa` in `ipa/`, then run:
+Place your decrypted Spotify 9.1.86 `.ipa` in `ipa/`, then run:
 
 ```bash
 make release    # out/Prism-<version>.ipa, unsigned and ready to sign

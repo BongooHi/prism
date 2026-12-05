@@ -29,8 +29,8 @@ body:
     id: spotify-version
     attributes:
       label: Spotify version
-      description: Prism Settings → About Prism → Spotify. Prism is built for 9.1.78; other versions may break.
-      placeholder: "9.1.78"
+      description: Prism Settings → About Prism → Spotify. Prism is built for 9.1.86; other versions may break.
+      placeholder: "9.1.86"
     validations:
       required: true
   - type: input

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "Direct link to a decrypted Spotify 9.1.78 IPA"
+        description: "Direct link to a decrypted Spotify 9.1.86 IPA"
         required: true
         type: string
       upload_method:
@@ -15,6 +15,7 @@ on:
 
 env:
   THEOS: ${{ github.workspace }}/theos
+  TARGET_SPOTIFY_VERSION: "9.1.86"
 
 jobs:
   build:
