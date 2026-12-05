@@ -69,16 +69,16 @@ SGModSection *SGAppearanceSection(void) {
     [rows addObjectsFromArray:SGRedesignedUIStored() ? SGRAppearanceRows() : SGNativeAppearanceRows()];
     if (SGRedesignedUIStored()) {
         SGModRow *barStyle = SGWithSymbol(
-            SGChoiceRow(@"Bar & navigation style",
-                        @"Apple Music collapsing pill UI or Spotify Classic",
+            SGChoiceRow(@"Bar style",
+                        @"Collapsing Apple Music or Spotify",
                         SGRKeyBarStyle,
-                        @[@"Apple Music (Collapsing)", @"Spotify Classic"],
+                        @[@"Apple Music", @"Spotify"],
                         0),
             @"dock.rectangle"
         );
         barStyle.choiceNotes = @[
-            @"Slim collapsing Liquid Glass miniplayer with rounded-square cover and scroll-collapsing tab bar",
-            @"Full-width miniplayer with progress bar, circular cover, and static tab bar",
+            @"Collapsing bottom pill bar with rounded-square cover",
+            @"Full-width miniplayer with progress bar and static tab bar",
         ];
         [rows addObject:barStyle];
 
@@ -86,11 +86,11 @@ SGModSection *SGAppearanceSection(void) {
         layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
         [rows addObject:layout];
     }
-    SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
+    SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Logos & Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
     artistHeaders.value = ^NSString *{
         NSUInteger custom = SGCustomArtistHeaderCount();
         if (custom > 0) return [NSString stringWithFormat:@"%lu custom", (unsigned long)custom];
-        return SGFlag(SGKeyArtistHeaderExternal, NO) ? @"Chain" : @"Spotify";
+        return SGFlag(SGKeyArtistHeaderExternal, YES) ? @"On" : @"Off";
     };
     [rows addObject:artistHeaders];
     [rows addObject:SGAppIconRow()];

@@ -33,6 +33,7 @@ static BOOL setText(UILabel *label, NSString *text) {
 
 @implementation SGRHeaderInfo {
     UILabel *_title, *_creator, *_length, *_about;
+    UIImageView *_titleLogo;
     SGRMirrorButton *_shuffle, *_trailing;
     SGRPlayCapsule *_play;
     __weak UIView *_creatorLink;
@@ -43,6 +44,16 @@ static BOOL setText(UILabel *label, NSString *text) {
     _title = infoLabel(self, SGRFont(UIFontTextStyleTitle2, UIFontWeightBold, UIContentSizeCategoryExtraLarge),
                        SGRPrimary(), 2, NSTextAlignmentCenter);
     _title.accessibilityTraits = UIAccessibilityTraitHeader;
+
+    _titleLogo = [UIImageView new];
+    _titleLogo.contentMode = UIViewContentModeScaleAspectFit;
+    _titleLogo.hidden = YES;
+    _titleLogo.userInteractionEnabled = NO;
+    _titleLogo.layer.shadowColor = UIColor.blackColor.CGColor;
+    _titleLogo.layer.shadowOpacity = 0.55f;
+    _titleLogo.layer.shadowRadius = 8;
+    _titleLogo.layer.shadowOffset = CGSizeMake(0, 2);
+    [self addSubview:_titleLogo];
     _creator = infoLabel(self, SGRFont(UIFontTextStyleBody, UIFontWeightRegular, UIContentSizeCategoryExtraLarge),
                          SGRSecondary(), 1, NSTextAlignmentCenter);
     _length = infoLabel(self, SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryExtraLarge),
@@ -79,11 +90,20 @@ static BOOL setText(UILabel *label, NSString *text) {
 - (BOOL)showTitle:(NSString *)title creator:(NSString *)creator length:(NSString *)length about:(NSString *)about {
     BOOL changed = NO;
     changed |= setText(_title, title);
+    if (_titleLogo.image) _title.hidden = YES;
     changed |= setText(_creator, creator);
     changed |= setText(_length, length);
     changed |= setText(_about, about);
     if (changed) [self setNeedsLayout];
     return changed;
+}
+
+- (void)showTitleLogo:(UIImage *)logo {
+    if (_titleLogo.image == logo) return;
+    _titleLogo.image = logo;
+    _titleLogo.hidden = (logo == nil);
+    _title.hidden = (logo != nil) || (_title.text.length == 0);
+    [self setNeedsLayout];
 }
 
 // The creator line, tappable. The label is as wide as the view and centred, so the target is narrowed to
@@ -145,12 +165,27 @@ static BOOL setText(UILabel *label, NSString *text) {
     if (_trailing.source) [_trailing feedFrom:_trailing.source];
 }
 
+- (CGFloat)logoHeightForWidth:(CGFloat)width {
+    if (_titleLogo.hidden || !_titleLogo.image) return 0;
+    CGSize sz = _titleLogo.image.size;
+    if (sz.width <= 0 || sz.height <= 0) return 0;
+    CGFloat maxW = MAX(80, width - 80);
+    CGFloat maxH = 54.0;
+    CGFloat h = MIN(maxH, maxW * (sz.height / sz.width));
+    return ceil(MAX(28.0, h));
+}
+
 - (CGFloat)contentHeightForWidth:(CGFloat)width {
     CGFloat text = MAX(0, width - 2 * kSide), height = 0;
-    UILabel *previous = nil;
+    UIView *previous = nil;
+    CGFloat logoH = [self logoHeightForWidth:width];
+    if (logoH > 0) {
+        height += logoH;
+        previous = _titleLogo;
+    }
     for (UILabel *label in @[_title, _creator, _length]) {
         if (label.hidden) continue;
-        if (previous) height += previous == _creator ? 4 : 2;
+        if (previous) height += previous == _creator ? 4 : 4;
         height += ceil([label sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height);
         previous = label;
     }
@@ -165,10 +200,17 @@ static BOOL setText(UILabel *label, NSString *text) {
     CGFloat width = self.bounds.size.width, text = MAX(0, width - 2 * kSide);
     CGFloat y = round(self.bounds.size.height - SGRHeaderInfoBottom - [self contentHeightForWidth:width]);
 
-    UILabel *previous = nil;
+    UIView *previous = nil;
+    CGFloat logoH = [self logoHeightForWidth:width];
+    if (logoH > 0) {
+        CGFloat maxW = MAX(80, width - 80);
+        _titleLogo.frame = CGRectMake(round((width - maxW) / 2.0), y, maxW, logoH);
+        y += logoH;
+        previous = _titleLogo;
+    }
     for (UILabel *label in @[_title, _creator, _length]) {
         if (label.hidden) continue;
-        if (previous) y += previous == _creator ? 4 : 2;
+        if (previous) y += 4;
         CGFloat height = ceil([label sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height);
         label.frame = CGRectMake(kSide, y, text, height);
         y += height;

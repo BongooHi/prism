@@ -34,21 +34,25 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     sg_barCollapsed = collapsed;
     UIView *container = sg_barContainerView;
     if (!container) return;
+    // Apple Music scroll-collapse: smoothly shift the miniplayer down into the tab row and right
+    // beside the compact circular active-tab glass pill (no fade-out).
+    CGFloat w = container.bounds.size.width;
+    CGFloat shiftX = collapsed ? round(w * 0.095) : 0;
+    CGFloat shiftY = collapsed ? 54.0 : 0;
     CGAffineTransform target = collapsed
-        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.94, 0.92), CGAffineTransformMakeTranslation(0, 8))
+        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.79, 0.92), CGAffineTransformMakeTranslation(shiftX, shiftY))
         : CGAffineTransformIdentity;
-    CGFloat alpha = collapsed ? 0.92 : 1.0;
     if (!animated || UIAccessibilityIsReduceMotionEnabled() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
         container.transform = target;
-        container.alpha = alpha;
+        container.alpha = 1.0;
         return;
     }
     [sg_barCollapseAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.84 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.82 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.46 timingParameters:timing];
     [anim addAnimations:^{
         container.transform = target;
-        container.alpha = alpha;
+        container.alpha = 1.0;
     }];
     sg_barCollapseAnim = anim;
     [anim startAnimation];
@@ -147,12 +151,14 @@ static void styleNowPlayingBar(UIViewController *container) {
 
     CGRect frame = card ? SGFrameIn(card, container.view) : contentBounds(bar, container.view);
     if (CGRectIsNull(frame)) return;
-    frame.size.height = MIN(frame.size.height, appleStyle ? 54 : 80);
+    frame.size.height = MIN(frame.size.height, appleStyle ? 56 : 80);
     if (frame.size.height < 30 || frame.size.width < 100) return;
 
+    // Keep the glass capsule comfortably wrapping the rounded-square artwork on the left (zero overhang).
     if (appleStyle) {
-        CGFloat insetX = 6;
-        frame = CGRectInset(frame, insetX, 1);
+        frame = CGRectInset(frame, -2, 0);
+        frame.origin.x = MAX(6, frame.origin.x);
+        frame.size.width = MIN(container.view.bounds.size.width - 12, frame.size.width);
     }
 
     CGFloat radius = MIN(appleStyle ? kAppleCardRadius : kCardRadius, frame.size.height / 2);

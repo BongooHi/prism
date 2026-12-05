@@ -50,15 +50,19 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host);
 // (PlayerMorph.x).
 void SGRPlayerSetCoverHidden(BOOL hidden);
 
-#pragma mark - the lyrics in the player (PlayerLyrics.x)
+#pragma mark - the lyrics & inline queue in the player (PlayerLyrics.x)
 
 // Whether the playing track has lyrics the player can show.
 BOOL SGRPlayerLyricsAvailable(void);
-// Whether the player is showing them.
+// Whether the player is showing inline lyrics.
 BOOL SGRPlayerLyricsOpen(void);
-// Shows them, or puts the cover back; does nothing when there are none to show.
+// Whether the player is showing the inline Continue Playing queue.
+BOOL SGRPlayerQueueOpen(void);
+// Shows inline lyrics, or puts the cover back; does nothing when there are none to show.
 void SGRPlayerToggleLyrics(void);
-// Called by PlayerLyrics.x whenever either of those two changed, so the footer's lyrics glyph follows
+// Shows the inline Continue Playing queue on the same Now Playing screen, or puts the cover back.
+void SGRPlayerToggleQueue(void);
+// Called by PlayerLyrics.x whenever lyrics/queue open state changed, so the footer glyphs follow
 // (PlayerFooter.x). It returns at once when nothing changed.
 void SGRPlayerLyricsChanged(void);
 

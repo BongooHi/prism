@@ -39,7 +39,7 @@ static const CGFloat kRowAboveSafeArea = 12, kRowMinBottom = 26;
 static const CGFloat kControlsShare = 0.42;
 
 static char kConnectKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
-static __weak SGRGlyphButton *sg_lyricsGlyph;
+static __weak SGRGlyphButton *sg_lyricsGlyph, *sg_queueGlyph;
 
 // The view the footer's stack view arranges around `view`.
 static UIView *arrangedAround(UIView *view, UIView *host) {
@@ -68,32 +68,46 @@ static CGFloat moveTo(UIView *arranged, UIView *view, CGPoint point, UIView *hos
 
 void SGRPlayerLyricsChanged(void) {
     SGRGlyphButton *glyph = sg_lyricsGlyph;
-    if (!glyph) return;
-    BOOL enabled = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen(), open = SGRPlayerLyricsOpen();
-    BOOL wasOpen = [glyph.glyph.symbol isEqualToString:kLyricsSymbolOpen];
-    if (glyph.enabled == enabled && wasOpen == open) return;
-    // Lyrics turn up once the player has fetched them, well after the footer laid out: a fade, not a pop.
-    // While the player opens or closes the glyph and the lyrics come and go together, so nothing animates.
-    BOOL animated = glyph.window && !SGRPlayerIsTransitioning();
-    [glyph.glyph setSymbol:open ? kLyricsSymbolOpen : kLyricsSymbol animated:animated];
-    void (^mark)(void) = ^{
-        glyph.enabled = enabled;
-        glyph.glyph.tintColor = open ? SGRPrimary() : SGRSecondary();
-    };
-    if (animated) SGRAnimate(SGRMotionFade, mark, nil);
-    else mark();
+    if (glyph) {
+        BOOL enabled = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen(), open = SGRPlayerLyricsOpen();
+        BOOL wasOpen = [glyph.glyph.symbol isEqualToString:kLyricsSymbolOpen];
+        if (glyph.enabled != enabled || wasOpen != open) {
+            BOOL animated = glyph.window && !SGRPlayerIsTransitioning();
+            [glyph.glyph setSymbol:open ? kLyricsSymbolOpen : kLyricsSymbol animated:animated];
+            void (^mark)(void) = ^{
+                glyph.enabled = enabled;
+                glyph.glyph.tintColor = open ? SGRPrimary() : SGRSecondary();
+            };
+            if (animated) SGRAnimate(SGRMotionFade, mark, nil);
+            else mark();
+        }
+    }
+    SGRGlyphButton *q = sg_queueGlyph;
+    if (q) {
+        BOOL qOpen = SGRPlayerQueueOpen();
+        BOOL animated = q.window && !SGRPlayerIsTransitioning();
+        void (^markQ)(void) = ^{
+            q.backgroundColor = qOpen ? [UIColor colorWithWhite:1 alpha:0.86] : UIColor.clearColor;
+            q.glyph.tintColor = qOpen ? UIColor.blackColor : SGRSecondary();
+        };
+        if (animated) SGRAnimate(SGRMotionFade, markQ, nil);
+        else markQ();
+    }
 }
 
-static SGRGlyphButton *queueGlyphIn(UIView *host, UIView *nativeQueue) {
+static SGRGlyphButton *queueGlyphIn(UIView *host) {
     SGRGlyphButton *glyph = objc_getAssociatedObject(host, &kQueueGlyphKey);
     if (!glyph) {
         glyph = [SGRGlyphButton buttonWithSymbol:@"list.bullet" pointSize:kLyricsGlyphSize title:@"Queue"];
         glyph.glyph.tintColor = SGRSecondary();
+        glyph.layer.cornerRadius = 18;
+        glyph.layer.cornerCurve = kCACornerCurveContinuous;
+        glyph.clipsToBounds = YES;
         objc_setAssociatedObject(host, &kQueueGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    __weak UIView *weakNative = nativeQueue;
-    glyph.onTap = ^{ SGRPlayerPresentQueue(weakNative); };
+    glyph.onTap = ^{ SGRPlayerToggleQueue(); };
     if (glyph.superview != host) [host addSubview:glyph];
+    sg_queueGlyph = glyph;
     return glyph;
 }
 
@@ -262,10 +276,11 @@ static void lowerRow(UIView *row) {
     if (SGFlag(SGRKeyContinuePlayingQueue, YES)) {
         SGRPlayerVanish(queue);
         SGRPlayerVanish(arrangedAround(queue, host));
-        SGRGlyphButton *queueBtn = queueGlyphIn(host, queue);
-        queueBtn.bounds = CGRectMake(0, 0, 44, 44);
+        SGRGlyphButton *queueBtn = queueGlyphIn(host);
+        queueBtn.bounds = CGRectMake(0, 0, 36, 36);
         queueBtn.center = CGPointMake(round(width * (rtl ? kLeading : kTrailing)), middleY);
         queueFrom = queueBtn.center.x;
+        SGRPlayerLyricsChanged();
     } else {
         queueFrom = moveTo(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
     }

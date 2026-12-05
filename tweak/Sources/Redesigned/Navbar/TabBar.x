@@ -28,9 +28,12 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 @property (nonatomic, weak) UILongPressGestureRecognizer *hold;
 @property (nonatomic) BOOL holding;
 @property (nonatomic, strong) UIViewPropertyAnimator *springAnimator;
+@property (nonatomic, strong) UIButton *compactPill;
+@property (nonatomic, strong) UIVisualEffectView *compactGlass;
 @property (nonatomic) BOOL scrollCollapsed;
 - (void)animateSelectionSpring;
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated;
+- (void)syncCompactPillIcon;
 @end
 
 static __weak SGRSystemTabBar *sg_liveTabBar;
@@ -216,27 +219,85 @@ static void forwardTap(UIView *item) {
     [anim startAnimation];
 }
 
+- (void)ensureCompactPill {
+    UIView *host = self.superview;
+    if (!host) return;
+    if (!self.compactPill) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.accessibilityLabel = @"Expand tab bar";
+        btn.tintColor = SGRAccent();
+        btn.alpha = 0;
+        btn.hidden = YES;
+        btn.transform = CGAffineTransformMakeScale(0.65, 0.65);
+
+        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        glass.userInteractionEnabled = NO;
+        SGShapeGlass(glass, 26, YES);
+        [btn insertSubview:glass atIndex:0];
+        self.compactGlass = glass;
+
+        [btn addTarget:self action:@selector(expandFromCompactPill) forControlEvents:UIControlEventTouchUpInside];
+        self.compactPill = btn;
+    }
+    if (self.compactPill.superview != host) [host addSubview:self.compactPill];
+    CGFloat side = 52;
+    CGFloat y = MAX(4, round((host.bounds.size.height - host.safeAreaInsets.bottom - side) / 2.0));
+    self.compactPill.frame = CGRectMake(14, y, side, side);
+    self.compactGlass.frame = self.compactPill.bounds;
+    [self syncCompactPillIcon];
+}
+
+- (void)syncCompactPillIcon {
+    if (!self.compactPill) return;
+    UIImage *img = self.selectedItem.selectedImage ?: self.selectedItem.image ?: [UIImage systemImageNamed:@"house.fill"];
+    [self.compactPill setImage:img forState:UIControlStateNormal];
+    self.compactPill.tintColor = SGRAccent();
+}
+
+- (void)expandFromCompactPill {
+    [self setScrollCollapsed:NO animated:YES];
+}
+
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
     if (_scrollCollapsed == collapsed) return;
     _scrollCollapsed = collapsed;
+    [self ensureCompactPill];
     SGRNowPlayingBarSetCollapsed(collapsed, animated);
-    CGAffineTransform target = collapsed
-        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.955, 0.94), CGAffineTransformMakeTranslation(0, 6))
+
+    // Smoothly shift & compress the full tab bar toward the leading circular active-tab pill
+    // (Apple Music iOS 26 morph), never just fading in place.
+    CGFloat w = MAX(self.bounds.size.width, 320);
+    CGAffineTransform barTarget = collapsed
+        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.24, 0.84), CGAffineTransformMakeTranslation(-round(w * 0.36), 0))
         : CGAffineTransformIdentity;
-    CGFloat alpha = collapsed ? 0.90 : 1.0;
+    CGFloat barAlpha = collapsed ? 0.0 : 1.0;
+
+    CGAffineTransform pillTarget = collapsed ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.55, 0.55);
+    CGFloat pillAlpha = collapsed ? 1.0 : 0.0;
+    if (collapsed) self.compactPill.hidden = NO;
+
     if (!animated || SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
-        self.transform = target;
-        self.alpha = alpha;
+        self.transform = barTarget;
+        self.alpha = barAlpha;
+        self.compactPill.transform = pillTarget;
+        self.compactPill.alpha = pillAlpha;
+        self.compactPill.hidden = !collapsed;
         return;
     }
     [self.springAnimator stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.84 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.82 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.46 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
-        weakSelf.transform = target;
-        weakSelf.alpha = alpha;
+        weakSelf.transform = barTarget;
+        weakSelf.alpha = barAlpha;
+        weakSelf.compactPill.transform = pillTarget;
+        weakSelf.compactPill.alpha = pillAlpha;
+    }];
+    [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        if (!weakSelf.scrollCollapsed) weakSelf.compactPill.hidden = YES;
     }];
     self.springAnimator = anim;
     [anim startAnimation];
@@ -446,7 +507,10 @@ static void syncBar(UIView *stockBar) {
         if (hideLabels ? item.title != nil : title.length && ![title isEqualToString:item.title]) item.title = title;
         if (!selected && isActive(sources[i])) selected = item;
     }
-    if (selected && bar.selectedItem != selected) bar.selectedItem = selected;
+    if (selected && bar.selectedItem != selected) {
+        bar.selectedItem = selected;
+        [bar syncCompactPillIcon];
+    }
     // An icon view Spotify has not built yet is looked for again shortly, not on the next touch.
     static NSUInteger retries;
     if (missing && retries++ < 40) {

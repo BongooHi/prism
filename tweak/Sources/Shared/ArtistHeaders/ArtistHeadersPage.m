@@ -84,10 +84,10 @@ typedef NS_ENUM(NSInteger, SGHeaderSec) {
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = SGDequeueCell(table, @"ah_row");
     if (path.section == SGHeaderSecToggle) {
-        SGFillCell(cell, @"Fetch external artist headers", @"Uses source chain below, cached via SGCache", nil, nil);
+        SGFillCell(cell, @"Show artist wordmark logos", @"Fetches transparent artist logos via TheAudioDB & Wikimedia (SGCache)", nil, nil);
         UISwitch *sw = [UISwitch new];
         sw.onTintColor = SGGreen();
-        sw.on = SGFlag(SGKeyArtistHeaderExternal, NO);
+        sw.on = SGFlag(SGKeyArtistHeaderExternal, YES);
         [sw addTarget:self action:@selector(toggleExternal:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sw;
         return cell;

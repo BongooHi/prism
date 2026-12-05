@@ -163,15 +163,28 @@ static void scaleEveryCover(BOOL animated) {
 }
 %end
 
-// Spotify shows and hides the preview as lyrics come and go; it stays hidden, the way
-// Native/Player/PlayerDeclutter.x has shipped it (its parent is a plain view, 01.txt:35, not a stack).
+// Spotify's own inline Now Playing lyrics preview is disabled automatically by default so Prism's
+// Apple Music-style inline lyrics remain the single lyrics experience on Now Playing.
 %hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
 - (void)setHidden:(BOOL)hidden {
     %orig(YES);
 }
+- (void)setAlpha:(CGFloat)alpha {
+    %orig(0);
+}
 - (void)didMoveToWindow {
     %orig;
-    ((UIView *)self).hidden = YES;
+    UIView *v = (UIView *)self;
+    v.hidden = YES;
+    v.alpha = 0;
+    v.userInteractionEnabled = NO;
+}
+- (void)layoutSubviews {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (!v.hidden) v.hidden = YES;
+    if (v.alpha != 0) v.alpha = 0;
+    v.userInteractionEnabled = NO;
 }
 %end
 

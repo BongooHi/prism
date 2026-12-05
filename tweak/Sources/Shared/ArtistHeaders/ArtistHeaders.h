@@ -26,6 +26,8 @@ NSUInteger SGCustomArtistHeaderCount(void);
 
 // Resolves custom override first, then SGCache, then the drag-ordered external source chain.
 void SGResolveArtistHeaderFor(NSString *artistName, void (^completion)(UIImage *image, NSString *sourceName));
+// Resolves transparent artist wordmark logo (TheAudioDB -> Wikimedia Commons -> Community JSON), SGCache-backed.
+void SGResolveArtistLogoFor(NSString *artistName, void (^completion)(UIImage *logo, NSString *sourceName));
 
 // Presents Photos / Files / URL / Reset picker sheet for long-pressing any artist header.
 void SGPresentCustomArtistHeaderPicker(NSString *artistName, void (^onUpdated)(UIImage *image));

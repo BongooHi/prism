@@ -19,10 +19,10 @@ NSArray<SGArtistHeaderProvider *> *SGArtistHeaderAllProviders(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         all = @[
+            makeProvider(@"theaudiodb", @"TheAudioDB", @"Transparent artist wordmark logos & HD fanart banners"),
             makeProvider(@"apple_music", @"Apple Music", @"High-resolution catalog artwork & artist imagery"),
             makeProvider(@"wikimedia", @"Wikimedia Commons", @"Open-license editorial artist portraits & wordmarks"),
-            makeProvider(@"fanart", @"fanart.tv", @"MusicBrainz-linked HD artist banners & clearlogos"),
-            makeProvider(@"community", @"Community GitHub JSON", @"Curated community artist header overrides"),
+            makeProvider(@"community", @"Community GitHub JSON", @"Curated community artist header & logo overrides"),
         ];
     });
     return all;
@@ -46,7 +46,7 @@ NSArray<NSString *> *SGArtistHeaderOrder(void) {
         }
         return valid;
     }
-    return @[@"apple_music", @"wikimedia", @"fanart", @"community"];
+    return @[@"theaudiodb", @"apple_music", @"wikimedia", @"community"];
 }
 
 void SGArtistHeaderSetOrder(NSArray<NSString *> *keys) {
@@ -162,61 +162,49 @@ static void fetchImageFromURL(NSURL *url, void (^done)(UIImage *img)) {
     }] resume];
 }
 
-static void queryAppleMusic(NSString *artist, void (^done)(UIImage *img)) {
+static void queryTheAudioDB(NSString *artist, BOOL wantLogo, void (^done)(UIImage *img)) {
     NSString *q = [artist stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://itunes.apple.com/search?term=%@&entity=album&limit=1", q ?: @""]];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://www.theaudiodb.com/api/v1/json/2/search.php?s=%@", q ?: @""]];
     [[headerSession() dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
         if (err || !data.length) { done(nil); return; }
         NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        NSArray *results = [json isKindOfClass:NSDictionary.class] ? json[@"results"] : nil;
-        NSDictionary *first = [results.firstObject isKindOfClass:NSDictionary.class] ? results.firstObject : nil;
-        NSString *art = first[@"artworkUrl100"];
-        if (![art isKindOfClass:NSString.class] || !art.length) { done(nil); return; }
-        NSString *hd = [art stringByReplacingOccurrencesOfString:@"100x100" withString:@"1200x1200"];
-        fetchImageFromURL([NSURL URLWithString:hd], done);
+        NSArray *artists = [json isKindOfClass:NSDictionary.class] ? json[@"artists"] : nil;
+        NSDictionary *first = ([artists isKindOfClass:NSArray.class] && [artists.firstObject isKindOfClass:NSDictionary.class]) ? artists.firstObject : nil;
+        if (!first) { done(nil); return; }
+        NSString *imgURL = nil;
+        if (wantLogo) {
+            id raw = first[@"strArtistLogo"];
+            if ([raw isKindOfClass:NSString.class] && ((NSString *)raw).length) imgURL = raw;
+        } else {
+            for (NSString *field in @[@"strArtistFanart", @"strArtistFanart2", @"strArtistWideThumb", @"strArtistBanner"]) {
+                id raw = first[field];
+                if ([raw isKindOfClass:NSString.class] && ((NSString *)raw).length) { imgURL = raw; break; }
+            }
+        }
+        if (imgURL.length) fetchImageFromURL([NSURL URLWithString:imgURL], done);
+        else done(nil);
     }] resume];
 }
 
-static void queryWikimedia(NSString *artist, void (^done)(UIImage *img)) {
-    NSString *q = [artist stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://en.wikipedia.org/w/api.php?action=query&titles=%@&redirects=1&prop=pageimages&pithumbsize=1200&format=json", q ?: @""]];
+static void queryWikimediaLogo(NSString *artist, void (^done)(UIImage *img)) {
+    NSString *query = [NSString stringWithFormat:@"%@ logo", artist];
+    NSString *q = [query stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=%@&gsrnamespace=6&gsrlimit=3&prop=imageinfo&iiprop=url&iiurlwidth=900&format=json", q ?: @""]];
     [[headerSession() dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
         if (err || !data.length) { done(nil); return; }
         NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         NSDictionary *pages = [json isKindOfClass:NSDictionary.class] ? json[@"query"][@"pages"] : nil;
         if (![pages isKindOfClass:NSDictionary.class]) { done(nil); return; }
         for (NSDictionary *page in pages.allValues) {
-            NSString *src = [page isKindOfClass:NSDictionary.class] ? page[@"thumbnail"][@"source"] : nil;
-            if ([src isKindOfClass:NSString.class] && src.length) {
-                fetchImageFromURL([NSURL URLWithString:src], done);
+            NSArray *infos = [page isKindOfClass:NSDictionary.class] ? page[@"imageinfo"] : nil;
+            NSDictionary *info = [infos.firstObject isKindOfClass:NSDictionary.class] ? infos.firstObject : nil;
+            NSString *thumb = info[@"thumburl"] ?: info[@"url"];
+            if ([thumb isKindOfClass:NSString.class] && ([thumb.lowercaseString containsString:@".png"] || [thumb.lowercaseString containsString:@".svg"])) {
+                fetchImageFromURL([NSURL URLWithString:thumb], done);
                 return;
             }
         }
         done(nil);
-    }] resume];
-}
-
-static void queryFanart(NSString *artist, void (^done)(UIImage *img)) {
-    NSString *q = [artist stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
-    NSURL *mb = [NSURL URLWithString:[NSString stringWithFormat:@"https://musicbrainz.org/ws/2/artist/?query=artist:%@&fmt=json&limit=1", q ?: @""]];
-    [[headerSession() dataTaskWithURL:mb completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
-        if (err || !data.length) { done(nil); return; }
-        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        NSArray *artists = [json isKindOfClass:NSDictionary.class] ? json[@"artists"] : nil;
-        NSString *mbid = [artists.firstObject isKindOfClass:NSDictionary.class] ? artists.firstObject[@"id"] : nil;
-        if (![mbid isKindOfClass:NSString.class] || !mbid.length) { done(nil); return; }
-        NSURL *fa = [NSURL URLWithString:[NSString stringWithFormat:@"https://webservice.fanart.tv/v3/music/%@", mbid]];
-        [[headerSession() dataTaskWithURL:fa completionHandler:^(NSData *fdata, __unused NSURLResponse *fresp, NSError *ferr) {
-            if (ferr || !fdata.length) { done(nil); return; }
-            NSDictionary *fj = [NSJSONSerialization JSONObjectWithData:fdata options:0 error:nil];
-            NSArray *banners = [fj isKindOfClass:NSDictionary.class] ? (fj[@"artistbackground"] ?: fj[@"musicbanner"]) : nil;
-            NSString *imgURL = [banners.firstObject isKindOfClass:NSDictionary.class] ? banners.firstObject[@"url"] : nil;
-            if ([imgURL isKindOfClass:NSString.class] && imgURL.length) {
-                fetchImageFromURL([NSURL URLWithString:imgURL], done);
-            } else {
-                done(nil);
-            }
-        }] resume];
     }] resume];
 }
 
@@ -243,8 +231,8 @@ static void queryCommunityJSON(NSString *artist, void (^done)(UIImage *img)) {
     }] resume];
 }
 
-static void tryProvidersAtIndex(NSString *artist, NSArray<NSString *> *order, NSUInteger idx, NSString *cacheKey,
-                                void (^completion)(UIImage *image, NSString *sourceName)) {
+static void tryLogoProvidersAtIndex(NSString *artist, NSArray<NSString *> *order, NSUInteger idx, NSString *cacheKey,
+                                    void (^completion)(UIImage *logo, NSString *sourceName)) {
     if (idx >= order.count || SGAppIsBackgrounded()) {
         dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil); });
         return;
@@ -252,18 +240,17 @@ static void tryProvidersAtIndex(NSString *artist, NSArray<NSString *> *order, NS
     NSString *key = order[idx];
     void (^next)(UIImage *) = ^(UIImage *img) {
         if (img) {
-            SGCacheWriteObject(@"artist.headers", cacheKey, img, 1);
-            NSData *jpg = UIImageJPEGRepresentation(img, 0.85);
-            if (jpg.length) SGCacheWriteData(@"artist.headers", cacheKey, jpg);
+            NSData *png = UIImagePNGRepresentation(img);
+            SGCacheWriteObject(@"artist.logos", cacheKey, img, (NSUInteger)png.length);
+            if (png.length) SGCacheWriteData(@"artist.logos", cacheKey, png);
             NSString *name = SGArtistHeaderProviderFor(key).name ?: key;
             dispatch_async(dispatch_get_main_queue(), ^{ completion(img, name); });
         } else {
-            tryProvidersAtIndex(artist, order, idx + 1, cacheKey, completion);
+            tryLogoProvidersAtIndex(artist, order, idx + 1, cacheKey, completion);
         }
     };
-    if ([key isEqualToString:@"apple_music"]) queryAppleMusic(artist, next);
-    else if ([key isEqualToString:@"wikimedia"]) queryWikimedia(artist, next);
-    else if ([key isEqualToString:@"fanart"]) queryFanart(artist, next);
+    if ([key isEqualToString:@"theaudiodb"]) queryTheAudioDB(artist, YES, next);
+    else if ([key isEqualToString:@"wikimedia"]) queryWikimediaLogo(artist, next);
     else if ([key isEqualToString:@"community"]) queryCommunityJSON(artist, next);
     else next(nil);
 }
@@ -275,21 +262,26 @@ void SGResolveArtistHeaderFor(NSString *artistName, void (^completion)(UIImage *
         completion(custom, @"Custom Override");
         return;
     }
-    if (!SGFlag(SGKeyArtistHeaderExternal, NO)) {
+    completion(nil, nil);
+}
+
+void SGResolveArtistLogoFor(NSString *artistName, void (^completion)(UIImage *logo, NSString *sourceName)) {
+    if (!artistName.length || !completion) return;
+    if (!SGFlag(SGKeyArtistHeaderExternal, YES)) {
         completion(nil, nil);
         return;
     }
     NSString *cacheKey = sanitizedArtistKey(artistName) ?: artistName;
-    UIImage *memCached = SGCacheReadObject(@"artist.headers", cacheKey);
+    UIImage *memCached = SGCacheReadObject(@"artist.logos", cacheKey);
     if ([memCached isKindOfClass:UIImage.class]) {
         completion(memCached, @"Cached");
         return;
     }
-    NSData *diskCached = SGCacheReadData(@"artist.headers", cacheKey, 7 * 86400);
+    NSData *diskCached = SGCacheReadData(@"artist.logos", cacheKey, 14 * 86400);
     if (diskCached.length) {
         UIImage *img = [UIImage imageWithData:diskCached];
         if (img) {
-            SGCacheWriteObject(@"artist.headers", cacheKey, img, (NSUInteger)diskCached.length);
+            SGCacheWriteObject(@"artist.logos", cacheKey, img, (NSUInteger)diskCached.length);
             completion(img, @"Disk Cache");
             return;
         }
@@ -298,7 +290,7 @@ void SGResolveArtistHeaderFor(NSString *artistName, void (^completion)(UIImage *
         completion(nil, nil);
         return;
     }
-    tryProvidersAtIndex(artistName, SGArtistHeaderOrder(), 0, cacheKey, completion);
+    tryLogoProvidersAtIndex(artistName, SGArtistHeaderOrder(), 0, cacheKey, completion);
 }
 
 #pragma mark - Interactive Custom Artist Header Picker

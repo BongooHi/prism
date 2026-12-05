@@ -10,16 +10,16 @@
 
 UIViewController *SGRNowPlayingBarSettingsPage(void) {
     SGModRow *barStyle = SGWithSymbol(
-        SGChoiceRow(@"Bar & navigation style",
-                    @"Choose Apple Music collapsing glass pill or Spotify Classic",
+        SGChoiceRow(@"Bar style",
+                    @"Collapsing Apple Music or Spotify",
                     SGRKeyBarStyle,
-                    @[@"Apple Music (Collapsing)", @"Spotify Classic"],
+                    @[@"Apple Music", @"Spotify"],
                     0),
         @"dock.rectangle"
     );
     barStyle.choiceNotes = @[
-        @"Slim collapsing Liquid Glass miniplayer with rounded-square cover and scroll-collapsing tab bar",
-        @"Full-width miniplayer with progress bar, circular cover, and static tab bar",
+        @"Collapsing bottom pill bar with rounded-square cover",
+        @"Full-width miniplayer with progress bar and static tab bar",
     ];
 
     SGModRow *layout = SGWithSymbol(SGPageRow(@"Artwork & Album CD", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");

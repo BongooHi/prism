@@ -1,10 +1,13 @@
-// Apple Music-style "Continue Playing" queue sheet for the redesigned Now Playing screen.
+// Apple Music-style inline "Continue Playing" queue view mounted directly inside the Now Playing
+// screen (sharing the top thumbnail, lifted title row, and bottom scrub bar + controls).
 #import <UIKit/UIKit.h>
 
 #define SGRKeyContinuePlayingQueue @"spotifyglass.redesign.player.continuePlayingQueue"
 
-// Presents the Continue Playing queue sheet over the active player.
-void SGRPlayerPresentQueue(UIView *fallbackNativeQueueButton);
+@interface SGRInlineQueueView : UIView
+- (void)refreshNow;
+@end
+
 // Presents the working Sleep Timer picker anchored at `sourceView`.
 void SGRPlayerPresentSleepTimerPicker(UIView *sourceView);
 // Returns YES if a sleep timer is currently counting down.

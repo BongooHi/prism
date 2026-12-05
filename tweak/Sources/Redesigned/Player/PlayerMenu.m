@@ -137,8 +137,9 @@ static __weak SGRGlassMenuOverlay *sg_activeMenu;
     CGFloat panelH = padV * 2 + items.count * rowH;
     CGFloat rightEdge = MIN(frame.size.width - 14, CGRectGetMaxX(anchor));
     CGFloat x = MAX(14, rightEdge - panelW);
-    CGFloat y = CGRectGetMaxY(anchor) + 8;
-    if (y + panelH > frame.size.height - 32) y = MAX(60, frame.size.height - 32 - panelH);
+    BOOL openUpward = (CGRectGetMidY(anchor) > frame.size.height * 0.48);
+    CGFloat y = openUpward ? (CGRectGetMinY(anchor) - panelH - 8) : (CGRectGetMaxY(anchor) + 8);
+    y = MAX(56, MIN(frame.size.height - 32 - panelH, y));
 
     _panel = [[UIView alloc] initWithFrame:CGRectMake(x, y, panelW, panelH)];
     _panel.layer.shadowColor = UIColor.blackColor.CGColor;
@@ -164,9 +165,9 @@ static __weak SGRGlassMenuOverlay *sg_activeMenu;
     _rows = built;
     [self addSubview:_panel];
 
-    // Anchor at top-right corner so the Liquid Glass sheet morphs cleanly out of the ⋯ button.
+    // Anchor right at the ⋯ button corner (bottom-right when opening up, top-right when opening down).
     CGRect f = _panel.frame;
-    _panel.layer.anchorPoint = CGPointMake(0.90, 0.04);
+    _panel.layer.anchorPoint = CGPointMake(0.90, openUpward ? 0.96 : 0.04);
     _panel.frame = f;
     return self;
 }
@@ -278,8 +279,8 @@ void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
                  lyricsAvail, lyricsOpen, NO, ^{
             SGRPlayerToggleLyrics();
         }),
-        makeItem(@"Continue Playing", nil, @"list.bullet", YES, NO, NO, ^{
-            SGRPlayerPresentQueue(nil);
+        makeItem(@"Continue Playing", SGRPlayerQueueOpen() ? @"On" : nil, @"list.bullet", YES, SGRPlayerQueueOpen(), NO, ^{
+            SGRPlayerToggleQueue();
         }),
         makeItem(@"Audio Effects", dspSummary, @"waveform", YES, ![dspSummary isEqualToString:@"Off"], NO, ^{
             presentModalNav(SGDSPSettingsPage());
