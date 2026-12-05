@@ -271,10 +271,13 @@ static UIImage *crispSymbolForTabTitle(NSString *title, NSUInteger index) {
 
     CGFloat side = 52.0;
     CGFloat y = MAX(4.0, round((host.bounds.size.height - host.safeAreaInsets.bottom - side) / 2.0));
-    self.compactLeftPill.frame = CGRectMake(12.0, y, side, side);
-    self.compactLeftGlass.frame = self.compactLeftPill.bounds;
-    self.compactRightPill.frame = CGRectMake(host.bounds.size.width - 12.0 - side, y, side, side);
-    self.compactRightGlass.frame = self.compactRightPill.bounds;
+    CGRect circleBounds = CGRectMake(0, 0, side, side);
+    self.compactLeftPill.bounds = circleBounds;
+    self.compactLeftPill.center = CGPointMake(12.0 + side / 2.0, y + side / 2.0);
+    self.compactLeftGlass.frame = circleBounds;
+    self.compactRightPill.bounds = circleBounds;
+    self.compactRightPill.center = CGPointMake(host.bounds.size.width - 12.0 - side / 2.0, y + side / 2.0);
+    self.compactRightGlass.frame = circleBounds;
     [self syncCompactPillIcon];
 }
 
@@ -592,7 +595,10 @@ static void syncBar(UIView *stockBar) {
     CGFloat height = MAX(bounds.size.height, glassHeight(bar, stockBar));
     CGRect frame = CGRectMake(0, CGRectGetMaxY(bounds) - height, width, height);
     if (!CGRectEqualToRect(host.frame, frame)) host.frame = frame;
-    if (!CGRectEqualToRect(bar.frame, host.bounds)) bar.frame = host.bounds;
+    if (!CGRectEqualToRect(bar.bounds, host.bounds)) bar.bounds = host.bounds;
+    CGPoint barCenter = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetMidY(host.bounds));
+    if (!CGPointEqualToPoint(bar.center, barCenter)) bar.center = barCenter;
+    if (bar.scrollCollapsed) [bar ensureCompactPills];
     sg_liveTabBar = bar;
     if (host.superview != stockBar) [stockBar addSubview:host];
     else if (stockBar.subviews.lastObject != host) [stockBar bringSubviewToFront:host];
@@ -618,6 +624,12 @@ static UIView *tabBarOf(UIView *item) {
     holdHome((UIView *)self);
     syncBar((UIView *)self);
     SGRLogTabBarRow((UIView *)self);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig;
+    if (sg_liveTabBar.scrollCollapsed && hit == (UIView *)self) return nil;
+    return hit;
 }
 %end
 

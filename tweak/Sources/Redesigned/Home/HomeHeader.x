@@ -31,6 +31,11 @@ static const CGFloat kQuickResumeInset = 68;
 
 static char kTitleKey, kTabKey, kQuickCardKey, kQuickInsetKey;
 static NSString *sg_tabName;
+// The header's views, found once: the page lays out again as it appears, and the walk names classes.
+static __weak UIView *sg_header;
+static __weak UIStackView *sg_stack;
+static __weak UIView *sg_scrim;
+static __weak UICollectionView *sg_homeFeed;
 
 static NSString *timeOfDayGreeting(void) {
     NSInteger hour = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date];
@@ -117,7 +122,7 @@ static NSString *timeOfDayGreeting(void) {
     UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
     if (art) _artView.image = art;
 
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIFontWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold];
     _playBadge.image = [UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg];
     self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", state.isPaused ? @"Resume" : @"Pause", _titleLabel.text];
 }
@@ -238,12 +243,6 @@ static UILabel *titleIn(UIView *header) {
     if (title.superview != header) [header addSubview:title];
     return title;
 }
-
-// The header's views, found once: the page lays out again as it appears, and the walk names classes.
-static __weak UIView *sg_header;
-static __weak UIStackView *sg_stack;
-static __weak UIView *sg_scrim;
-static __weak UICollectionView *sg_homeFeed;
 
 static void syncGreetingScroll(UIScrollView *feed) {
     UIView *header = sg_header;

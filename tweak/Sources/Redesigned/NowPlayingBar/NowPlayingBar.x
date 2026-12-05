@@ -66,6 +66,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 @property (nonatomic) BOOL compact;
 @property (nonatomic, readonly) UIVisualEffectView *glassView;
 @property (nonatomic, readonly) UIImageView *artworkView;
+- (void)syncFromState:(SPTPlayerState *)state;
 @end
 
 @implementation SGRAppleMiniBar {
@@ -120,7 +121,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _artistLabel.lineBreakMode = NSLineBreakByClipping;
     [_textWrap addSubview:_artistLabel];
 
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIFontWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold];
     _playButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _playButton.tintColor = UIColor.whiteColor;
     _playButton.accessibilityLabel = @"Play or Pause";
@@ -162,8 +163,18 @@ static void triggerSpotifyBarOpen(UIView *root) {
     if (title.length) {
         _titleLabel.text = title;
         _artistLabel.text = track.artistName ?: @"";
+    } else if (!_titleLabel.text.length && self.spotifyBarView) {
+        NSMutableArray<NSString *> *texts = [NSMutableArray array];
+        SGForEachView(self.spotifyBarView, ^(UIView *v) {
+            if ([v isKindOfClass:UILabel.class]) {
+                NSString *t = ((UILabel *)v).text;
+                if (t.length && ![texts containsObject:t]) [texts addObject:t];
+            }
+        });
+        if (texts.count > 0) _titleLabel.text = texts[0];
+        if (texts.count > 1) _artistLabel.text = texts[1];
     }
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIFontWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold];
     [_playButton setImage:[UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg]
                  forState:UIControlStateNormal];
 
@@ -378,11 +389,14 @@ static void styleNowPlayingBar(UIViewController *container) {
         UIVisualEffectView *oldGlass = objc_getAssociatedObject(container.view, &kGlassKey);
         if (oldGlass) oldGlass.hidden = YES;
 
+        BOOL created = NO;
         if (!mini) {
             mini = [[SGRAppleMiniBar alloc] initWithFrame:CGRectZero];
             objc_setAssociatedObject(container.view, &kAppleBarKey, mini, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            created = YES;
         }
         mini.spotifyBarView = bar;
+        if (created || !mini.artworkView.image) [mini syncFromState:SGPlayerState()];
         mini.hidden = NO;
         if (mini.superview != container.view) [container.view addSubview:mini];
         sg_appleMiniBar = mini;
