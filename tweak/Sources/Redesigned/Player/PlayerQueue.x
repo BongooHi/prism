@@ -74,6 +74,36 @@ NSString *SGRSleepTimerSummary(void) {
 
 static SGRSleepTrackWatcher *sg_sleepWatcher;
 
+void SGRPlayerPresentSleepTimerPicker(UIView *sourceView) {
+    UIViewController *top = SGTopController();
+    if (!top) return;
+    NSString *msg = SGRSleepTimerActive() ? [NSString stringWithFormat:@"Active: %@", SGRSleepTimerSummary()] : @"Pause playback automatically";
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Sleep Timer" message:msg preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSNumber *mins in @[@5, @15, @30, @45, @60]) {
+        NSString *label = mins.integerValue == 60 ? @"1 hour" : [NSString stringWithFormat:@"%@ minutes", mins];
+        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            startSleepTimerMinutes(mins.integerValue);
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"When Current Track Ends" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        startSleepEndOfTrack();
+    }]];
+    if (SGRSleepTimerActive()) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Turn Off Timer" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+            cancelSleepTimer();
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    if (sourceView) {
+        sheet.popoverPresentationController.sourceView = sourceView;
+        sheet.popoverPresentationController.sourceRect = sourceView.bounds;
+    } else {
+        sheet.popoverPresentationController.sourceView = top.view;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 0, 0);
+    }
+    [top presentViewController:sheet animated:YES completion:nil];
+}
+
 #pragma mark - Helpers
 
 static NSURL *imageURLForTrack(SPTPlayerTrack *track) {
@@ -301,11 +331,9 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     UIButton *_moreButton;
     BOOL _favorited;
 
-    // 5-pill control row
+    // 3-pill real control row (only controls wired to real functionality)
     SGRQueuePillButton *_shufflePill;
     SGRQueuePillButton *_repeatPill;
-    SGRQueuePillButton *_autoMixPill;
-    SGRQueuePillButton *_autoplayPill;
     SGRQueuePillButton *_sleepPill;
 
     // Queue section header
@@ -435,17 +463,13 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 - (void)buildPills {
     _shufflePill = [[SGRQueuePillButton alloc] initWithSymbol:@"shuffle" label:@"Shuffle"];
     _repeatPill = [[SGRQueuePillButton alloc] initWithSymbol:@"repeat" label:@"Repeat"];
-    _autoMixPill = [[SGRQueuePillButton alloc] initWithSymbol:@"arrow.triangle.merge" label:@"AutoMix Crossfade"];
-    _autoplayPill = [[SGRQueuePillButton alloc] initWithSymbol:@"infinity" label:@"Autoplay"];
     _sleepPill = [[SGRQueuePillButton alloc] initWithSymbol:@"moon.fill" label:@"Sleep Timer"];
 
     [_shufflePill addTarget:self action:@selector(tapShuffle) forControlEvents:UIControlEventTouchUpInside];
     [_repeatPill addTarget:self action:@selector(tapRepeat) forControlEvents:UIControlEventTouchUpInside];
-    [_autoMixPill addTarget:self action:@selector(tapAutoMix) forControlEvents:UIControlEventTouchUpInside];
-    [_autoplayPill addTarget:self action:@selector(tapAutoplay) forControlEvents:UIControlEventTouchUpInside];
     [_sleepPill addTarget:self action:@selector(tapSleepTimer) forControlEvents:UIControlEventTouchUpInside];
 
-    for (UIView *v in @[_shufflePill, _repeatPill, _autoMixPill, _autoplayPill, _sleepPill]) {
+    for (UIView *v in @[_shufflePill, _repeatPill, _sleepPill]) {
         [self.view addSubview:v];
     }
 }
@@ -569,12 +593,12 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     _miniTitle.frame = CGRectMake(textX, topY + 3, textW, 21);
     _miniArtist.frame = CGRectMake(textX, topY + 24, textW, 19);
 
-    // 5-pill control row
+    // 3-pill control row
     CGFloat pillY = CGRectGetMaxY(_miniArt.frame) + 16;
-    CGFloat pillGap = 8;
-    CGFloat pillW = floor((b.size.width - pad * 2 - pillGap * 4) / 5.0);
-    CGFloat pillH = 36;
-    NSArray<UIView *> *pills = @[_shufflePill, _repeatPill, _autoMixPill, _autoplayPill, _sleepPill];
+    CGFloat pillGap = 10;
+    CGFloat pillW = floor((b.size.width - pad * 2 - pillGap * 2) / 3.0);
+    CGFloat pillH = 38;
+    NSArray<UIView *> *pills = @[_shufflePill, _repeatPill, _sleepPill];
     for (NSUInteger i = 0; i < pills.count; i++) {
         pills[i].frame = CGRectMake(pad + i * (pillW + pillGap), pillY, pillW, pillH);
     }
@@ -657,14 +681,12 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     BOOL repCtx = [opts respondsToSelector:@selector(repeatingContext)] && opts.repeatingContext;
     BOOL repTrk = [opts respondsToSelector:@selector(repeatingTrack)] && opts.repeatingTrack;
 
-    for (SGRQueuePillButton *p in @[_shufflePill, _repeatPill, _autoMixPill, _autoplayPill, _sleepPill]) {
+    for (SGRQueuePillButton *p in @[_shufflePill, _repeatPill, _sleepPill]) {
         p.activeTint = _accentColor;
     }
     _shufflePill.pillActive = shuffling;
     [_repeatPill setSymbol:repTrk ? @"repeat.1" : @"repeat"];
     _repeatPill.pillActive = repCtx || repTrk;
-    _autoMixPill.pillActive = SGFlag(SGRKeyQueueAutoMix, NO);
-    _autoplayPill.pillActive = SGFlag(SGRKeyQueueAutoplay, YES);
     _sleepPill.pillActive = SGRSleepTimerActive();
     [_sleepPill setBadgeText:SGRSleepTimerActive() ? (sg_sleepEndOfTrack ? @"End" : SGRSleepTimerSummary()) : nil];
 }
@@ -768,39 +790,8 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     SGPlayFeedback(SGFeedbackToggle);
 }
 
-- (void)tapAutoMix {
-    SGSetEnabled(SGRKeyQueueAutoMix, !SGFlag(SGRKeyQueueAutoMix, NO));
-    [self refreshPills];
-    SGPlayFeedback(SGFeedbackToggle);
-}
-
-- (void)tapAutoplay {
-    SGSetEnabled(SGRKeyQueueAutoplay, !SGFlag(SGRKeyQueueAutoplay, YES));
-    [self refreshPills];
-    SGPlayFeedback(SGFeedbackToggle);
-}
-
 - (void)tapSleepTimer {
-    NSString *msg = SGRSleepTimerActive() ? [NSString stringWithFormat:@"Active: %@", SGRSleepTimerSummary()] : @"Pause playback automatically";
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Sleep Timer" message:msg preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSNumber *mins in @[@5, @15, @30, @45, @60]) {
-        NSString *label = mins.integerValue == 60 ? @"1 hour" : [NSString stringWithFormat:@"%@ minutes", mins];
-        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-            startSleepTimerMinutes(mins.integerValue);
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"When Current Track Ends" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        startSleepEndOfTrack();
-    }]];
-    if (SGRSleepTimerActive()) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"Turn Off Timer" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
-            cancelSleepTimer();
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = _sleepPill;
-    sheet.popoverPresentationController.sourceRect = _sleepPill.bounds;
-    [self presentViewController:sheet animated:YES completion:nil];
+    SGRPlayerPresentSleepTimerPicker(_sleepPill);
 }
 
 - (void)toggleSelectMode {

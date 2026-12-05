@@ -1,0 +1,312 @@
+#import "Core/SGCore.h"
+#import "Settings/SGPageStyle.h"
+#import "Redesigned/Kit/SGRKit.h"
+#import "Shared/AudioEffects/AudioEffectsPage.h"
+#import "Shared/Haptics/Haptics.h"
+#import "Player.h"
+#import "PlayerQueue.h"
+#import "PlayerMenu.h"
+
+static void fireNativeMore(UIView *nativeBtn) {
+    if (!nativeBtn) return;
+    if ([nativeBtn isKindOfClass:UIControl.class]) {
+        [(UIControl *)nativeBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
+        return;
+    }
+    SGForEachView(nativeBtn, ^(UIView *v) {
+        if ([v isKindOfClass:UIControl.class]) {
+            [(UIControl *)v sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+    });
+}
+
+@interface SGRGlassMenuItem : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *detail;
+@property (nonatomic, copy) NSString *symbol;
+@property (nonatomic) BOOL enabled;
+@property (nonatomic) BOOL highlightedTint;
+@property (nonatomic) BOOL separatorAbove;
+@property (nonatomic, copy) void (^action)(void);
+@end
+
+@implementation SGRGlassMenuItem
+@end
+
+@interface SGRGlassMenuRow : UIControl
+@property (nonatomic, strong) SGRGlassMenuItem *item;
+@end
+
+@implementation SGRGlassMenuRow {
+    UIImageView *_icon;
+    UILabel *_title;
+    UILabel *_detail;
+    UIView *_sep;
+}
+
+- (instancetype)initWithItem:(SGRGlassMenuItem *)item {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    _item = item;
+    self.enabled = item.enabled;
+
+    if (item.separatorAbove) {
+        _sep = [UIView new];
+        _sep.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
+        _sep.userInteractionEnabled = NO;
+        [self addSubview:_sep];
+    }
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightMedium];
+    _icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:item.symbol withConfiguration:cfg]];
+    _icon.contentMode = UIViewContentModeCenter;
+    _icon.tintColor = item.highlightedTint ? SGRAccent() : (item.enabled ? UIColor.whiteColor : SGRTertiary());
+    _icon.userInteractionEnabled = NO;
+    [self addSubview:_icon];
+
+    _title = [UILabel new];
+    _title.text = item.title;
+    _title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    _title.textColor = item.enabled ? UIColor.whiteColor : SGRTertiary();
+    _title.userInteractionEnabled = NO;
+    [self addSubview:_title];
+
+    if (item.detail.length) {
+        _detail = [UILabel new];
+        _detail.text = item.detail;
+        _detail.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        _detail.textColor = item.highlightedTint ? SGRAccent() : SGRSecondary();
+        _detail.textAlignment = NSTextAlignmentRight;
+        _detail.userInteractionEnabled = NO;
+        [self addSubview:_detail];
+    }
+    return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.backgroundColor = highlighted ? [UIColor colorWithWhite:1 alpha:0.12] : UIColor.clearColor;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    if (_sep) _sep.frame = CGRectMake(14, 0, b.size.width - 28, 0.5);
+    _icon.frame = CGRectMake(14, round((b.size.height - 24) / 2.0), 24, 24);
+    CGFloat detailW = 0;
+    if (_detail) {
+        [_detail sizeToFit];
+        detailW = MIN(92, ceil(_detail.bounds.size.width));
+        _detail.frame = CGRectMake(b.size.width - 14 - detailW, round((b.size.height - 18) / 2.0), detailW, 18);
+    }
+    CGFloat tx = 46;
+    CGFloat tw = MAX(40, b.size.width - tx - 14 - (detailW > 0 ? detailW + 8 : 0));
+    _title.frame = CGRectMake(tx, round((b.size.height - 20) / 2.0), tw, 20);
+}
+
+@end
+
+@interface SGRGlassMenuOverlay : UIView
+@property (nonatomic, weak) UIView *nativeMore;
+@end
+
+static __weak SGRGlassMenuOverlay *sg_activeMenu;
+
+@implementation SGRGlassMenuOverlay {
+    UIControl *_scrim;
+    UIView *_panel;
+    UIVisualEffectView *_glass;
+    NSArray<SGRGlassMenuRow *> *_rows;
+    CGRect _anchorFrame;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame anchor:(CGRect)anchor items:(NSArray<SGRGlassMenuItem *> *)items {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _anchorFrame = anchor;
+
+    _scrim = [[UIControl alloc] initWithFrame:self.bounds];
+    _scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _scrim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.24];
+    _scrim.alpha = 0;
+    [_scrim addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_scrim];
+
+    CGFloat panelW = MIN(264, frame.size.width - 32);
+    CGFloat rowH = 46;
+    CGFloat padV = 6;
+    CGFloat panelH = padV * 2 + items.count * rowH;
+    CGFloat rightEdge = MIN(frame.size.width - 14, CGRectGetMaxX(anchor));
+    CGFloat x = MAX(14, rightEdge - panelW);
+    CGFloat y = CGRectGetMaxY(anchor) + 8;
+    if (y + panelH > frame.size.height - 32) y = MAX(60, frame.size.height - 32 - panelH);
+
+    _panel = [[UIView alloc] initWithFrame:CGRectMake(x, y, panelW, panelH)];
+    _panel.layer.shadowColor = UIColor.blackColor.CGColor;
+    _panel.layer.shadowOpacity = 0.42f;
+    _panel.layer.shadowRadius = 24;
+    _panel.layer.shadowOffset = CGSizeMake(0, 12);
+
+    _glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _glass.frame = _panel.bounds;
+    _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    SGShapeGlass(_glass, 22, NO);
+    [_panel addSubview:_glass];
+
+    NSMutableArray<SGRGlassMenuRow *> *built = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSUInteger i = 0; i < items.count; i++) {
+        SGRGlassMenuRow *row = [[SGRGlassMenuRow alloc] initWithItem:items[i]];
+        row.frame = CGRectMake(0, padV + i * rowH, panelW, rowH);
+        [row addTarget:self action:@selector(rowTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [_glass.contentView addSubview:row];
+        [built addObject:row];
+    }
+    _rows = built;
+    [self addSubview:_panel];
+
+    // Anchor at top-right corner so the Liquid Glass sheet morphs cleanly out of the ⋯ button.
+    CGRect f = _panel.frame;
+    _panel.layer.anchorPoint = CGPointMake(0.90, 0.04);
+    _panel.frame = f;
+    return self;
+}
+
+- (void)presentAnimated {
+    if (SGRReduceMotion()) {
+        _scrim.alpha = 1;
+        _panel.alpha = 1;
+        _panel.transform = CGAffineTransformIdentity;
+        return;
+    }
+    _panel.alpha = 0;
+    _panel.transform = CGAffineTransformMakeScale(0.22, 0.22);
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.80 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.38 timingParameters:timing];
+    [anim addAnimations:^{
+        self->_scrim.alpha = 1;
+        self->_panel.alpha = 1;
+        self->_panel.transform = CGAffineTransformIdentity;
+    }];
+    [anim startAnimation];
+}
+
+- (void)dismissWithCompletion:(void (^)(void))done {
+    if (SGRReduceMotion()) {
+        [self removeFromSuperview];
+        if (done) done();
+        return;
+    }
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.92 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.24 timingParameters:timing];
+    [anim addAnimations:^{
+        self->_scrim.alpha = 0;
+        self->_panel.alpha = 0;
+        self->_panel.transform = CGAffineTransformMakeScale(0.28, 0.28);
+    }];
+    [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        [self removeFromSuperview];
+        if (done) done();
+    }];
+    [anim startAnimation];
+}
+
+- (void)dismiss {
+    [self dismissWithCompletion:nil];
+}
+
+- (void)rowTapped:(SGRGlassMenuRow *)row {
+    SGPlayFeedback(SGFeedbackToggle);
+    void (^act)(void) = row.item.action;
+    [self dismissWithCompletion:^{
+        if (act) act();
+    }];
+}
+
+@end
+
+static void presentModalNav(UIViewController *vc) {
+    UIViewController *top = SGTopController();
+    if (!top || !vc) return;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    nav.navigationBar.barStyle = UIBarStyleBlack;
+    nav.navigationBar.tintColor = UIColor.whiteColor;
+    __weak UINavigationController *weakNav = nav;
+    UIAction *close = [UIAction actionWithHandler:^(__unused UIAction *a) {
+        [weakNav dismissViewControllerAnimated:YES completion:nil];
+    }];
+    vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:close];
+    [top presentViewController:nav animated:YES completion:nil];
+}
+
+static SGRGlassMenuItem *makeItem(NSString *title, NSString *detail, NSString *symbol, BOOL enabled, BOOL tint, BOOL sep, void (^action)(void)) {
+    SGRGlassMenuItem *it = [SGRGlassMenuItem new];
+    it.title = title;
+    it.detail = detail;
+    it.symbol = symbol;
+    it.enabled = enabled;
+    it.highlightedTint = tint;
+    it.separatorAbove = sep;
+    it.action = action;
+    return it;
+}
+
+void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
+    UIWindow *window = anchorButton.window;
+    if (!window) {
+        fireNativeMore(nativeMoreButton);
+        return;
+    }
+    if (sg_activeMenu.superview) {
+        [sg_activeMenu dismiss];
+        return;
+    }
+
+    BOOL lyricsAvail = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen();
+    BOOL lyricsOpen = SGRPlayerLyricsOpen();
+    BOOL musicHapticsOn = SGFlag(SGKeyMusicHaptics, NO);
+    BOOL sleepOn = SGRSleepTimerActive();
+    NSString *dspSummary = SGDSPSummary();
+
+    __weak UIView *weakAnchor = anchorButton;
+    __weak UIView *weakNative = nativeMoreButton;
+
+    // Strictly real, working Prism features currently implemented in this build (no dummy items).
+    NSArray<SGRGlassMenuItem *> *items = @[
+        makeItem(@"Lyrics", lyricsOpen ? @"On" : (lyricsAvail ? @"Off" : @"None"),
+                 lyricsOpen ? @"quote.bubble.fill" : @"quote.bubble",
+                 lyricsAvail, lyricsOpen, NO, ^{
+            SGRPlayerToggleLyrics();
+        }),
+        makeItem(@"Continue Playing", nil, @"list.bullet", YES, NO, NO, ^{
+            SGRPlayerPresentQueue(nil);
+        }),
+        makeItem(@"Audio Effects", dspSummary, @"waveform", YES, ![dspSummary isEqualToString:@"Off"], NO, ^{
+            presentModalNav(SGDSPSettingsPage());
+        }),
+        makeItem(@"Music Haptics", musicHapticsOn ? @"On" : @"Off", @"iphone.radiowaves.left.and.right",
+                 YES, musicHapticsOn, NO, ^{
+            BOOL next = !SGFlag(SGKeyMusicHaptics, NO);
+            SGSetEnabled(SGKeyMusicHaptics, next);
+            SGSetMusicHapticsEnabled(next);
+        }),
+        makeItem(@"Sleep Timer", sleepOn ? SGRSleepTimerSummary() : @"Off", @"moon.fill",
+                 YES, sleepOn, NO, ^{
+            SGRPlayerPresentSleepTimerPicker(weakAnchor);
+        }),
+        makeItem(@"Audio Route & Quality", nil, @"hifispeaker.fill", YES, NO, NO, ^{
+            SGRPlayerPresentAudioRoutePopover();
+        }),
+        makeItem(@"Spotify Track Options", nil, @"ellipsis.circle", YES, NO, YES, ^{
+            fireNativeMore(weakNative);
+        }),
+    ];
+
+    CGRect anchorRect = [anchorButton convertRect:anchorButton.bounds toView:window];
+    SGRGlassMenuOverlay *overlay = [[SGRGlassMenuOverlay alloc] initWithFrame:window.bounds anchor:anchorRect items:items];
+    overlay.nativeMore = nativeMoreButton;
+    [window addSubview:overlay];
+    sg_activeMenu = overlay;
+    SGPlayFeedback(SGFeedbackToggle);
+    [overlay presentAnimated];
+}

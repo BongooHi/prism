@@ -20,8 +20,28 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Player.h"
+#import "PlayerMenu.h"
 
-static char kGlassKey, kCloseKey, kMoreKey;
+static char kGlassKey, kCloseKey, kMoreKey, kCustomMoreKey;
+
+static void installGlassMenuOverlay(UIView *moreButton) {
+    if (!moreButton || !SGFlag(SGRKeyPlayerGlassMenu, YES)) return;
+    UIView *parent = moreButton.superview;
+    if (!parent) return;
+    SGRGlyphButton *overlay = objc_getAssociatedObject(parent, &kCustomMoreKey);
+    if (!overlay) {
+        overlay = [SGRGlyphButton buttonWithSymbol:@"ellipsis" pointSize:16 title:@"Prism Menu"];
+        overlay.glyph.tintColor = UIColor.whiteColor;
+        objc_setAssociatedObject(parent, &kCustomMoreKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    __weak UIView *weakOverlay = overlay;
+    __weak UIView *weakNative = moreButton;
+    overlay.onTap = ^{ SGRPlayerPresentGlassMenu(weakOverlay, weakNative); };
+    if (overlay.superview != parent) [parent addSubview:overlay];
+    overlay.frame = moreButton.frame;
+    SGRGlassInside(overlay, &kGlassKey, SGRGlassCircleSize);
+    moreButton.alpha = 0.01;
+}
 
 static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers, const void **findKeys) {
     UIView *host = unit.viewIfLoaded;
@@ -39,7 +59,10 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
             continue;
         }
         SGRGlassInside(button, &kGlassKey, SGRGlassCircleSize);
-        if ([identifiers[i] isEqualToString:@"Context menu"]) SGPlayerMenuWatchMoreButton(button);
+        if ([identifiers[i] isEqualToString:@"Context menu"]) {
+            SGPlayerMenuWatchMoreButton(button);
+            installGlassMenuOverlay(button);
+        }
         found++;
     }
 

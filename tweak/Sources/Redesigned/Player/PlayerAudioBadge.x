@@ -1,6 +1,6 @@
-// Subtle Liquid Glass Audio Quality & Route pill on Now Playing.
-// Shows live stream tier/codec (e.g. "Very High · 320 kbps OGG" or "Lossless") and opens a compact
-// route popover inspecting AVAudioSession.sharedInstance.currentRoute.
+// Understated matte Apple Music-style Audio Quality badge placed BELOW the scrub bar on Now Playing.
+// Zero Liquid Glass on the badge itself; toggleable via SGRKeyAudioQualityPill. Tapping opens a
+// compact audio route sheet inspecting AVAudioSession.sharedInstance.currentRoute.
 #import <AVFoundation/AVFoundation.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
@@ -27,7 +27,6 @@ static NSString *activeQualityString(void) {
     if (bitrate >= 90) return @"Normal · 96 kbps OGG";
     if (bitrate > 0) return [NSString stringWithFormat:@"Low · %ld kbps OGG", (long)bitrate];
 
-    // Fall back to Spotify's persisted streaming bitrate quality tier in NSUserDefaults.
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     id raw = [ud objectForKey:@"audio.play_bitrate_enumeration"]
           ?: [ud objectForKey:@"SPTAudioStreamingQuality"]
@@ -51,7 +50,7 @@ static NSString *symbolForPortType(AVAudioSessionPort portType) {
     if ([portType isEqualToString:AVAudioSessionPortAirPlay]) return @"airplayaudio";
     if ([portType isEqualToString:AVAudioSessionPortCarAudio]) return @"car.fill";
     if ([portType isEqualToString:AVAudioSessionPortHDMI]) return @"tv.fill";
-    return @"hifispeaker.fill";
+    return @"waveform";
 }
 
 static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
@@ -68,13 +67,13 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
     return type ?: @"Audio Output";
 }
 
-#pragma mark - Compact Route Popover
+#pragma mark - Compact Route Sheet
 
 @interface SGRAudioRoutePopover : UIViewController
 @end
 
 @implementation SGRAudioRoutePopover {
-    UIVisualEffectView *_glass;
+    UIVisualEffectView *_backdrop;
     UIImageView *_iconView;
     UILabel *_deviceLabel;
     UILabel *_transportLabel;
@@ -87,13 +86,13 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.view.backgroundColor = UIColor.clearColor;
+    self.view.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.96];
 
-    _glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _glass.frame = self.view.bounds;
-    _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:_glass];
+    _backdrop = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    _backdrop.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _backdrop.frame = self.view.bounds;
+    _backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_backdrop];
 
     _iconView = [UIImageView new];
     _iconView.contentMode = UIViewContentModeScaleAspectFit;
@@ -173,38 +172,54 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 
 @end
 
-#pragma mark - Liquid Glass Audio Quality Pill
+void SGRPlayerPresentAudioRoutePopover(void) {
+    UIViewController *top = SGTopController();
+    if (!top) return;
+    SGRAudioRoutePopover *pop = [SGRAudioRoutePopover new];
+    pop.modalPresentationStyle = UIModalPresentationPageSheet;
+    UISheetPresentationController *sheet = pop.sheetPresentationController;
+    if (sheet) {
+        if (@available(iOS 16.0, *)) {
+            UISheetPresentationControllerDetent *compact = [UISheetPresentationControllerDetent customDetentWithIdentifier:@"prism.route" resolver:^CGFloat(__unused id<UISheetPresentationControllerDetentResolutionContext> ctx) {
+                return 244.0;
+            }];
+            sheet.detents = @[compact];
+        } else {
+            sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent];
+        }
+        sheet.prefersGrabberVisible = YES;
+        sheet.preferredCornerRadius = 28;
+    }
+    [top presentViewController:pop animated:YES completion:nil];
+}
+
+#pragma mark - Flat Matte Audio Quality Badge (NO Liquid Glass, below scrub bar)
 
 @interface SGRAudioQualityPill : UIControl <SGPlayerStateObserver>
 @end
 
 @implementation SGRAudioQualityPill {
-    UIVisualEffectView *_glass;
     UIImageView *_glyph;
     UILabel *_label;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
+    // Flat matte Apple Music-style badge (no Liquid Glass blur or specular glass capsule).
+    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
     self.clipsToBounds = YES;
-    self.layer.cornerRadius = 12;
+    self.layer.cornerRadius = 5.5;
     self.layer.cornerCurve = kCACornerCurveContinuous;
-
-    _glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
-    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _glass.userInteractionEnabled = NO;
-    SGShapeGlass(_glass, 12, YES);
-    [self addSubview:_glass];
 
     _glyph = [UIImageView new];
     _glyph.contentMode = UIViewContentModeScaleAspectFit;
-    _glyph.tintColor = [UIColor colorWithWhite:1 alpha:0.86];
+    _glyph.tintColor = [UIColor colorWithWhite:1 alpha:0.74];
     _glyph.userInteractionEnabled = NO;
     [self addSubview:_glyph];
 
     _label = [UILabel new];
-    _label.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
-    _label.textColor = [UIColor colorWithWhite:1 alpha:0.88];
+    _label.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+    _label.textColor = [UIColor colorWithWhite:1 alpha:0.78];
     _label.userInteractionEnabled = NO;
     [self addSubview:_label];
 
@@ -226,7 +241,7 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 
 - (void)refresh {
     AVAudioSessionPortDescription *outPort = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIFontWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIFontWeightBold];
     _glyph.image = [UIImage systemImageNamed:symbolForPortType(outPort.portType) withConfiguration:cfg];
     _label.text = activeQualityString();
     [_label sizeToFit];
@@ -236,81 +251,85 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 
 - (CGSize)intrinsicPillSize {
     [_label sizeToFit];
-    return CGSizeMake(10 + 13 + 5 + ceil(_label.bounds.size.width) + 10, 24);
+    return CGSizeMake(8 + 11 + 4 + ceil(_label.bounds.size.width) + 8, 19);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _glass.frame = self.bounds;
-    _glyph.frame = CGRectMake(10, round((self.bounds.size.height - 13) / 2.0), 13, 13);
-    _label.frame = CGRectMake(28, round((self.bounds.size.height - _label.bounds.size.height) / 2.0),
-                              MAX(0, self.bounds.size.width - 38), _label.bounds.size.height);
+    _glyph.frame = CGRectMake(8, round((self.bounds.size.height - 11) / 2.0), 11, 11);
+    _label.frame = CGRectMake(23, round((self.bounds.size.height - _label.bounds.size.height) / 2.0),
+                              MAX(0, self.bounds.size.width - 31), _label.bounds.size.height);
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
-    self.alpha = highlighted ? 0.65 : 1.0;
+    self.alpha = highlighted ? 0.55 : 1.0;
 }
 
 - (void)openPopover {
     SGPlayFeedback(SGFeedbackToggle);
-    UIViewController *top = SGTopController();
-    if (!top) return;
-    SGRAudioRoutePopover *pop = [SGRAudioRoutePopover new];
-    pop.modalPresentationStyle = UIModalPresentationPageSheet;
-    UISheetPresentationController *sheet = pop.sheetPresentationController;
-    if (sheet) {
-        if (@available(iOS 16.0, *)) {
-            UISheetPresentationControllerDetent *compact = [UISheetPresentationControllerDetent customDetentWithIdentifier:@"prism.route" resolver:^CGFloat(__unused id<UISheetPresentationControllerDetentResolutionContext> ctx) {
-                return 244.0;
-            }];
-            sheet.detents = @[compact];
-        } else {
-            sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent];
-        }
-        sheet.prefersGrabberVisible = YES;
-        sheet.preferredCornerRadius = 28;
-    }
-    [top presentViewController:pop animated:YES completion:nil];
+    SGRPlayerPresentAudioRoutePopover();
 }
 
 @end
 
 static char kQualityPillKey;
+static __weak UIView *sg_durationUnitView;
+static __weak UIView *sg_playerHostView;
 
 static void placeQualityPill(UIView *host) {
-    if (!host || !SGFlag(SGRKeyAudioQualityPill, YES)) return;
-    CGRect cover = SGRPlayerCoverFrameIn(host);
-    if (CGRectIsNull(cover) || CGRectIsEmpty(cover)) return;
-
+    if (!host) return;
     SGRAudioQualityPill *pill = objc_getAssociatedObject(host, &kQualityPillKey);
+    BOOL enabled = SGFlag(SGRKeyAudioQualityPill, YES);
+    if (!enabled) {
+        if (pill) pill.hidden = YES;
+        return;
+    }
+
+    UIView *duration = sg_durationUnitView;
+    if (!duration || !duration.window || ![duration isDescendantOfView:host]) return;
+    CGRect scrubRect = [duration convertRect:duration.bounds toView:host];
+    if (CGRectIsEmpty(scrubRect)) return;
+
     if (!pill) {
         pill = [[SGRAudioQualityPill alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(host, &kQualityPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (pill.superview != host) [host addSubview:pill];
-
-    BOOL hide = SGRPlayerLyricsOpen();
-    pill.hidden = hide;
-    if (hide) return;
+    pill.hidden = NO;
 
     CGSize sz = [pill intrinsicPillSize];
     CGFloat x = round((host.bounds.size.width - sz.width) / 2.0);
-    CGFloat y = round(CGRectGetMaxY(cover) + 12.0);
+    // Positioned cleanly BELOW the scrub bar & timestamps (between scrubber and playback controls).
+    CGFloat y = round(CGRectGetMaxY(scrubRect) - 2.0);
     CGRect frame = CGRectMake(x, y, sz.width, sz.height);
     if (!CGRectEqualToRect(pill.frame, frame)) pill.frame = frame;
 }
+
+%hook _TtC20NowPlaying_ModesImpl19DurationElementUnit
+- (void)viewDidLayoutSubviews {
+    %orig;
+    sg_durationUnitView = ((UIViewController *)self).viewIfLoaded;
+    if (sg_playerHostView) placeQualityPill(sg_playerHostView);
+}
+%end
 
 %hook _TtC19NowPlaying_ViewImpl24NowPlayingViewController
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
-    if (host && host.bounds.size.height > 200) placeQualityPill(host);
+    if (host && host.bounds.size.height > 200) {
+        sg_playerHostView = host;
+        placeQualityPill(host);
+    }
 }
 %end
 
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    SGRequireClasses(@[@"_TtC19NowPlaying_ViewImpl24NowPlayingViewController"]);
+    SGRequireClasses(@[
+        @"_TtC19NowPlaying_ViewImpl24NowPlayingViewController",
+        @"_TtC20NowPlaying_ModesImpl19DurationElementUnit",
+    ]);
 }

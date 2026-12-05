@@ -6,6 +6,11 @@
 #import <UIKit/UIKit.h>
 
 #define SGRHideBarConnect @"spotifyglass.redesign.hide.barConnect"   // the device button on the card
+// Bar & navigation style: 0 = Apple Music (Collapsing pill + rounded-square miniplayer), 1 = Spotify Classic.
+#define SGRKeyBarStyle @"spotifyglass.redesign.barStyle"
+
+BOOL SGRUsesAppleMusicBars(void);
+void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated);
 
 UIViewController *SGRNowPlayingBarSettingsPage(void);
 

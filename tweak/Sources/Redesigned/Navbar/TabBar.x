@@ -13,6 +13,7 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "Redesigned/Kit/SGRTokens.h"
+#import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Settings/SGPage.h"
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
@@ -216,8 +217,10 @@ static void forwardTap(UIView *item) {
 }
 
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
+    if (!SGRUsesAppleMusicBars()) collapsed = NO;
     if (_scrollCollapsed == collapsed) return;
     _scrollCollapsed = collapsed;
+    SGRNowPlayingBarSetCollapsed(collapsed, animated);
     CGAffineTransform target = collapsed
         ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.955, 0.94), CGAffineTransformMakeTranslation(0, 6))
         : CGAffineTransformIdentity;

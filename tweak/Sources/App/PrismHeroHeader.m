@@ -6,16 +6,18 @@
 + (instancetype)filterWithType:(NSString *)type;
 @end
 
-static const CGFloat kHeaderHeight = 104;
-static const CGFloat kMarkHeight = 46;
+static const CGFloat kHeaderHeight = 140;
+static const CGFloat kMarkHeight = 70;
 static const CGFloat kMarkAspect = 920.0 / 600.0;   // viewBox (60, 200, 920, 600)
-static const CGFloat kWordFontSize = 38;
-static const CGFloat kLockupGap = 4;
-static const CGFloat kGlowRadius = 5.0;
-static const float kGlowOpacity = 0.42f;
-static const CFTimeInterval kFlowDuration = 6.2;
-static const CFTimeInterval kSheenDuration = 4.4;
-static const CFTimeInterval kBeamBreathDuration = 3.6;
+static const CGFloat kWordFontSize = 52;
+static const CGFloat kLockupGap = 6;
+static const CGFloat kGlowRadius = 5.5;
+static const float kGlowOpacity = 0.44f;
+static const CFTimeInterval kFlowDuration = 7.2;
+static const CFTimeInterval kSheenDuration = 4.8;
+static const CFTimeInterval kFloatDuration = 3.2;
+static const CFTimeInterval kTiltDuration = 4.6;
+static const CFTimeInterval kBeamFlowDuration = 5.4;
 
 static UIColor *rgb(uint32_t hex, CGFloat alpha) {
     return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0
@@ -99,7 +101,6 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
         CGPathRef prism = createPrismPath();
 
         if (spectrumOnly) {
-            // Clip outside the prism so spectral rays emerge cleanly from the right glass face.
             CGContextSaveGState(ctx);
             CGMutablePathRef outside = CGPathCreateMutable();
             CGPathAddRect(outside, NULL, CGRectMake(60, 200, 920, 600));
@@ -114,11 +115,11 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
             const CGPoint amber[4] = {{670.4, 546.2}, {972, 620}, {972, 688}, {697.4, 597.4}};
 
             fillLinearQuad(ctx, cyan, CGPointMake(625, 480), CGPointMake(966, 535),
-                           @[rgb(0x7AF2FF, 0.96), rgb(0x28D4FF, 0.72), rgb(0x0EA5E9, 0.0)], locs, 3);
+                           @[rgb(0x7AF2FF, 0.98), rgb(0x28D4FF, 0.78), rgb(0x0EA5E9, 0.0)], locs, 3);
             fillLinearQuad(ctx, violet, CGPointMake(650, 526), CGPointMake(966, 594),
-                           @[rgb(0xC8A0FF, 0.94), rgb(0x8B5CF6, 0.70), rgb(0x6D28D9, 0.0)], locs, 3);
+                           @[rgb(0xC8A0FF, 0.96), rgb(0x8B5CF6, 0.74), rgb(0x6D28D9, 0.0)], locs, 3);
             fillLinearQuad(ctx, amber, CGPointMake(676, 570), CGPointMake(966, 654),
-                           @[rgb(0xFFD482, 0.95), rgb(0xFFA33E, 0.70), rgb(0xF97316, 0.0)], locs, 3);
+                           @[rgb(0xFFD482, 0.96), rgb(0xFFA33E, 0.74), rgb(0xF97316, 0.0)], locs, 3);
             CGContextRestoreGState(ctx);
             CGPathRelease(prism);
             return;
@@ -137,17 +138,16 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
         const CGPoint beamIn[4] = {{78, 552}, {331.4, 498.4}, {337.4, 527.4}, {78, 576}};
         const CGPoint beamCore[4] = {{88, 558}, {331.4, 506.9}, {333.4, 517.9}, {88, 569}};
         fillLinearQuad(ctx, beamIn, CGPointMake(78, 555), CGPointMake(336, 512),
-                       @[rgb(0xFFFFFF, 0.0), rgb(0xEFF6FF, 0.62), rgb(0xFFFFFF, 0.96)], inLocs, 3);
+                       @[rgb(0xFFFFFF, 0.0), rgb(0xEFF6FF, 0.65), rgb(0xFFFFFF, 0.98)], inLocs, 3);
         fillLinearQuad(ctx, beamCore, CGPointMake(88, 560), CGPointMake(334, 512),
-                       @[rgb(0xFFFFFF, 0.0), rgb(0xFFFFFF, 0.88), rgb(0xFFFFFF, 1.0)], inLocs, 3);
+                       @[rgb(0xFFFFFF, 0.0), rgb(0xFFFFFF, 0.92), rgb(0xFFFFFF, 1.0)], inLocs, 3);
         CGContextRestoreGState(ctx);
 
         // Frosted-white faceted glass prism body.
         const CGFloat baseLocs[3] = {0.0, 0.48, 1.0};
         fillLinearPath(ctx, prism, CGPointMake(280, 260), CGPointMake(720, 730),
-                       @[rgb(0xFFFFFF, 0.46), rgb(0xE4EEFF, 0.22), rgb(0xFFFFFF, 0.34)], baseLocs, 3);
+                       @[rgb(0xFFFFFF, 0.48), rgb(0xE4EEFF, 0.24), rgb(0xFFFFFF, 0.36)], baseLocs, 3);
 
-        // Internal refracted beam + 3 crystal facets clipped inside the prism.
         CGContextSaveGState(ctx);
         CGContextAddPath(ctx, prism);
         CGContextClip(ctx);
@@ -155,7 +155,7 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
         const CGPoint internal[4] = {{307.4, 498.4}, {644.5, 459.8}, {719.4, 597.4}, {307.4, 527.4}};
         const CGFloat intLocs[3] = {0.0, 0.52, 1.0};
         fillLinearQuad(ctx, internal, CGPointMake(310, 512), CGPointMake(710, 535),
-                       @[rgb(0xFFFFFF, 0.80), rgb(0xE4F2FF, 0.40), rgb(0xD6C4FF, 0.54)], intLocs, 3);
+                       @[rgb(0xFFFFFF, 0.84), rgb(0xE4F2FF, 0.44), rgb(0xD6C4FF, 0.58)], intLocs, 3);
 
         CGMutablePathRef leftFacet = CGPathCreateMutable();
         CGPathMoveToPoint(leftFacet, NULL, 490.0, 186.0);
@@ -163,7 +163,7 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
         CGPathAddLineToPoint(leftFacet, NULL, 154.2, 774.0);
         CGPathCloseSubpath(leftFacet);
         fillLinearPath(ctx, leftFacet, CGPointMake(220, 240), CGPointMake(510, 670),
-                       @[rgb(0xFFFFFF, 0.60), rgb(0xF0F6FF, 0.26), rgb(0xFFFFFF, 0.08)], baseLocs, 3);
+                       @[rgb(0xFFFFFF, 0.62), rgb(0xF0F6FF, 0.28), rgb(0xFFFFFF, 0.10)], baseLocs, 3);
         CGPathRelease(leftFacet);
 
         CGMutablePathRef rightFacet = CGPathCreateMutable();
@@ -172,18 +172,17 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
         CGPathAddLineToPoint(rightFacet, NULL, 490.0, 570.0);
         CGPathCloseSubpath(rightFacet);
         fillLinearPath(ctx, rightFacet, CGPointMake(520, 240), CGPointMake(760, 740),
-                       @[rgb(0xC8DDFF, 0.16), rgb(0x7A96D0, 0.08), rgb(0xFFFFFF, 0.18)], baseLocs, 3);
+                       @[rgb(0xC8DDFF, 0.18), rgb(0x7A96D0, 0.08), rgb(0xFFFFFF, 0.20)], baseLocs, 3);
         CGPathRelease(rightFacet);
 
-        // Internal facet ridge lines.
         CGContextSetLineCap(ctx, kCGLineCapRound);
-        CGContextSetStrokeColorWithColor(ctx, rgb(0xFFFFFF, 0.36).CGColor);
+        CGContextSetStrokeColorWithColor(ctx, rgb(0xFFFFFF, 0.40).CGColor);
         CGContextSetLineWidth(ctx, 4.0);
         CGContextMoveToPoint(ctx, 490.0, 224.0);
         CGContextAddLineToPoint(ctx, 490.0, 570.0);
         CGContextStrokePath(ctx);
 
-        CGContextSetStrokeColorWithColor(ctx, rgb(0xFFFFFF, 0.20).CGColor);
+        CGContextSetStrokeColorWithColor(ctx, rgb(0xFFFFFF, 0.22).CGColor);
         CGContextSetLineWidth(ctx, 3.0);
         CGContextMoveToPoint(ctx, 490.0, 570.0);
         CGContextAddLineToPoint(ctx, 196.0, 742.0);
@@ -192,12 +191,11 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
         CGContextStrokePath(ctx);
         CGContextRestoreGState(ctx);
 
-        // Crisp luminous crystal rim stroke.
         CGContextSaveGState(ctx);
         CGContextAddPath(ctx, prism);
         CGContextSetLineWidth(ctx, 14.0);
         CGContextSetLineJoin(ctx, kCGLineJoinRound);
-        CGContextSetStrokeColorWithColor(ctx, rgb(0xF0F6FF, 0.90).CGColor);
+        CGContextSetStrokeColorWithColor(ctx, rgb(0xF2F7FF, 0.94).CGColor);
         CGContextStrokePath(ctx);
         CGContextRestoreGState(ctx);
 
@@ -205,31 +203,32 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
     }];
 }
 
-// Seamless 2x-repeating optical prism spectrum so translating by -W loops with zero seam.
-static CAGradientLayer *makePrismaticFlowLayer(void) {
+// Strictly horizontal (y = 0.5 -> 0.5) 2x-repeating optical spectrum so translating by -W wraps
+// with bit-identical pixels at every y coordinate — zero jump or snap even after watching for hours.
+static CAGradientLayer *makeSeamlessHorizontalFlowLayer(void) {
     CAGradientLayer *g = [CAGradientLayer layer];
-    g.startPoint = CGPointMake(0.0, 0.30);
-    g.endPoint = CGPointMake(1.0, 0.70);
+    g.startPoint = CGPointMake(0.0, 0.5);
+    g.endPoint = CGPointMake(1.0, 0.5);
     g.colors = @[
-        // First cycle [0.0 .. 0.5]
-        (id)rgb(0x74ECFF, 1).CGColor,   // cyan
-        (id)rgb(0xEDF8FF, 1).CGColor,   // crystal white core
-        (id)rgb(0xC2A2FF, 1).CGColor,   // prism violet
-        (id)rgb(0xF898DC, 1).CGColor,   // rose magenta
-        (id)rgb(0xFFD292, 1).CGColor,   // warm amber
-        (id)rgb(0xF4F9FF, 1).CGColor,   // white bridge
-        // Identical second cycle [0.5 .. 1.0]
-        (id)rgb(0x74ECFF, 1).CGColor,
-        (id)rgb(0xEDF8FF, 1).CGColor,
-        (id)rgb(0xC2A2FF, 1).CGColor,
-        (id)rgb(0xF898DC, 1).CGColor,
-        (id)rgb(0xFFD292, 1).CGColor,
-        (id)rgb(0xF4F9FF, 1).CGColor,
-        (id)rgb(0x74ECFF, 1).CGColor,
+        // Cycle 1: [0.000 .. 0.500]
+        (id)rgb(0x6EEBFF, 1).CGColor,   // optical cyan
+        (id)rgb(0xEFF8FF, 1).CGColor,   // crystal white core
+        (id)rgb(0xC2A0FF, 1).CGColor,   // prism violet
+        (id)rgb(0xFA94DA, 1).CGColor,   // refracted rose
+        (id)rgb(0xFFD08C, 1).CGColor,   // warm amber
+        (id)rgb(0xF2F8FF, 1).CGColor,   // crystal bridge
+        // Cycle 2: [0.500 .. 1.000] — exact duplicate of Cycle 1
+        (id)rgb(0x6EEBFF, 1).CGColor,
+        (id)rgb(0xEFF8FF, 1).CGColor,
+        (id)rgb(0xC2A0FF, 1).CGColor,
+        (id)rgb(0xFA94DA, 1).CGColor,
+        (id)rgb(0xFFD08C, 1).CGColor,
+        (id)rgb(0xF2F8FF, 1).CGColor,
+        (id)rgb(0x6EEBFF, 1).CGColor,
     ];
     g.locations = @[
-        @0.000, @0.090, @0.190, @0.290, @0.390, @0.455,
-        @0.500, @0.590, @0.690, @0.790, @0.890, @0.955,
+        @0.000, @0.085, @0.185, @0.285, @0.385, @0.450,
+        @0.500, @0.585, @0.685, @0.785, @0.885, @0.950,
         @1.000,
     ];
     return g;
@@ -245,7 +244,11 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
 }
 
 @implementation SGPrismHeroHeader {
+    UIView *_prismContainer;
     UIImageView *_prismSpectrumView;
+    CALayer *_beamShimmerGroup;
+    CAGradientLayer *_beamShimmerGrad;
+    CALayer *_beamMaskLayer;
     UIImageView *_prismBodyView;
     UIView *_wordHost;
     CALayer *_glowBlurWrap;
@@ -259,6 +262,7 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
     UILabel *_versionLabel;
     NSAttributedString *_wordAttributed;
     CGSize _wordSize;
+    CGSize _markSize;
     CGFloat _lastAnimatedWidth;
 }
 
@@ -274,30 +278,61 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
     _wordAttributed = [[NSAttributedString alloc] initWithString:@"Prism" attributes:@{
         NSFontAttributeName: font,
         NSForegroundColorAttributeName: UIColor.whiteColor,
-        NSKernAttributeName: @(-0.8),
+        NSKernAttributeName: @(-1.0),
     }];
-    CGRect bounds = [_wordAttributed boundingRectWithSize:CGSizeMake(300, 100)
+    CGRect bounds = [_wordAttributed boundingRectWithSize:CGSizeMake(340, 120)
                                                   options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
                                                   context:nil];
     _wordSize = CGSizeMake(ceil(bounds.size.width) + 2, ceil(bounds.size.height) + 2);
+    _markSize = CGSizeMake(round(kMarkHeight * kMarkAspect), kMarkHeight);
 
-    CGSize markSize = CGSizeMake(round(kMarkHeight * kMarkAspect), kMarkHeight);
-    _prismSpectrumView = [[UIImageView alloc] initWithImage:renderBorderlessPrism(markSize, YES)];
-    _prismBodyView = [[UIImageView alloc] initWithImage:renderBorderlessPrism(markSize, NO)];
+    // Floating, continuously moving borderless Prism icon container.
+    _prismContainer = [[UIView alloc] initWithFrame:(CGRect){CGPointZero, _markSize}];
+    _prismContainer.backgroundColor = UIColor.clearColor;
+    _prismContainer.clipsToBounds = NO;
+    [self addSubview:_prismContainer];
+
+    UIImage *spectrumImg = renderBorderlessPrism(_markSize, YES);
+    _prismSpectrumView = [[UIImageView alloc] initWithImage:spectrumImg];
     _prismSpectrumView.contentMode = UIViewContentModeScaleAspectFit;
+    [_prismContainer addSubview:_prismSpectrumView];
+
+    // Live seamless light stream gliding through the outgoing rainbow dispersion rays.
+    _beamShimmerGroup = [CALayer layer];
+    _beamShimmerGroup.opacity = 0.55f;
+    _beamShimmerGrad = [CAGradientLayer layer];
+    _beamShimmerGrad.startPoint = CGPointMake(0.0, 0.5);
+    _beamShimmerGrad.endPoint = CGPointMake(1.0, 0.5);
+    _beamShimmerGrad.colors = @[
+        (id)rgb(0xFFFFFF, 0.0).CGColor,
+        (id)rgb(0xFFFFFF, 0.85).CGColor,
+        (id)rgb(0xFFFFFF, 0.0).CGColor,
+        (id)rgb(0xFFFFFF, 0.0).CGColor,
+        (id)rgb(0xFFFFFF, 0.85).CGColor,
+        (id)rgb(0xFFFFFF, 0.0).CGColor,
+    ];
+    _beamShimmerGrad.locations = @[@0.00, @0.18, @0.36, @0.50, @0.68, @0.86];
+    [_beamShimmerGroup addSublayer:_beamShimmerGrad];
+    _beamMaskLayer = [CALayer layer];
+    _beamMaskLayer.contents = (__bridge id)spectrumImg.CGImage;
+    _beamMaskLayer.contentsGravity = kCAGravityResizeAspect;
+    _beamMaskLayer.contentsScale = UIScreen.mainScreen.scale;
+    _beamShimmerGroup.mask = _beamMaskLayer;
+    [_prismContainer.layer addSublayer:_beamShimmerGroup];
+
+    _prismBodyView = [[UIImageView alloc] initWithImage:renderBorderlessPrism(_markSize, NO)];
     _prismBodyView.contentMode = UIViewContentModeScaleAspectFit;
-    [self addSubview:_prismSpectrumView];
-    [self addSubview:_prismBodyView];
+    [_prismContainer addSubview:_prismBodyView];
 
     _wordHost = [[UIView alloc] initWithFrame:CGRectMake(0, 0, _wordSize.width, _wordSize.height)];
     _wordHost.backgroundColor = UIColor.clearColor;
     _wordHost.clipsToBounds = NO;
     [self addSubview:_wordHost];
 
-    // Style 3 tight letter-edge luminescence synchronized to the live inside-letter spectrum.
+    // Tight letter-edge luminescence synchronized to the seamless flowing inside-letter spectrum.
     _glowGroup = [CALayer layer];
     _glowGroup.opacity = kGlowOpacity;
-    _glowGradient = makePrismaticFlowLayer();
+    _glowGradient = makeSeamlessHorizontalFlowLayer();
     _glowMask = makeWordMaskLayer(_wordAttributed);
     [_glowGroup addSublayer:_glowGradient];
     _glowGroup.mask = _glowMask;
@@ -313,16 +348,16 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
         [_wordHost.layer addSublayer:_glowGroup];
     }
 
-    // Crisp filled 'Prism' lettering with flowing optical refraction + specular sweep inside the glyphs.
+    // Crisp filled 'Prism' lettering with seamless continuous flow + smooth autoreversing glass sheen.
     _textGroup = [CALayer layer];
-    _fillGradient = makePrismaticFlowLayer();
+    _fillGradient = makeSeamlessHorizontalFlowLayer();
     _sheenGradient = [CAGradientLayer layer];
-    _sheenGradient.startPoint = CGPointMake(0.0, 0.25);
-    _sheenGradient.endPoint = CGPointMake(1.0, 0.75);
+    _sheenGradient.startPoint = CGPointMake(0.0, 0.35);
+    _sheenGradient.endPoint = CGPointMake(1.0, 0.65);
     _sheenGradient.colors = @[
         (id)rgb(0xFFFFFF, 0.0).CGColor,
         (id)rgb(0xFFFFFF, 0.0).CGColor,
-        (id)rgb(0xFFFFFF, 0.78).CGColor,
+        (id)rgb(0xFFFFFF, 0.62).CGColor,
         (id)rgb(0xFFFFFF, 0.0).CGColor,
         (id)rgb(0xFFFFFF, 0.0).CGColor,
     ];
@@ -333,11 +368,10 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
     _textGroup.mask = _textMask;
     [_wordHost.layer addSublayer:_textGroup];
 
-    // Subtle version caption (no "Liquid Glass" text).
     _versionLabel = [UILabel new];
     _versionLabel.text = displayVersion();
-    _versionLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
-    _versionLabel.textColor = [UIColor colorWithWhite:1 alpha:0.44];
+    _versionLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    _versionLabel.textColor = [UIColor colorWithWhite:1 alpha:0.46];
     _versionLabel.textAlignment = NSTextAlignmentCenter;
     [_versionLabel sizeToFit];
     [self addSubview:_versionLabel];
@@ -361,43 +395,51 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
-    CGSize markSize = CGSizeMake(round(kMarkHeight * kMarkAspect), kMarkHeight);
-    // Optical width accounts for the soft fading beam margins on the left & right of the borderless mark.
-    CGFloat visualMarkW = round(markSize.width * 0.80);
+    CGFloat visualMarkW = round(_markSize.width * 0.78);
     CGFloat lockupW = visualMarkW + kLockupGap + _wordSize.width;
     CGFloat startX = round((w - lockupW) / 2.0);
-    CGFloat centerY = 40;
+    CGFloat centerY = 54;
 
-    CGRect markFrame = CGRectMake(startX - round(markSize.width * 0.10), round(centerY - markSize.height / 2.0) - 1,
-                                  markSize.width, markSize.height);
-    _prismSpectrumView.frame = markFrame;
-    _prismBodyView.frame = markFrame;
+    CGRect markFrame = CGRectMake(startX - round(_markSize.width * 0.11), round(centerY - _markSize.height / 2.0) - 1,
+                                  _markSize.width, _markSize.height);
+    if (!CGRectEqualToRect(_prismContainer.frame, markFrame)) {
+        _prismContainer.frame = markFrame;
+        _prismSpectrumView.frame = _prismContainer.bounds;
+        _prismBodyView.frame = _prismContainer.bounds;
+    }
 
-    _wordHost.frame = CGRectMake(startX + visualMarkW + kLockupGap, round(centerY - _wordSize.height / 2.0),
-                                 _wordSize.width, _wordSize.height);
+    CGRect wordFrame = CGRectMake(startX + visualMarkW + kLockupGap, round(centerY - _wordSize.height / 2.0),
+                                  _wordSize.width, _wordSize.height);
+    if (!CGRectEqualToRect(_wordHost.frame, wordFrame)) {
+        _wordHost.frame = wordFrame;
+    }
 
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
     CGRect wordBounds = _wordHost.bounds;
-    _glowBlurWrap.frame = wordBounds;
-    _glowGroup.frame = wordBounds;
-    _glowMask.frame = wordBounds;
-    _textGroup.frame = wordBounds;
-    _textMask.frame = wordBounds;
-
-    // Double-wide seamless gradient layers so translating by -wordBounds.size.width loops seamlessly.
-    CGRect flowFrame = CGRectMake(0, 0, wordBounds.size.width * 2.0, wordBounds.size.height);
-    _glowGradient.frame = flowFrame;
-    _fillGradient.frame = flowFrame;
-    _sheenGradient.frame = CGRectMake(-wordBounds.size.width, 0, wordBounds.size.width * 1.4, wordBounds.size.height);
-    [CATransaction commit];
-
-    _versionLabel.center = CGPointMake(round(w / 2.0), CGRectGetMaxY(_wordHost.frame) + 14);
-
     if (fabs(_lastAnimatedWidth - wordBounds.size.width) > 0.5) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CGRect markBounds = _prismContainer.bounds;
+        _beamShimmerGroup.frame = markBounds;
+        _beamMaskLayer.frame = markBounds;
+        _beamShimmerGrad.frame = CGRectMake(-markBounds.size.width, 0, markBounds.size.width * 2.0, markBounds.size.height);
+
+        _glowBlurWrap.frame = wordBounds;
+        _glowGroup.frame = wordBounds;
+        _glowMask.frame = wordBounds;
+        _textGroup.frame = wordBounds;
+        _textMask.frame = wordBounds;
+
+        CGRect flowFrame = CGRectMake(0, 0, wordBounds.size.width * 2.0, wordBounds.size.height);
+        _glowGradient.frame = flowFrame;
+        _fillGradient.frame = flowFrame;
+        _sheenGradient.frame = CGRectMake(0, 0, wordBounds.size.width, wordBounds.size.height);
+        [CATransaction commit];
+
         _lastAnimatedWidth = wordBounds.size.width;
         [self updateMotion];
     }
+
+    _versionLabel.center = CGPointMake(round(w / 2.0), CGRectGetMaxY(_wordHost.frame) + 18);
 }
 
 - (void)didMoveToWindow {
@@ -416,11 +458,13 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
         [_fillGradient removeAnimationForKey:@"prism.flow"];
         [_glowGradient removeAnimationForKey:@"prism.flow"];
         [_sheenGradient removeAnimationForKey:@"prism.sheen"];
-        [_prismSpectrumView.layer removeAnimationForKey:@"prism.beam"];
+        [_beamShimmerGrad removeAnimationForKey:@"prism.beamflow"];
+        [_prismContainer.layer removeAnimationForKey:@"prism.float"];
+        [_prismContainer.layer removeAnimationForKey:@"prism.tilt"];
         return;
     }
 
-    // Continuous seamless prismatic color flow inside the letters + synchronized edge glow.
+    // 1) Bit-identical seamless horizontal color flow inside 'Prism' + tight edge glow.
     if (![_fillGradient animationForKey:@"prism.flow"]) {
         CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
         flow.fromValue = @0;
@@ -433,29 +477,53 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
         [_glowGradient addAnimation:flow forKey:@"prism.flow"];
     }
 
-    // Sweeping specular glass sheen gliding diagonally across the letters.
+    // 2) Smooth autoreversing specular sheen gliding back & forth inside the letters (zero snap).
     if (![_sheenGradient animationForKey:@"prism.sheen"]) {
         CABasicAnimation *sheen = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
-        sheen.fromValue = @0;
-        sheen.toValue = @(_wordSize.width * 2.6);
+        sheen.fromValue = @(-_wordSize.width * 0.45);
+        sheen.toValue = @(_wordSize.width * 0.45);
         sheen.duration = kSheenDuration;
+        sheen.autoreverses = YES;
         sheen.repeatCount = HUGE_VALF;
         sheen.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         sheen.removedOnCompletion = NO;
         [_sheenGradient addAnimation:sheen forKey:@"prism.sheen"];
     }
 
-    // Gentle living shimmer on the crystal prism's outgoing dispersion fan.
-    if (![_prismSpectrumView.layer animationForKey:@"prism.beam"]) {
-        CABasicAnimation *breath = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        breath.fromValue = @0.80;
-        breath.toValue = @1.0;
-        breath.duration = kBeamBreathDuration;
-        breath.autoreverses = YES;
-        breath.repeatCount = HUGE_VALF;
-        breath.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        breath.removedOnCompletion = NO;
-        [_prismSpectrumView.layer addAnimation:breath forKey:@"prism.beam"];
+    // 3) Seamless light stream flowing outward through the crystal prism's rainbow dispersion rays.
+    if (![_beamShimmerGrad animationForKey:@"prism.beamflow"]) {
+        CABasicAnimation *bf = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+        bf.fromValue = @0;
+        bf.toValue = @(_markSize.width);
+        bf.duration = kBeamFlowDuration;
+        bf.repeatCount = HUGE_VALF;
+        bf.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        bf.removedOnCompletion = NO;
+        [_beamShimmerGrad addAnimation:bf forKey:@"prism.beamflow"];
+    }
+
+    // 4) Continuous gentle levitation & micro-tilt on the borderless crystal Prism mark itself.
+    if (![_prismContainer.layer animationForKey:@"prism.float"]) {
+        CABasicAnimation *lev = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+        lev.fromValue = @(-3.0);
+        lev.toValue = @(3.0);
+        lev.duration = kFloatDuration;
+        lev.autoreverses = YES;
+        lev.repeatCount = HUGE_VALF;
+        lev.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        lev.removedOnCompletion = NO;
+        [_prismContainer.layer addAnimation:lev forKey:@"prism.float"];
+    }
+    if (![_prismContainer.layer animationForKey:@"prism.tilt"]) {
+        CABasicAnimation *tilt = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        tilt.fromValue = @(-0.028);
+        tilt.toValue = @(0.028);
+        tilt.duration = kTiltDuration;
+        tilt.autoreverses = YES;
+        tilt.repeatCount = HUGE_VALF;
+        tilt.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        tilt.removedOnCompletion = NO;
+        [_prismContainer.layer addAnimation:tilt forKey:@"prism.tilt"];
     }
 }
 

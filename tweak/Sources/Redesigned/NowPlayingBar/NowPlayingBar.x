@@ -16,9 +16,43 @@
 #import "NowPlayingBar.h"
 
 static const CGFloat kCardRadius = 24;
+static const CGFloat kAppleCardRadius = 26;
 static char kGlassKey;
 static __weak UIVisualEffectView *sg_cardGlass;
 static __weak UIView *sg_cardArtwork;
+static __weak UIView *sg_barContainerView;
+static UIViewPropertyAnimator *sg_barCollapseAnim;
+static BOOL sg_barCollapsed;
+
+BOOL SGRUsesAppleMusicBars(void) {
+    return SGInt(SGRKeyBarStyle, 0) == 0;
+}
+
+void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
+    if (!SGRUsesAppleMusicBars()) collapsed = NO;
+    if (sg_barCollapsed == collapsed) return;
+    sg_barCollapsed = collapsed;
+    UIView *container = sg_barContainerView;
+    if (!container) return;
+    CGAffineTransform target = collapsed
+        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.94, 0.92), CGAffineTransformMakeTranslation(0, 8))
+        : CGAffineTransformIdentity;
+    CGFloat alpha = collapsed ? 0.92 : 1.0;
+    if (!animated || UIAccessibilityIsReduceMotionEnabled() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
+        container.transform = target;
+        container.alpha = alpha;
+        return;
+    }
+    [sg_barCollapseAnim stopAnimation:YES];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.84 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:timing];
+    [anim addAnimations:^{
+        container.transform = target;
+        container.alpha = alpha;
+    }];
+    sg_barCollapseAnim = anim;
+    [anim startAnimation];
+}
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     UIVisualEffectView *glass = sg_cardGlass;
@@ -63,18 +97,19 @@ static void roundView(UIView *view, CGFloat radius) {
     view.layer.cornerCurve = kCACornerCurveContinuous;
 }
 
-static void restyleCardContent(UIView *card) {
+static void restyleCardContent(UIView *card, BOOL appleStyle) {
     SGForEachView(card, ^(UIView *v) {
         CGSize size = v.bounds.size;
         BOOL square = size.width >= 36 && size.width <= 48 && fabs(size.width - size.height) < 1;
         if (!square || v.layer.cornerRadius <= 0) return;
-        if (v.layer.cornerRadius >= size.width / 2) {
+        CGFloat desiredRadius = appleStyle ? 8.0 : size.width / 2.0;
+        if (fabs(v.layer.cornerRadius - desiredRadius) < 0.5) {
             if (!sg_cardArtwork) sg_cardArtwork = v;
             return;
         }
         UIView *outer = v;
         for (UIView *u = v; u && u != card && CGSizeEqualToSize(u.bounds.size, size); u = u.superview) {
-            roundView(u, size.width / 2);
+            roundView(u, desiredRadius);
             u.clipsToBounds = YES;
             outer = u;
         }
@@ -83,6 +118,12 @@ static void restyleCardContent(UIView *card) {
     SGForEachView(card, ^(UIView *v) {
         CGRect f = v.frame;
         if (f.size.height > 3 || f.size.width < 200 || v.superview.bounds.size.height < 40) return;
+        if (appleStyle) {
+            // Apple Music miniplayer pill omits the bottom progress bar for a cleaner glass capsule.
+            if (v.alpha != 0) v.alpha = 0;
+            return;
+        }
+        if (v.alpha != 1) v.alpha = 1;
         CGRect target = CGRectMake(52, card.bounds.size.height - 6, 226, 2);
         if (CGRectEqualToRect(f, target)) return;
         v.frame = target;
@@ -95,6 +136,8 @@ static void styleNowPlayingBar(UIViewController *container) {
     UIViewController *barVC = container.childViewControllers.firstObject;
     UIView *bar = barVC.viewIfLoaded ?: container.view;
     sgr_nowPlayingRoot = bar;
+    sg_barContainerView = container.view;
+    BOOL appleStyle = SGRUsesAppleMusicBars();
 
     UIView *card = sgr_nowPlayingCard;
     if (!card || !SGIsInside(card, bar)) card = sgr_nowPlayingCard = detectColoredCard(bar);
@@ -104,13 +147,18 @@ static void styleNowPlayingBar(UIViewController *container) {
 
     CGRect frame = card ? SGFrameIn(card, container.view) : contentBounds(bar, container.view);
     if (CGRectIsNull(frame)) return;
-    frame.size.height = MIN(frame.size.height, 80);
+    frame.size.height = MIN(frame.size.height, appleStyle ? 54 : 80);
     if (frame.size.height < 30 || frame.size.width < 100) return;
 
-    CGFloat radius = MIN(kCardRadius, frame.size.height / 2);
+    if (appleStyle) {
+        CGFloat insetX = 6;
+        frame = CGRectInset(frame, insetX, 1);
+    }
+
+    CGFloat radius = MIN(appleStyle ? kAppleCardRadius : kCardRadius, frame.size.height / 2);
     if (card) {
         roundView(card, radius);
-        restyleCardContent(card);
+        restyleCardContent(card, appleStyle);
     }
 
     UIVisualEffectView *glass = SGGlassFor(container.view, &kGlassKey);
@@ -119,7 +167,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     sg_cardGlass = glass;
     glass.frame = frame;
-    SGShapeGlass(glass, radius, NO);
+    SGShapeGlass(glass, radius, appleStyle);
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{

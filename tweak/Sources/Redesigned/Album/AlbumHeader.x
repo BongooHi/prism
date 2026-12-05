@@ -26,6 +26,7 @@
 // draws them and fires them all the same.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Player/PlayerLayout.h"
 #import "Album.h"
 
 // How much of the cover's height the dissolve into the field covers, and the scrim over the top of it that
@@ -119,11 +120,19 @@ static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) 
 // The cover in Spotify's artwork view, and every cover it puts there afterwards: the hero keeps itself
 // right, rather than being handed a picture on each of the header's passes and staying empty between them.
 - (void)followCover:(UIImageView *)source;
+- (void)showAlbumTitle:(NSString *)title artist:(NSString *)artist;
 @end
 
 @implementation SGRAlbumHero {
     CAGradientLayer *_scrim, *_dissolve;
     __weak UIImageView *_cover;
+    UIVisualEffectView *_cdBackdropBlur;
+    SGRAlbumCDView *_cdView;
+    UIView *_sleeveShadow;
+    UIImageView *_sleeveCover;
+    UIView *_sleeveSpine;
+    NSString *_albumTitle;
+    NSString *_artistName;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -138,6 +147,12 @@ static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) 
     _picture.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:_picture];
 
+    _cdBackdropBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    _cdBackdropBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _cdBackdropBlur.alpha = 0.72;
+    _cdBackdropBlur.hidden = YES;
+    [self addSubview:_cdBackdropBlur];
+
     _scrim = [CAGradientLayer layer];
     _scrim.zPosition = 1;
     _scrim.colors = @[(id)[UIColor colorWithWhite:0 alpha:kTopScrimAlpha].CGColor, (id)UIColor.clearColor.CGColor];
@@ -146,6 +161,35 @@ static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) 
     _dissolve = [CAGradientLayer layer];
     _dissolve.zPosition = 2;
     [self.layer addSublayer:_dissolve];
+
+    // Album CD Showcase layers (sit above backdrop blur and dissolve gradient when With CD is active).
+    _cdView = [[SGRAlbumCDView alloc] initWithFrame:CGRectZero];
+    _cdView.layer.zPosition = 3;
+    _cdView.hidden = YES;
+    [self addSubview:_cdView];
+
+    _sleeveShadow = [UIView new];
+    _sleeveShadow.layer.zPosition = 4;
+    _sleeveShadow.layer.shadowColor = UIColor.blackColor.CGColor;
+    _sleeveShadow.layer.shadowOpacity = 0.50f;
+    _sleeveShadow.layer.shadowRadius = 18;
+    _sleeveShadow.layer.shadowOffset = CGSizeMake(0, 10);
+    _sleeveShadow.hidden = YES;
+    [self addSubview:_sleeveShadow];
+
+    _sleeveCover = [UIImageView new];
+    _sleeveCover.contentMode = UIViewContentModeScaleAspectFill;
+    _sleeveCover.clipsToBounds = YES;
+    _sleeveCover.layer.cornerRadius = 12;
+    _sleeveCover.layer.cornerCurve = kCACornerCurveContinuous;
+    _sleeveCover.layer.borderWidth = 0.5;
+    _sleeveCover.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.18].CGColor;
+    [_sleeveShadow addSubview:_sleeveCover];
+
+    _sleeveSpine = [UIView new];
+    _sleeveSpine.backgroundColor = [UIColor colorWithWhite:1 alpha:0.24];
+    [_sleeveCover addSubview:_sleeveSpine];
+
     self.fieldColor = SGRNeutralField();
     // The colour is read off the main thread, so it can land after the last layout pass of the page.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sgr_fieldColorDidChange)
@@ -175,15 +219,47 @@ static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) 
     [CATransaction commit];
 }
 
+- (void)showAlbumTitle:(NSString *)title artist:(NSString *)artist {
+    _albumTitle = [title copy];
+    _artistName = [artist copy];
+    if (SGRCurrentAlbumHeaderStyle() == SGRAlbumHeaderWithCD) {
+        [_cdView configureWithStyle:SGRCurrentDiscStyle() albumTitle:_albumTitle artistName:_artistName];
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
+    _cdBackdropBlur.frame = bounds;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _scrim.frame = CGRectMake(0, 0, bounds.size.width, MIN(kTopScrim, bounds.size.height));
     CGFloat fade = round(bounds.size.height * kDissolve);
     _dissolve.frame = CGRectMake(0, bounds.size.height - fade, bounds.size.width, fade);
     [CATransaction commit];
+
+    BOOL showCD = (SGRCurrentAlbumHeaderStyle() == SGRAlbumHeaderWithCD);
+    _cdBackdropBlur.hidden = !showCD;
+    _cdView.hidden = !showCD;
+    _sleeveShadow.hidden = !showCD;
+    if (!showCD) return;
+
+    // Position square album sleeve + spinning detailed CD with ~64% of the CD exposed to the right.
+    CGFloat availW = bounds.size.width - 36.0;
+    CGFloat sleeveSide = MIN(184.0, floor(availW / 1.66));
+    CGFloat discSide = sleeveSide - 4.0;
+    CGFloat groupW = sleeveSide + round(discSide * 0.64);
+    CGFloat topSafe = MAX(88.0, self.window.safeAreaInsets.top + 48.0);
+    CGFloat availH = MAX(sleeveSide + 20.0, bounds.size.height - topSafe - 36.0);
+    CGFloat startX = round((bounds.size.width - groupW) / 2.0);
+    CGFloat startY = round(topSafe + MAX(0, (availH - sleeveSide) * 0.36));
+
+    _sleeveShadow.frame = CGRectMake(startX, startY, sleeveSide, sleeveSide);
+    _sleeveCover.frame = _sleeveShadow.bounds;
+    _sleeveSpine.frame = CGRectMake(8, 0, 1.5, sleeveSide);
+
+    _cdView.frame = CGRectMake(startX + sleeveSide - round(discSide * 0.36), startY + 2.0, discSide, discSide);
+    [_cdView configureWithStyle:SGRCurrentDiscStyle() albumTitle:_albumTitle artistName:_artistName];
 }
 
 - (void)followCover:(UIImageView *)source {
@@ -202,6 +278,7 @@ static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) 
     UIImage *image = source.image;
     if (!image || source.bounds.size.width < kMinCover || _picture.image == image) return;
     _picture.image = image;
+    _sleeveCover.image = image;
     // The page's field takes its colour from the same picture.
     SGRAlbumSetArtwork(self, image);
     static BOOL logged;
@@ -234,7 +311,7 @@ static UIImageView *coverImageIn(UIView *cover) {
 // `bottom` is taken from the header at rest, never from where it is mid scroll, and only ever grows: a header
 // still loading is shorter than it will end up, and once the cover and the artist are in it settles and the
 // picture does not change size again.
-static void applyHero(UIView *header, UIView *cover, CGFloat bottom) {
+static void applyHero(UIView *header, UIView *cover, CGFloat bottom, NSString *albumTitle, NSString *artistName) {
     SGRAlbumHero *hero = objc_getAssociatedObject(header, &kHeroKey);
     if (!hero) {
         hero = [[SGRAlbumHero alloc] initWithFrame:CGRectZero];
@@ -252,6 +329,7 @@ static void applyHero(UIView *header, UIView *cover, CGFloat bottom) {
     if (height < kMinHero) return;
     setFrame(hero, CGRectMake(0, 0, header.bounds.size.width, height));
     hero.fieldColor = SGRAlbumFieldColor(header);
+    [hero showAlbumTitle:albumTitle artist:artistName];
 
     [hero followCover:coverImageIn(cover)];
     conceal(cover);
@@ -435,7 +513,11 @@ static void applyHeader(UIView *header, UIView *page) {
     objc_setAssociatedObject(header, &kHeaderHeightKey, @(rest), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat bottom = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:header.bounds.size.width] + SGRHeaderInfoTitleRise;
     UIView *cover = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.ArtWorkElement.WithCoverArt", &kCoverKey);
-    if (cover) applyHero(header, cover, bottom);
+    UIView *titleView = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.TitleRow", &kTitleKey);
+    UIView *parentView = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.ParentRow", &kParentKey);
+    NSString *albumTitle = firstText(titleView);
+    NSString *artistName = firstText(parentView) ?: trimmed(parentView.accessibilityLabel);
+    if (cover) applyHero(header, cover, bottom, albumTitle, artistName);
 }
 
 static void applyPage(UIView *page) {
