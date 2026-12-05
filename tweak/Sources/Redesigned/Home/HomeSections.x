@@ -94,16 +94,61 @@ static void dropDJHeading(UIView *content) {
     }
 }
 
+static BOOL shelfBlockedByPrefs(UIView *content) {
+    BOOL hidePromo = SGFlag(SGRKeyHomeHidePromo, YES);
+    BOOL hideMerch = SGFlag(SGRKeyHomeHideMerch, YES);
+    BOOL hidePodcasts = SGFlag(SGRKeyHomeHidePodcasts, YES);
+    if (!hidePromo && !hideMerch && !hidePodcasts) return NO;
+
+    __block BOOL blocked = NO;
+    SGForEachView(content, ^(UIView *v) {
+        if (blocked) return;
+        NSString *text = nil;
+        if ([v isKindOfClass:UILabel.class]) text = ((UILabel *)v).text.lowercaseString;
+        NSString *ident = v.accessibilityIdentifier.lowercaseString;
+        NSString *haystack = text ?: ident;
+        if (!haystack.length) return;
+
+        if (hidePodcasts) {
+            for (NSString *k in @[@"podcast", @"episode", @"audiobook", @"your shows", @"shows to try", @"shows you might"]) {
+                if ([haystack containsString:k]) { blocked = YES; return; }
+            }
+        }
+        if (hideMerch) {
+            for (NSString *k in @[@"merch", @"live event", @"concert", @"on tour", @"upcoming event", @"tickets"]) {
+                if ([haystack containsString:k]) { blocked = YES; return; }
+            }
+        }
+        if (hidePromo) {
+            for (NSString *k in @[@"sponsored", @"promoted", @"try premium", @"upgrade to premium", @"spotify premium"]) {
+                if ([haystack containsString:k]) { blocked = YES; return; }
+            }
+        }
+    });
+    return blocked;
+}
+
 static SGRHomeKind kindOf(UIView *content, NSString **rootName) {
     UIView *root = content.subviews.firstObject.subviews.firstObject;
     if (!root) return SGRHomeKindPending;
     *rootName = NSStringFromClass(root.class);
     static Class shelf;
     if (!shelf) shelf = NSClassFromString(@"_TtC16Home_CarouselKit29TouchCancellingCollectionView");
-    if (shelf && [root isKindOfClass:shelf]) return SGRHomeKindKeep;
-    if ([root isKindOfClass:UICollectionView.class]) return gridKind((UICollectionView *)root);
-    if ([root isKindOfClass:UIStackView.class]) return stackKind((UIStackView *)root);
-    return SGRHomeKindDrop;
+    if (shelf && [root isKindOfClass:shelf]) {
+        return shelfBlockedByPrefs(content) ? SGRHomeKindDrop : SGRHomeKindKeep;
+    }
+    if ([root isKindOfClass:UICollectionView.class]) {
+        if ([root.accessibilityIdentifier isEqualToString:@"ActionCardCarouselElement"]) {
+            return SGFlag(SGRKeyHomeHidePodcasts, YES) ? SGRHomeKindDrop : SGRHomeKindKeep;
+        }
+        return gridKind((UICollectionView *)root);
+    }
+    if ([root isKindOfClass:UIStackView.class]) {
+        SGRHomeKind sk = stackKind((UIStackView *)root);
+        if (sk == SGRHomeKindDrop && !SGFlag(SGRKeyHomeHidePromo, YES)) return SGRHomeKindKeep;
+        return sk;
+    }
+    return SGFlag(SGRKeyHomeHidePromo, YES) ? SGRHomeKindDrop : SGRHomeKindKeep;
 }
 
 // A dropped section's cell is 0 tall, but what it holds keeps the height it measured at, hidden and cut off

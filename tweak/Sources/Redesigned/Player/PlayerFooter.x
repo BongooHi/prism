@@ -22,6 +22,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Player.h"
+#import "PlayerQueue.h"
 
 static const CGFloat kLyricsGlyphSize = 17;
 // Filled and at full strength while the lyrics are up, the way the Music app marks the control that is on.
@@ -37,7 +38,7 @@ static const CGFloat kGlyphMaxWidth = 30;
 static const CGFloat kRowAboveSafeArea = 12, kRowMinBottom = 26;
 static const CGFloat kControlsShare = 0.42;
 
-static char kConnectKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kReachKey;
+static char kConnectKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph;
 
 // The view the footer's stack view arranges around `view`.
@@ -81,6 +82,19 @@ void SGRPlayerLyricsChanged(void) {
     };
     if (animated) SGRAnimate(SGRMotionFade, mark, nil);
     else mark();
+}
+
+static SGRGlyphButton *queueGlyphIn(UIView *host, UIView *nativeQueue) {
+    SGRGlyphButton *glyph = objc_getAssociatedObject(host, &kQueueGlyphKey);
+    if (!glyph) {
+        glyph = [SGRGlyphButton buttonWithSymbol:@"list.bullet" pointSize:kLyricsGlyphSize title:@"Queue"];
+        glyph.glyph.tintColor = SGRSecondary();
+        objc_setAssociatedObject(host, &kQueueGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    __weak UIView *weakNative = nativeQueue;
+    glyph.onTap = ^{ SGRPlayerPresentQueue(weakNative); };
+    if (glyph.superview != host) [host addSubview:glyph];
+    return glyph;
 }
 
 static SGRGlyphButton *lyricsGlyphIn(UIView *host) {
@@ -244,7 +258,17 @@ static void lowerRow(UIView *row) {
     CGFloat connectFrom = moveTo(arrangedAround(connect, host), pinned, CGPointMake(CGRectGetMidX(pinned.bounds), CGRectGetMidY(pinned.bounds)), host, round(width * kMiddle));
 
     UIView *queue = SGRFindByIdentifier(host, @"QueueButtonNowPlaying", &kQueueKey);
-    CGFloat queueFrom = moveTo(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
+    CGFloat queueFrom = -1;
+    if (SGFlag(SGRKeyContinuePlayingQueue, YES)) {
+        SGRPlayerVanish(queue);
+        SGRPlayerVanish(arrangedAround(queue, host));
+        SGRGlyphButton *queueBtn = queueGlyphIn(host, queue);
+        queueBtn.bounds = CGRectMake(0, 0, 44, 44);
+        queueBtn.center = CGPointMake(round(width * (rtl ? kLeading : kTrailing)), middleY);
+        queueFrom = queueBtn.center.x;
+    } else {
+        queueFrom = moveTo(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
+    }
 
     lowerRow(host);
 

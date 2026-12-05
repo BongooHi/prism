@@ -22,3 +22,5 @@ NSString *SGURIString(id uri);
 void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer);
 // The last state reported, nil before the player has reported one.
 SPTPlayerState *SGPlayerState(void);
+// The captured SPTEsperantoPlayer instance, nil before Spotify attaches an observer.
+id<SPTPlayer> SGPlayer(void);

@@ -90,17 +90,106 @@ UIColor *SGPageBackground(void) { return lookBlack() ? UIColor.blackColor : [UIC
 // Spotify's own elevated grey on its dark grey; iOS's own card grey on the AMOLED black.
 UIColor *SGCardBackground(void) { return [UIColor colorWithWhite:(lookBlack() ? 0x1C : 0x2A) / 255.0 alpha:1]; }
 
-UIImage *SGTileImage(NSString *symbol) {
-    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium];
-    UIImage *glyph = [[UIImage systemImageNamed:symbol withConfiguration:config] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
-    CGRect box = CGRectMake(0, 0, 28, 28);
-    UIImage *tile = [[[UIGraphicsImageRenderer alloc] initWithSize:box.size] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [[UIColor colorWithWhite:1 alpha:0.12] setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:box cornerRadius:7] fill];
-        CGSize size = glyph.size;
-        [glyph drawInRect:CGRectMake((box.size.width - size.width) / 2, (box.size.height - size.height) / 2, size.width, size.height)];
+static UIColor *badgeRGB(uint32_t hex) {
+    return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0
+                           green:((hex >> 8) & 0xFF) / 255.0
+                            blue:(hex & 0xFF) / 255.0
+                           alpha:1.0];
+}
+
+UIColor *SGBadgeColorForSymbol(NSString *symbol, NSString *title) {
+    NSString *s = symbol ?: @"";
+    NSString *t = title.lowercaseString ?: @"";
+
+    // Explicit semantic matches by symbol / category name (Apple Settings palette)
+    if ([s hasPrefix:@"play"] || [t containsString:@"player"] || [t containsString:@"now playing"]) return badgeRGB(0xFF2D55); // pink/red
+    if ([s containsString:@"quote.bubble"] || [t containsString:@"lyric"]) return badgeRGB(0xFF9500); // amber/orange
+    if ([s containsString:@"square.stack"] || [s containsString:@"opticaldisc"] || [t containsString:@"album"]) return badgeRGB(0x30D158); // green
+    if ([s containsString:@"music.mic"] || [s containsString:@"person.crop"] || [t containsString:@"artist"]) return badgeRGB(0x32ADE6); // cyan
+    if ([s containsString:@"music.note.list"] || [s containsString:@"list.bullet"] || [t containsString:@"playlist"] || [t containsString:@"queue"]) return badgeRGB(0xE6B800); // warm gold/yellow (high contrast with white glyph)
+    if ([s containsString:@"antenna"] || [t containsString:@"podcast"]) return badgeRGB(0x0A84FF); // blue
+    if ([s hasPrefix:@"house"] || [t containsString:@"home"]) return badgeRGB(0xAC8E68); // warm tan/brown
+    if ([s containsString:@"magnifyingglass"] || [t containsString:@"search"]) return badgeRGB(0x636366); // slate gray
+    if ([s containsString:@"books.vertical"] || [t containsString:@"library"]) return badgeRGB(0xFF6961); // coral
+    if ([s hasPrefix:@"folder"] || [t containsString:@"local file"]) return badgeRGB(0x5856D6); // indigo
+    if ([s containsString:@"battery"] || [s containsString:@"bolt"] || [t containsString:@"power"]) return badgeRGB(0x34C759); // green
+    if ([s containsString:@"paintbrush"] || [s containsString:@"paintpalette"] || [s containsString:@"sparkles"] || [s containsString:@"app.badge"] || [t containsString:@"appearance"] || [t containsString:@"accent"] || [t containsString:@"icon"]) return badgeRGB(0xAF52DE); // purple
+    if ([s containsString:@"waveform"] || [s containsString:@"slider.vertical"] || [s containsString:@"iphone.radiowaves"] || [t containsString:@"audio"] || [t containsString:@"haptic"] || [t containsString:@"vibration"]) return badgeRGB(0xBF5AF2); // pink-indigo
+    if ([s containsString:@"arrow.up.arrow.down"] || [s containsString:@"square.and.arrow"] || [t containsString:@"backup"] || [t containsString:@"restore"] || [t containsString:@"export"] || [t containsString:@"import"]) return badgeRGB(0x30B0C7); // teal
+    if ([s containsString:@"dock.rectangle"] || [t containsString:@"navbar"] || [t containsString:@"tab"]) return badgeRGB(0x0A84FF); // iOS blue
+    if ([s containsString:@"platter"] || [s containsString:@"lock"] || [t containsString:@"live activity"]) return badgeRGB(0xFF375F); // rose-pink
+    if ([s containsString:@"hand.raised"] || [t containsString:@"privacy"]) return badgeRGB(0x0A84FF); // privacy blue
+    if ([s containsString:@"hand.tap"] || [t containsString:@"gesture"]) return badgeRGB(0x5E5CE6); // indigo
+    if ([s containsString:@"testtube"] || [t containsString:@"labs"]) return badgeRGB(0x30D158); // emerald
+    if ([s hasPrefix:@"flag"] || [t containsString:@"flag"]) return badgeRGB(0xFF9F0A); // orange
+    if ([s containsString:@"info.circle"] || [t containsString:@"about"]) return badgeRGB(0x636366); // slate gray
+    if ([s containsString:@"heart"] || [s containsString:@"cup"]) return badgeRGB(0xFF375F); // crimson
+    return badgeRGB(0x5E5CE6); // clean indigo fallback
+}
+
+// Renders a 29x29pt continuous rounded-square badge (7pt corner radius) with subtle vertical depth
+// and a crisp centered white SF Symbol, cached in memory.
+UIImage *SGBadgeImage(NSString *symbol, UIColor *tint) {
+    if (!symbol.length) return nil;
+    UIColor *base = tint ?: SGBadgeColorForSymbol(symbol, nil);
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 128;
+    });
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    [base getRed:&r green:&g blue:&b alpha:&a];
+    NSString *key = [NSString stringWithFormat:@"%@|%.2f,%.2f,%.2f", symbol, r, g, b];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+
+    CGSize size = CGSizeMake(29, 29);
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+    UIImage *glyph = [[UIImage systemImageNamed:symbol withConfiguration:config]
+                      imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    UIImage *tile = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGContextRef ctx = rc.CGContext;
+        CGRect rect = CGRectMake(0, 0, size.width, size.height);
+        UIBezierPath *squircle = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:7.0];
+        [squircle addClip];
+
+        // Subtle iOS Settings vertical gradient: slightly brighter top highlight into rich saturated fill.
+        UIColor *top = [UIColor colorWithRed:MIN(1, r + 0.08) green:MIN(1, g + 0.08) blue:MIN(1, b + 0.08) alpha:1];
+        UIColor *bottom = [UIColor colorWithRed:MAX(0, r - 0.06) green:MAX(0, g - 0.06) blue:MAX(0, b - 0.06) alpha:1];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        NSArray *colors = @[(id)top.CGColor, (id)bottom.CGColor];
+        CGGradientRef grad = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)colors, NULL);
+        CGContextDrawLinearGradient(ctx, grad, CGPointMake(0, 0), CGPointMake(0, size.height), 0);
+        CGGradientRelease(grad);
+        CGColorSpaceRelease(cs);
+
+        // Crisp 0.5pt inner top bevel rim.
+        [[UIColor colorWithWhite:1 alpha:0.20] setStroke];
+        UIBezierPath *rim = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, 0.25, 0.25) cornerRadius:6.75];
+        rim.lineWidth = 0.5;
+        [rim stroke];
+
+        if (glyph) {
+            CGSize gs = glyph.size;
+            CGFloat maxSide = 18.0;
+            if (gs.width > maxSide || gs.height > maxSide) {
+                CGFloat scale = maxSide / MAX(gs.width, gs.height);
+                gs = CGSizeMake(gs.width * scale, gs.height * scale);
+            }
+            [glyph drawInRect:CGRectMake((size.width - gs.width) / 2.0, (size.height - gs.height) / 2.0, gs.width, gs.height)];
+        }
     }];
-    return [tile imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    tile = [tile imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (tile) [cache setObject:tile forKey:key];
+    return tile;
+}
+
+UIImage *SGTileImage(NSString *symbol) {
+    return SGBadgeImage(symbol, SGBadgeColorForSymbol(symbol, nil));
 }
 
 const CGFloat SGSectionHeaderHeight = 38;

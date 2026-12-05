@@ -21,6 +21,7 @@
 @property (nonatomic, copy) NSString *warning;
 @property (nonatomic, copy) void (^changed)(BOOL on);   // after the switch is stored; the page reloads
 @property (nonatomic, strong) UIColor *color;   // title, subtitle and symbol, for a warning row
+@property (nonatomic, strong) UIColor *badgeColor;   // explicit 29x29 rounded-square badge fill color (optional)
 @property (nonatomic, copy) NSString *symbol;
 // A switch row that changes the whole app draws SGGlowSwitch instead of a UISwitch.
 @property (nonatomic) BOOL glows;
@@ -83,5 +84,6 @@ SGModRow *SGLinkRow(NSString *title, NSString *subtitle, NSString *url);
 SGModRow *SGStatActionRow(NSString *title, NSString *subtitle, NSString *(^value)(void), void (^action)(void));
 SGModSection *SGSection(NSString *title, NSArray<SGModRow *> *rows);
 SGModSection *SGNotedSection(NSString *title, NSArray<SGModRow *> *rows, NSString *footer);
-// Gives a row its leading symbol, drawn on a tile unless the row has a colour of its own.
+// Gives a row its leading symbol, drawn on a colored 29x29 iOS Settings-style rounded square badge.
 SGModRow *SGWithSymbol(SGModRow *row, NSString *symbol);
+SGModRow *SGWithBadge(SGModRow *row, NSString *symbol, UIColor *badgeColor);

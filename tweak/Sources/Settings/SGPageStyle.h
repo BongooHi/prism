@@ -13,7 +13,11 @@ UIFont *SGSubtitleFont(void);
 void SGAdoptFonts(UIView *list, UIView *exclude);
 
 UIImageView *SGSymbolView(NSString *name, CGFloat size, UIImageSymbolWeight weight, CGFloat box);
-// A symbol on a rounded grey square, the leading icon of a row that opens a page.
+// iOS Settings-style 29x29pt colored rounded-square badge (continuous ~7pt radius) with a crisp white SF Symbol.
+UIImage *SGBadgeImage(NSString *symbol, UIColor *tint);
+// Semantic Apple Settings-style badge fill color for a symbol/title pair.
+UIColor *SGBadgeColorForSymbol(NSString *symbol, NSString *title);
+// Convenience wrapper returning a colored badge for `symbol`.
 UIImage *SGTileImage(NSString *symbol);
 // A grey note in a wrapper view, for a table header or footer; SGFitNote sizes it to its text.
 UIView *SGNote(NSString *text);

@@ -26,7 +26,13 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 @property (nonatomic, copy) NSArray<UIView *> *sources;
 @property (nonatomic, weak) UILongPressGestureRecognizer *hold;
 @property (nonatomic) BOOL holding;
+@property (nonatomic, strong) UIViewPropertyAnimator *springAnimator;
+@property (nonatomic) BOOL scrollCollapsed;
+- (void)animateSelectionSpring;
+- (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated;
 @end
+
+static __weak SGRSystemTabBar *sg_liveTabBar;
 
 static void syncBar(UIView *stockBar);
 
@@ -184,6 +190,8 @@ static void forwardTap(UIView *item) {
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
     NSUInteger index = [self.items indexOfObject:item];
     if (index == NSNotFound || index >= self.sources.count) return;
+    [self animateSelectionSpring];
+    [self setScrollCollapsed:NO animated:YES];
     // Home tapped while on Home pops Spotify's stack, which would take Mod Settings straight off it.
     if (!self.holding) forwardTap(self.sources[index]);
     // Spotify repaints its labels a moment later; a tap it did not take snaps the selection back.
@@ -191,6 +199,44 @@ static void forwardTap(UIView *item) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (stockBar) syncBar(stockBar);
     });
+}
+
+- (void)animateSelectionSpring {
+    if (SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) return;
+    [self.springAnimator stopAnimation:YES];
+    self.transform = CGAffineTransformMakeScale(0.975, 0.96);
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.72 initialVelocity:CGVectorMake(0, 0.6)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.38 timingParameters:timing];
+    __weak typeof(self) weakSelf = self;
+    [anim addAnimations:^{
+        weakSelf.transform = CGAffineTransformIdentity;
+    }];
+    self.springAnimator = anim;
+    [anim startAnimation];
+}
+
+- (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
+    if (_scrollCollapsed == collapsed) return;
+    _scrollCollapsed = collapsed;
+    CGAffineTransform target = collapsed
+        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.955, 0.94), CGAffineTransformMakeTranslation(0, 6))
+        : CGAffineTransformIdentity;
+    CGFloat alpha = collapsed ? 0.90 : 1.0;
+    if (!animated || SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
+        self.transform = target;
+        self.alpha = alpha;
+        return;
+    }
+    [self.springAnimator stopAnimation:YES];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.84 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:timing];
+    __weak typeof(self) weakSelf = self;
+    [anim addAnimations:^{
+        weakSelf.transform = target;
+        weakSelf.alpha = alpha;
+    }];
+    self.springAnimator = anim;
+    [anim startAnimation];
 }
 
 // UIKit's item views are private, so the item under a touch is the one whose title label or glyph is
@@ -412,6 +458,7 @@ static void syncBar(UIView *stockBar) {
     CGRect frame = CGRectMake(0, CGRectGetMaxY(bounds) - height, width, height);
     if (!CGRectEqualToRect(host.frame, frame)) host.frame = frame;
     if (!CGRectEqualToRect(bar.frame, host.bounds)) bar.frame = host.bounds;
+    sg_liveTabBar = bar;
     if (host.superview != stockBar) [stockBar addSubview:host];
     else if (stockBar.subviews.lastObject != host) [stockBar bringSubviewToFront:host];
     logBarOnce(bar);
@@ -477,6 +524,29 @@ static void itemDidLayOut(UIView *item) {
 - (void)viewSafeAreaInsetsDidChange {
     %orig;
     makeRoom((UIViewController *)self);
+}
+%end
+
+// Matched spring scroll-collapse: when dragging vertically down a full-screen feed, gently compress
+// the floating glass tab bar with UIViewPropertyAnimator spring physics, and spring back on scroll up.
+static char kLastOffsetKey;
+%hook UIScrollView
+- (void)setContentOffset:(CGPoint)offset {
+    %orig;
+    SGRSystemTabBar *bar = sg_liveTabBar;
+    if (!bar || !bar.window || SGAppIsBackgrounded()) return;
+    if (!self.isDragging || self.bounds.size.height < 420 || self.contentSize.height <= self.bounds.size.height + 160) return;
+    NSNumber *prev = objc_getAssociatedObject(self, &kLastOffsetKey);
+    objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!prev) return;
+    CGFloat delta = offset.y - prev.doubleValue;
+    if (offset.y <= -self.adjustedContentInset.top + 16) {
+        [bar setScrollCollapsed:NO animated:YES];
+    } else if (delta > 6.0) {
+        [bar setScrollCollapsed:YES animated:YES];
+    } else if (delta < -6.0) {
+        [bar setScrollCollapsed:NO animated:YES];
+    }
 }
 %end
 

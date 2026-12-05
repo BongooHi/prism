@@ -45,6 +45,14 @@ static CGRect lerpRect(CGRect a, CGRect b, CGFloat t) {
                       lerp(a.size.width, b.size.width, t), lerp(a.size.height, b.size.height, t));
 }
 
+// Matched-geometry spring-shaped progress curve: snappy acceleration from miniplayer card with
+// smooth asymptotic settle into Now Playing (remains monotonic on [0, 1] for interactive drags).
+static CGFloat springMorphCurve(CGFloat t) {
+    t = MIN(1, MAX(0, t));
+    CGFloat inv = 1.0 - t;
+    return 1.0 - inv * inv * (1.0 + 0.35 * t);
+}
+
 // 0 until `from`, 1 from `to`, eased between.
 static CGFloat ramp(CGFloat from, CGFloat to, CGFloat t) {
     CGFloat x = MIN(1, MAX(0, (t - from) / (to - from)));
@@ -118,6 +126,8 @@ static CGFloat screenRadius(void) {
         _cover.contentMode = UIViewContentModeScaleAspectFill;
         _cover.clipsToBounds = YES;
         _cover.layer.cornerCurve = kCACornerCurveContinuous;
+        _cover.layer.borderWidth = 0.5;
+        _cover.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
         [container addSubview:_cover];
     }
 
@@ -190,8 +200,10 @@ static CGFloat screenRadius(void) {
                     self->_coverHidden = YES;
                 }
                 to = CGRectOffset(to, -sheet.origin.x, -sheet.origin.y);
-                self->_cover.frame = CGRectOffset(lerpRect(from, to, t), sheet.origin.x, sheet.origin.y);
-                self->_cover.layer.cornerRadius = lerp(from.size.width / 2, SGRRadiusArtwork * scale, t);
+                CGFloat mt = springMorphCurve(t);
+                self->_cover.frame = CGRectOffset(lerpRect(from, to, mt), sheet.origin.x, sheet.origin.y);
+                self->_cover.layer.cornerRadius = lerp(SGRRadiusThumb, SGRRadiusArtwork * scale, mt);
+                self->_cover.layer.borderColor = [UIColor colorWithWhite:1 alpha:lerp(0.16, 0.0, mt)].CGColor;
             }
         }
     }];

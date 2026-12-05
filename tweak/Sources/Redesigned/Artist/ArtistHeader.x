@@ -28,6 +28,8 @@
 // (SGRPinnedMore) draws and fires it from the top trailing corner of the page, level with the back button.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/ArtistHeaders/ArtistHeaders.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Artist.h"
 
 // How much of the photo's height the dissolve into the field covers, and the scrim over the top of it that
@@ -38,7 +40,7 @@ static const CGFloat kMinCover = 80, kMinHero = 120;
 // The collapsed ImageHeaderView, Spotify's navigation bar; the text fades out over the last kFade before it.
 static const CGFloat kBar = 100, kFade = 150;
 
-static char kInfoKey, kHeroKey, kHeroHeightKey, kContainerHeightKey, kRowWatchedKey;
+static char kInfoKey, kHeroKey, kHeroHeightKey, kContainerHeightKey, kRowWatchedKey, kLongPressKey;
 static char kTitleKey, kMetaKey, kShuffleKey, kPlayKey, kFollowKey, kArtworkKey, kBarKey, kMoreKey, kMoreButtonKey;
 
 #pragma mark - Spotify's views
@@ -86,15 +88,19 @@ static UIView *containerOf(UIView *header) {
 @interface SGRArtistHero : UIView
 @property (nonatomic, readonly) UIImageView *picture;
 @property (nonatomic, copy) UIColor *fieldColor;
+@property (nonatomic, copy) NSString *artistName;
 // The photo in Spotify's artwork view, and every photo it puts there afterwards: the hero keeps itself
 // right, rather than being handed a picture on each of the header's passes and staying empty between them.
 // The same view again only re-reads it.
 - (void)followArtwork:(UIImageView *)source;
+- (void)applyOverrideImage:(UIImage *)image;
 @end
 
 @implementation SGRArtistHero {
     CAGradientLayer *_scrim, *_dissolve;
     __weak UIImageView *_artwork;
+    UIImage *_overrideImage;
+    NSString *_resolvedForArtist;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -168,7 +174,35 @@ static UIView *containerOf(UIView *header) {
 // `late` is a photo that arrived after the header had laid out -- the artist opened for the first time,
 // whose picture is still being fetched while the page is already on screen (issue #52). The log line says
 // once that the watch, and not one of the header's passes, is what filled the hero.
+- (void)setArtistName:(NSString *)artistName {
+    if (!artistName.length || [_artistName isEqualToString:artistName]) return;
+    _artistName = [artistName copy];
+    if ([_resolvedForArtist isEqualToString:artistName]) return;
+    _resolvedForArtist = [artistName copy];
+    __weak SGRArtistHero *weakSelf = self;
+    SGResolveArtistHeaderFor(artistName, ^(UIImage *image, NSString *sourceName) {
+        SGRArtistHero *strong = weakSelf;
+        if (!strong || ![strong->_artistName isEqualToString:artistName]) return;
+        if (image) {
+            [strong applyOverrideImage:image];
+            SGLog(@"redesign artist: applied %@ header for \"%@\"", sourceName ?: @"external", artistName);
+        }
+    });
+}
+
+- (void)applyOverrideImage:(UIImage *)image {
+    _overrideImage = image;
+    if (image) {
+        _picture.image = image;
+        SGRArtistSetArtwork(self, image);
+    } else if (_artwork.image) {
+        _picture.image = _artwork.image;
+        SGRArtistSetArtwork(self, _artwork.image);
+    }
+}
+
 - (void)takeArtwork:(UIImageView *)source late:(BOOL)late {
+    if (_overrideImage) return;
     UIImage *image = source.image;
     if (!image || _picture.image == image) return;
     _picture.image = image;
@@ -181,6 +215,23 @@ static UIView *containerOf(UIView *header) {
     }
 }
 
+@end
+
+@interface SGRArtistHeaderLongPress : NSObject
+@property (nonatomic, weak) SGRArtistHero *hero;
+@end
+
+@implementation SGRArtistHeaderLongPress
+- (void)handlePress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan) return;
+    SGRArtistHero *hero = self.hero;
+    if (!hero.artistName.length) return;
+    SGPlayFeedback(SGFeedbackGrab);
+    __weak SGRArtistHero *weakHero = hero;
+    SGPresentCustomArtistHeaderPicker(hero.artistName, ^(UIImage *image) {
+        [weakHero applyOverrideImage:image];
+    });
+}
 @end
 
 // The image view of Spotify's artwork: the one with the photo in it, or, before the photo has been fetched,
@@ -200,7 +251,7 @@ static UIImageView *photoIn(UIView *artwork) {
 
 // The picture from the top of the container down to `bottom`, which comes from the container at rest and only
 // ever grows, so it does not change size while the page loads or scrolls.
-static void applyHero(UIView *container, UIView *artwork, CGFloat bottom) {
+static void applyHero(UIView *container, UIView *artwork, CGFloat bottom, NSString *artistName) {
     SGRArtistHero *hero = objc_getAssociatedObject(container, &kHeroKey);
     if (!hero) {
         hero = [[SGRArtistHero alloc] initWithFrame:CGRectZero];
@@ -208,6 +259,16 @@ static void applyHero(UIView *container, UIView *artwork, CGFloat bottom) {
     }
     if (hero.superview != container) [container insertSubview:hero atIndex:0];
     else if (container.subviews.firstObject != hero) [container sendSubviewToBack:hero];
+
+    if (!objc_getAssociatedObject(container, &kLongPressKey)) {
+        SGRArtistHeaderLongPress *handler = [SGRArtistHeaderLongPress new];
+        handler.hero = hero;
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:handler action:@selector(handlePress:)];
+        lp.minimumPressDuration = 0.55;
+        lp.cancelsTouchesInView = NO;
+        [container addGestureRecognizer:lp];
+        objc_setAssociatedObject(container, &kLongPressKey, handler, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 
     CGFloat height = [objc_getAssociatedObject(hero, &kHeroHeightKey) doubleValue];
     if (bottom > height + 0.5) {
@@ -219,6 +280,7 @@ static void applyHero(UIView *container, UIView *artwork, CGFloat bottom) {
     setFrame(hero, CGRectMake(0, 0, container.bounds.size.width, height));
     hero.fieldColor = SGRArtistFieldColor(container);
     [hero followArtwork:photoIn(artwork)];
+    if (artistName.length) hero.artistName = artistName;
 }
 
 #pragma mark - the header's pass
@@ -297,7 +359,7 @@ static void applyHeader(UIView *header) {
     CGFloat rest = MAX([objc_getAssociatedObject(container, &kContainerHeightKey) doubleValue], container.bounds.size.height);
     objc_setAssociatedObject(container, &kContainerHeightKey, @(rest), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat bottom = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:container.bounds.size.width] + SGRHeaderInfoTitleRise;
-    applyHero(container, artwork, bottom);
+    applyHero(container, artwork, bottom, name);
 
     // The buttons arrive after the header has laid out, in a row that keeps its size and so lays nothing out
     // again (Native/Artist/Artist.x): the row's own pass is watched, a plain UIStackView.

@@ -13,12 +13,13 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Player.h"
+#import "PlayerLayout.h"
 
 static const CGFloat kPausedScale = 0.84, kPausedScaleReduceMotion = 0.92;
 // The bar's 40pt cover lives in a tilt view of its own; the player's is 354.
 static const CGFloat kCoverMinWidth = 200;
 
-static char kPlateKey;
+static char kPlateKey, kDiscKey;
 static NSHashTable<UIView *> *sg_tilts;
 // The cover of each tilt view once found. A frame Spotify sets on a scaled view becomes its scaled
 // size, leaving bounds that no longer match the tilt view's, so the cover is not looked for by size again.
@@ -52,13 +53,73 @@ static BOOL inCoverCell(UIView *tilt) {
     return NO;
 }
 
+static void updateDiscSpin(UIImageView *disc) {
+    if (!disc) return;
+    SPTPlayerState *state = SGPlayerState();
+    BOOL spinning = disc.window != nil
+        && !disc.hidden
+        && !state.isPaused
+        && SGRAnimatedCoversEnabled()
+        && !UIAccessibilityIsReduceMotionEnabled();
+    if (!spinning) {
+        [disc.layer removeAnimationForKey:@"prism.player.disc.spin"];
+        return;
+    }
+    if (![disc.layer animationForKey:@"prism.player.disc.spin"]) {
+        CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        spin.fromValue = @0;
+        spin.toValue = @(M_PI * 2.0);
+        spin.duration = 12.0;
+        spin.repeatCount = HUGE_VALF;
+        spin.removedOnCompletion = NO;
+        [disc.layer addAnimation:spin forKey:@"prism.player.disc.spin"];
+    }
+}
+
+static UIImageView *discIn(UIView *tilt, UIView *cover, CGFloat diameter) {
+    UIImageView *disc = objc_getAssociatedObject(tilt, &kDiscKey);
+    if (!disc) {
+        disc = [UIImageView new];
+        disc.userInteractionEnabled = NO;
+        disc.contentMode = UIViewContentModeScaleAspectFit;
+        objc_setAssociatedObject(tilt, &kDiscKey, disc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (disc.superview != tilt) [tilt insertSubview:disc belowSubview:cover];
+    disc.image = SGRRenderDiscImage(SGRCurrentDiscStyle(), diameter);
+    return disc;
+}
+
 static void scaleCover(UIView *tilt, CGFloat scale) {
     UIView *cover = coverIn(tilt);
     if (!cover) return;
     SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
-    CGAffineTransform transform = CGAffineTransformMakeScale(scale, scale);
+    SGRArtworkLayoutMode mode = SGRCurrentArtworkLayout();
+    CGFloat layoutScale = scale;
+    CGFloat tx = 0;
+    if (mode == SGRArtworkLayoutFullScreen) {
+        layoutScale = scale * 1.12;
+    } else if (mode == SGRArtworkLayoutWithCD) {
+        layoutScale = scale * 0.84;
+        tx = -round(tilt.bounds.size.width * 0.11);
+    }
+    CGAffineTransform transform = CGAffineTransformConcat(CGAffineTransformMakeScale(layoutScale, layoutScale),
+                                                          CGAffineTransformMakeTranslation(tx, 0));
     cover.transform = transform;
     plate.transform = transform;
+
+    UIImageView *disc = objc_getAssociatedObject(tilt, &kDiscKey);
+    if (mode == SGRArtworkLayoutWithCD) {
+        disc = discIn(tilt, cover, round(tilt.bounds.size.width * 0.80));
+        CGFloat dSide = round(tilt.bounds.size.width * 0.80);
+        disc.hidden = NO;
+        disc.bounds = CGRectMake(0, 0, dSide, dSide);
+        CGFloat peek = SGPlayerState().isPaused ? dSide * 0.14 : dSide * 0.30;
+        disc.center = CGPointMake(CGRectGetMidX(tilt.bounds) + tx + peek, CGRectGetMidY(tilt.bounds));
+        updateDiscSpin(disc);
+    } else if (disc) {
+        disc.hidden = YES;
+        [disc.layer removeAnimationForKey:@"prism.player.disc.spin"];
+    }
 }
 
 #pragma mark - where the cover is
@@ -145,9 +206,10 @@ static void scaleEveryCover(BOOL animated) {
     if (!CGSizeEqualToSize(cover.bounds.size, bounds.size)) cover.bounds = (CGRect){cover.bounds.origin, bounds.size};
     if (!CGPointEqualToPoint(cover.center, middle)) cover.center = middle;
 
-    cover.layer.cornerRadius = SGRRadiusArtwork;
+    cover.layer.cornerRadius = SGRCurrentArtworkLayout() == SGRArtworkLayoutFullScreen ? 0 : SGRRadiusArtwork;
     cover.layer.cornerCurve = kCACornerCurveContinuous;
     cover.clipsToBounds = YES;
+    tilt.clipsToBounds = NO;
     SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
     plate.bounds = cover.bounds;
     plate.center = cover.center;
@@ -204,6 +266,16 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
     sg_covers = [NSMapTable weakToWeakObjectsMapTable];
     sg_artworkWatcher = [SGRPlayerArtworkWatcher new];
     SGAddPlayerStateObserver(sg_artworkWatcher);
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        for (UIView *tilt in sg_tilts.allObjects) updateDiscSpin(objc_getAssociatedObject(tilt, &kDiscKey));
+    }];
+    [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        for (UIView *tilt in sg_tilts.allObjects) updateDiscSpin(objc_getAssociatedObject(tilt, &kDiscKey));
+    }];
+    [nc addObserverForName:SGPowerThrottleDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        for (UIView *tilt in sg_tilts.allObjects) updateDiscSpin(objc_getAssociatedObject(tilt, &kDiscKey));
+    }];
     SGRObservePlayerTransition(sg_artworkWatcher, ^(id owner) {
         scaleEveryCover(YES);
     }, ^(id owner) {

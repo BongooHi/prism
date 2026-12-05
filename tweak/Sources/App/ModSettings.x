@@ -17,6 +17,7 @@
 #import "Settings/SGPageStyle.h"
 #import "Settings/SGModPage.h"
 #import "Native/Home/Home.h"
+#import "Redesigned/Home/Home.h"
 #import "Shared/Privacy/Privacy.h"
 #import "Shared/Flags/Flags.h"
 #import "Shared/AudioEffects/AudioEffectsPage.h"
@@ -43,18 +44,18 @@ static UIViewController *modSettingsPage(void) {
     SGModRow *signing = SGSigningWarningRow();
     if (signing) [sections addObject:SGSection(nil, @[signing])];
     [sections addObject:SGSection(nil, @[SGDonateRow()])];
-    SGModRow *mod = pageRow(@"About Prism", @"info.circle", ^UIViewController *{ return SGAboutPage(); });
+    SGModRow *mod = pageRow(@"About Prism", @"info.circle.fill", ^UIViewController *{ return SGAboutPage(); });
     mod.value = ^NSString *{ return @(SG_VERSION); };
-    SGModRow *power = pageRow(@"Battery & Performance", @"bolt.batteryblock", ^UIViewController *{ return SGPowerSettingsPage(); });
+    SGModRow *power = pageRow(@"Battery & Performance", @"battery.100percent.bolt", ^UIViewController *{ return SGPowerSettingsPage(); });
     power.value = ^NSString *{ return SGPowerStatusSummary(); };
     // The audio effects work on the sound, so both looks have them, with what they are doing beside the chevron.
-    SGModRow *audioEffects = pageRow(@"Audio effects", @"slider.vertical.3", ^UIViewController *{ return SGDSPSettingsPage(); });
+    SGModRow *audioEffects = pageRow(@"Audio effects", @"waveform", ^UIViewController *{ return SGDSPSettingsPage(); });
     audioEffects.value = ^NSString *{ return SGDSPSummary(); };
-    // Home & Library holds only the native look's switches, so the redesign has no such page; the
-    // Live Activity works under both, and only where ActivityKit's card does.
     NSMutableArray<SGModRow *> *parts = [NSMutableArray arrayWithArray:@[
         pageRow(@"Navbar", @"dock.rectangle", ^UIViewController *{ return SGNavbarPage(); }),
-        pageRow(@"Player", @"play.circle", ^UIViewController *{ return SGPlayerSettingsPage(); }),
+        pageRow(@"Player", @"play.fill", ^UIViewController *{ return SGPlayerSettingsPage(); }),
+        pageRow(SGRedesignedUIStored() ? @"Home" : @"Home & Library", @"house.fill",
+                ^UIViewController *{ return SGRedesignedUIStored() ? SGRHomeSettingsPage() : SGHomeSettingsPage(); }),
         audioEffects,
     ]];
     if (@available(iOS 17.0, *)) {
@@ -62,18 +63,17 @@ static UIViewController *modSettingsPage(void) {
         liveActivity.value = ^NSString *{ return SGLiveActivitySummary(); };
         [parts addObject:liveActivity];
     }
-    if (!SGRedesignedUIStored()) [parts addObject:pageRow(@"Home & Library", @"house", ^UIViewController *{ return SGHomeSettingsPage(); })];
     [sections addObjectsFromArray:@[
         SGAppearanceSection(),
         SGSection(nil, parts),
         SGSection(@"Battery & Performance", @[power]),
         SGBackupSection(),
         SGSection(nil, @[
-            pageRow(@"Privacy & clutter", @"hand.raised", ^UIViewController *{ return SGPrivacySettingsPage(); }),
+            pageRow(@"Privacy & clutter", @"hand.raised.fill", ^UIViewController *{ return SGPrivacySettingsPage(); }),
             pageRow(@"Labs", @"testtube.2", ^UIViewController *{ return SGLabsPage(); }),
         ]),
         SGSection(nil, @[
-            pageRow(@"All flags", @"flag", ^UIViewController *{ return SGAllFlagsPage(); }),
+            pageRow(@"All flags", @"flag.fill", ^UIViewController *{ return SGAllFlagsPage(); }),
             mod,
         ]),
     ]];

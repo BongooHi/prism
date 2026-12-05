@@ -232,6 +232,12 @@ SGModRow *SGWithSymbol(SGModRow *row, NSString *symbol) {
     return row;
 }
 
+SGModRow *SGWithBadge(SGModRow *row, NSString *symbol, UIColor *badgeColor) {
+    row.symbol = symbol;
+    row.badgeColor = badgeColor;
+    return row;
+}
+
 // What a page row carrying a value shows on the right: the value, then the chevron, the same
 // distance apart as Spotify's own rows keep them.
 static UIView *valueAndChevron(NSString *text) {
@@ -641,9 +647,9 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
     if (row.color) content.secondaryTextProperties.color = row.color;
     BOOL tile = row.symbol && !row.color;
-    if (tile) content.image = SGTileImage(row.symbol);
+    if (tile) content.image = SGBadgeImage(row.symbol, row.badgeColor ?: SGBadgeColorForSymbol(row.symbol, row.title));
     cell.contentConfiguration = content;
-    cell.separatorInset = UIEdgeInsetsMake(0, row.symbol ? (tile ? 58 : 48) : 16, 0, 0);
+    cell.separatorInset = UIEdgeInsetsMake(0, row.symbol ? (tile ? 59 : 48) : 16, 0, 0);
 
     if (row.key) {
         BOOL locked = flagRowLocked(row);
