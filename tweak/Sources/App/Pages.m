@@ -68,19 +68,7 @@ SGModSection *SGAppearanceSection(void) {
     NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObject:SGWithSymbol(redesign, @"paintbrush.fill")];
     [rows addObjectsFromArray:SGRedesignedUIStored() ? SGRAppearanceRows() : SGNativeAppearanceRows()];
     if (SGRedesignedUIStored()) {
-        SGModRow *barStyle = SGWithSymbol(
-            SGChoiceRow(@"Bar style",
-                        @"Collapsing Apple Music or Spotify",
-                        SGRKeyBarStyle,
-                        @[@"Apple Music", @"Spotify"],
-                        0),
-            @"dock.rectangle"
-        );
-        barStyle.choiceNotes = @[
-            @"Collapsing bottom pill bar with rounded-square cover",
-            @"Full-width miniplayer with progress bar and static tab bar",
-        ];
-        [rows addObject:barStyle];
+        [rows addObject:SGWithSymbol(SGSwitchRow(@"Apple Music style", nil, SGRKeyAppleMusicStyle), @"dock.rectangle")];
 
         SGModRow *layout = SGWithSymbol(SGPageRow(@"Artwork & Album CD", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");
         layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };

@@ -7,6 +7,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Kit/SGRRepaint.h"
+#import "Redesigned/Navbar/Navbar.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Player/PlayerState.h"
 #import "NowPlayingBar.h"
@@ -21,6 +22,10 @@ static UIViewPropertyAnimator *sg_barCollapseAnim;
 static BOOL sg_barCollapsed;
 
 BOOL SGRUsesAppleMusicBars(void) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    if ([ud objectForKey:SGRKeyAppleMusicStyle] != nil) {
+        return [ud boolForKey:SGRKeyAppleMusicStyle];
+    }
     return SGInt(SGRKeyBarStyle, 0) == 0;
 }
 
@@ -89,7 +94,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _glassView = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _glassView.userInteractionEnabled = NO;
-    SGShapeGlass(_glassView, 27, YES);
+    _glassView.layer.zPosition = -1;
+    SGShapeGlass(_glassView, 24, YES);
     [self addSubview:_glassView];
 
     _artworkView = [UIImageView new];
@@ -110,18 +116,18 @@ static void triggerSpotifyBarOpen(UIView *root) {
     [self addSubview:_textWrap];
 
     _titleLabel = [UILabel new];
-    _titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+    _titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
     _titleLabel.textColor = UIColor.whiteColor;
     _titleLabel.lineBreakMode = NSLineBreakByClipping;
     [_textWrap addSubview:_titleLabel];
 
     _artistLabel = [UILabel new];
-    _artistLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    _artistLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
     _artistLabel.textColor = SGRSecondary();
     _artistLabel.lineBreakMode = NSLineBreakByClipping;
     [_textWrap addSubview:_artistLabel];
 
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold];
     _playButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _playButton.tintColor = UIColor.whiteColor;
     _playButton.accessibilityLabel = @"Play or Pause";
@@ -174,7 +180,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
         if (texts.count > 0) _titleLabel.text = texts[0];
         if (texts.count > 1) _artistLabel.text = texts[1];
     }
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold];
     [_playButton setImage:[UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg]
                  forState:UIControlStateNormal];
 
@@ -229,18 +235,18 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _glassView.frame = b;
     SGShapeGlass(_glassView, r, YES);
 
-    CGFloat artSide = _compact ? 36.0 : 40.0;
-    CGFloat artX = _compact ? 8.0 : 8.0;
+    CGFloat artSide = _compact ? 30.0 : 34.0;
+    CGFloat artX = _compact ? 8.0 : 7.0;
     _artworkView.frame = CGRectMake(artX, round((b.size.height - artSide) / 2.0), artSide, artSide);
     _artworkView.layer.cornerRadius = artSide / 2.0;
 
-    CGFloat btnW = _compact ? 30.0 : 34.0;
+    CGFloat btnW = _compact ? 28.0 : 32.0;
     CGFloat rightPad = _compact ? 8.0 : 12.0;
-    CGFloat btnGap = _compact ? 2.0 : 4.0;
-    _nextButton.frame = CGRectMake(b.size.width - rightPad - btnW, round((b.size.height - 36.0) / 2.0), btnW, 36.0);
-    _playButton.frame = CGRectMake(CGRectGetMinX(_nextButton.frame) - btnGap - btnW, round((b.size.height - 36.0) / 2.0), btnW, 36.0);
+    CGFloat btnGap = _compact ? 1.0 : 4.0;
+    _nextButton.frame = CGRectMake(b.size.width - rightPad - btnW, round((b.size.height - 34.0) / 2.0), btnW, 34.0);
+    _playButton.frame = CGRectMake(CGRectGetMinX(_nextButton.frame) - btnGap - btnW, round((b.size.height - 34.0) / 2.0), btnW, 34.0);
 
-    CGFloat tx = CGRectGetMaxX(_artworkView.frame) + 10.0;
+    CGFloat tx = CGRectGetMaxX(_artworkView.frame) + (_compact ? 8.0 : 10.0);
     CGFloat tw = MAX(20.0, CGRectGetMinX(_playButton.frame) - tx - 4.0);
     _textWrap.frame = CGRectMake(tx, 0, tw, b.size.height);
     [CATransaction begin];
@@ -250,11 +256,11 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
     if (_compact) {
         _artistLabel.alpha = 0;
-        _titleLabel.frame = CGRectMake(0, round((b.size.height - 20.0) / 2.0), tw, 20.0);
+        _titleLabel.frame = CGRectMake(0, round((b.size.height - 18.0) / 2.0), tw, 18.0);
     } else {
         _artistLabel.alpha = 1;
-        _titleLabel.frame = CGRectMake(0, round(b.size.height / 2.0) - 18.0, tw, 19.0);
-        _artistLabel.frame = CGRectMake(0, round(b.size.height / 2.0) + 1.0, tw, 16.0);
+        _titleLabel.frame = CGRectMake(0, round(b.size.height / 2.0) - 16.0, tw, 17.0);
+        _artistLabel.frame = CGRectMake(0, round(b.size.height / 2.0) + 1.0, tw, 15.0);
     }
 }
 
@@ -263,11 +269,14 @@ static void triggerSpotifyBarOpen(UIView *root) {
 static CGRect appleBarTargetFrame(UIView *container, BOOL collapsed) {
     CGFloat w = container.bounds.size.width;
     if (collapsed) {
-        // Sits cleanly centered between the 52pt left active-tab circle (x=12..64) and 52pt right circle.
-        CGFloat sideInset = 12.0 + 52.0 + 10.0;
-        return CGRectMake(sideInset, 58.0, MAX(140.0, w - sideInset * 2.0), 52.0);
+        // Mathematically exact pixel-aligned slot between the 46pt left & right Liquid Glass tab circles.
+        CGRect exact = SGRTabBarCompactCenterSlotIn(container);
+        if (!CGRectIsNull(exact) && exact.size.width >= 100.0) return exact;
+        CGFloat sideInset = 16.0 + 46.0 + 10.0;
+        return CGRectMake(sideInset, 58.0, MAX(120.0, w - sideInset * 2.0), 46.0);
     }
-    return CGRectMake(12.0, 0.0, MAX(140.0, w - 24.0), 54.0);
+    CGFloat y = MAX(0.0, round(container.bounds.size.height - 48.0 - 4.0));
+    return CGRectMake(16.0, y, MAX(140.0, w - 32.0), 48.0);
 }
 
 void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
@@ -286,7 +295,7 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
         return;
     }
     [sg_barCollapseAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.82 initialVelocity:CGVectorMake(0, 0)];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.84 initialVelocity:CGVectorMake(0, 0)];
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.46 timingParameters:timing];
     [anim addAnimations:^{
         mini.compact = collapsed;

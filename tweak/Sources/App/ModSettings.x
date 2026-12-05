@@ -24,7 +24,6 @@
 #import "Shared/LiveActivity/LiveActivity.h"
 #import "Shared/Power/Power.h"
 #import "App/About/About.h"
-#import "App/Donate/Donate.h"
 #import "Pages.h"
 #import "PrismHeroHeader.h"
 
@@ -43,7 +42,6 @@ static UIViewController *modSettingsPage(void) {
     // that no switch can put right, and it is worth reading before anything else.
     SGModRow *signing = SGSigningWarningRow();
     if (signing) [sections addObject:SGSection(nil, @[signing])];
-    [sections addObject:SGSection(nil, @[SGDonateRow()])];
     SGModRow *mod = pageRow(@"About Prism", @"info.circle.fill", ^UIViewController *{ return SGAboutPage(); });
     mod.value = ^NSString *{ return @(SG_VERSION); };
     SGModRow *power = pageRow(@"Battery & Performance", @"battery.100percent.bolt", ^UIViewController *{ return SGPowerSettingsPage(); });

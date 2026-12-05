@@ -9,25 +9,11 @@
 #import "Redesigned/Player/PlayerQueue.h"
 
 UIViewController *SGRNowPlayingBarSettingsPage(void) {
-    SGModRow *barStyle = SGWithSymbol(
-        SGChoiceRow(@"Bar style",
-                    @"Collapsing Apple Music or Spotify",
-                    SGRKeyBarStyle,
-                    @[@"Apple Music", @"Spotify"],
-                    0),
-        @"dock.rectangle"
-    );
-    barStyle.choiceNotes = @[
-        @"Collapsing bottom pill bar with rounded-square cover",
-        @"Full-width miniplayer with progress bar and static tab bar",
-    ];
-
     SGModRow *layout = SGWithSymbol(SGPageRow(@"Artwork & Album CD", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");
     layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
 
     return [[SGModPage alloc] initWithTitle:@"Now playing" intro:SGRestartNote sections:@[
         SGSection(@"Design & Layout", @[
-            barStyle,
             layout,
             SGWithSymbol(SGSwitchRow(@"Moving background", @"Animated artwork color field behind Now Playing", SGRKeyPlayerMotion), @"sparkles"),
         ]),

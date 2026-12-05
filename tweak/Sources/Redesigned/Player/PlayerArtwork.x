@@ -163,18 +163,22 @@ static void scaleEveryCover(BOOL animated) {
 }
 %end
 
-static void suppressSpotifyNPVLyricsIn(UIView *root, BOOL hideAllLabels) {
-    if (!root) return;
-    SGForEachView(root, ^(UIView *v) {
+static void suppressSpotifyNPVLyricsIn(UIView *coverCell) {
+    if (!coverCell) return;
+    SGForEachView(coverCell, ^(UIView *v) {
+        if (v == coverCell) return;
         NSString *cls = NSStringFromClass(v.class);
-        if ([cls hasPrefix:@"SGR"]) return;   // never touch Prism's own inline lyrics/queue views
-        BOOL isLyricsClass = [cls rangeOfString:@"Lyric" options:NSCaseInsensitiveSearch].location != NSNotFound
-                          || [v.accessibilityIdentifier rangeOfString:@"lyric" options:NSCaseInsensitiveSearch].location != NSNotFound;
-        BOOL isCoverCellLabel = hideAllLabels && [v isKindOfClass:UILabel.class];
+        if ([cls hasPrefix:@"SGR"]) return;   // never touch Prism's own views
+        if ([cls containsString:@"CoverArtTilt"] || [cls containsString:@"ImageView"]) return;
+        // Never hide large structural containers wrapping the album artwork.
+        if (v.bounds.size.height > 140.0) return;
+        NSString *aid = v.accessibilityIdentifier;
+        BOOL isLyricsClass = [cls localizedCaseInsensitiveContainsString:@"lyric"]
+                          || (aid.length > 0 && [aid localizedCaseInsensitiveContainsString:@"lyric"]);
+        BOOL isCoverCellLabel = [v isKindOfClass:UILabel.class];
         if (!isLyricsClass && !isCoverCellLabel) return;
         if (!v.hidden) v.hidden = YES;
         if (v.alpha != 0) v.alpha = 0;
-        if (!v.layer.mask) v.layer.mask = [CALayer layer];
         v.userInteractionEnabled = NO;
         v.accessibilityElementsHidden = YES;
     });
@@ -185,15 +189,7 @@ static void suppressSpotifyNPVLyricsIn(UIView *root, BOOL hideAllLabels) {
 %hook _TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl
 - (void)layoutSubviews {
     %orig;
-    suppressSpotifyNPVLyricsIn((UIView *)self, YES);
-}
-%end
-
-%hook _TtC19NowPlaying_ViewImpl24NowPlayingViewController
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIView *host = ((UIViewController *)self).viewIfLoaded;
-    if (host) suppressSpotifyNPVLyricsIn(host, NO);
+    suppressSpotifyNPVLyricsIn((UIView *)self);
 }
 %end
 
