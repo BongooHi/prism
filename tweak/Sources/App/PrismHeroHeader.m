@@ -346,7 +346,7 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
     [nc addObserver:self selector:@selector(updateMotion) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [nc addObserver:self selector:@selector(updateMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
     [nc addObserver:self selector:@selector(updateMotion) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
-    [nc addObserver:self selector:@selector(updateMotion) name:SGPowerStateChangedNotification object:nil];
+    [nc addObserver:self selector:@selector(updateMotion) name:SGPowerThrottleDidChangeNotification object:nil];
     return self;
 }
 
