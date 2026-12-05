@@ -163,8 +163,40 @@ static void scaleEveryCover(BOOL animated) {
 }
 %end
 
-// Spotify's own inline Now Playing lyrics preview is disabled automatically by default so Prism's
-// Apple Music-style inline lyrics remain the single lyrics experience on Now Playing.
+static void suppressSpotifyNPVLyricsIn(UIView *root, BOOL hideAllLabels) {
+    if (!root) return;
+    SGForEachView(root, ^(UIView *v) {
+        NSString *cls = NSStringFromClass(v.class);
+        if ([cls hasPrefix:@"SGR"]) return;   // never touch Prism's own inline lyrics/queue views
+        BOOL isLyricsClass = [cls rangeOfString:@"Lyric" options:NSCaseInsensitiveSearch].location != NSNotFound
+                          || [v.accessibilityIdentifier rangeOfString:@"lyric" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        BOOL isCoverCellLabel = hideAllLabels && [v isKindOfClass:UILabel.class];
+        if (!isLyricsClass && !isCoverCellLabel) return;
+        if (!v.hidden) v.hidden = YES;
+        if (v.alpha != 0) v.alpha = 0;
+        if (!v.layer.mask) v.layer.mask = [CALayer layer];
+        v.userInteractionEnabled = NO;
+        v.accessibilityElementsHidden = YES;
+    });
+}
+
+// Spotify's own inline Now Playing lyrics preview (single white line under the album cover) is
+// automatically disabled across both its container class and CoverArtCellImpl in Spotify 9.1.86.
+%hook _TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl
+- (void)layoutSubviews {
+    %orig;
+    suppressSpotifyNPVLyricsIn((UIView *)self, YES);
+}
+%end
+
+%hook _TtC19NowPlaying_ViewImpl24NowPlayingViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host) suppressSpotifyNPVLyricsIn(host, NO);
+}
+%end
+
 %hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
 - (void)setHidden:(BOOL)hidden {
     %orig(YES);

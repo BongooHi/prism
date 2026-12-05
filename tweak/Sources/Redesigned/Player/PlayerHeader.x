@@ -7,8 +7,41 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey;
 static __weak UIView *sg_nativeMoreButton;
+
+static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
+    if (SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) return;
+    UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleLabelKey);
+    if (!label) return;
+    UIView *element = nil;
+    for (UIView *v = label; v && v != host; v = v.superview) {
+        if ([v.superview isKindOfClass:UIStackView.class]) { element = v; break; }
+    }
+    if (!element || element.bounds.size.height < 1) return;
+    CGFloat elemLeft = SGFrameIn(element, host).origin.x;
+    CGFloat allowed = MAX(40.0, rightLimit - 12.0 - elemLeft);
+    if (allowed >= element.bounds.size.width - 0.5) {
+        element.layer.mask = nil;
+        return;
+    }
+    CAGradientLayer *mask = [element.layer.mask isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)element.layer.mask : nil;
+    if (!mask) {
+        mask = [CAGradientLayer layer];
+        mask.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor];
+        mask.startPoint = CGPointMake(0, 0.5);
+        mask.endPoint = CGPointMake(1, 0.5);
+        element.layer.mask = mask;
+    }
+    CGFloat fade = MIN(22.0, allowed);
+    CGRect frame = CGRectMake(0, 0, allowed, element.bounds.size.height);
+    if (CGRectEqualToRect(frame, mask.frame)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = frame;
+    mask.locations = @[@0, @(allowed > 0 ? (allowed - fade) / allowed : 0), @1];
+    [CATransaction commit];
+}
 
 static void fireNativeMoreDirectly(UIView *nativeBtn) {
     if (!nativeBtn) return;
@@ -107,6 +140,7 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
         });
         add = found;
     }
+    CGFloat rightLimit = CGRectGetMinX(btnFrame);
     if (add && add != moreBtn) {
         UIView *arranged = add;
         for (UIView *v = add; v && v != host; v = v.superview) {
@@ -114,7 +148,9 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
         }
         CGAffineTransform nudge = CGAffineTransformMakeTranslation(-(side + 10.0), 0);
         if (!CGAffineTransformEqualToTransform(arranged.transform, nudge)) arranged.transform = nudge;
+        rightLimit = MIN(rightLimit, SGFrameIn(arranged, host).origin.x);
     }
+    clipTitleBeforeControls(host, rightLimit);
 }
 
 %hook _TtC20NowPlaying_ModesImpl18HeaderElementsUnit

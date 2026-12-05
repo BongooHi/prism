@@ -205,21 +205,18 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    // Flat matte Apple Music-style badge (no Liquid Glass blur or specular glass capsule).
-    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
-    self.clipsToBounds = YES;
-    self.layer.cornerRadius = 5.5;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
+    // Pure bare text + tiny waveform glyph (no background pill, no Liquid Glass).
+    self.backgroundColor = UIColor.clearColor;
 
     _glyph = [UIImageView new];
     _glyph.contentMode = UIViewContentModeScaleAspectFit;
-    _glyph.tintColor = [UIColor colorWithWhite:1 alpha:0.74];
+    _glyph.tintColor = [UIColor colorWithWhite:1 alpha:0.62];
     _glyph.userInteractionEnabled = NO;
     [self addSubview:_glyph];
 
     _label = [UILabel new];
-    _label.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
-    _label.textColor = [UIColor colorWithWhite:1 alpha:0.78];
+    _label.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    _label.textColor = [UIColor colorWithWhite:1 alpha:0.66];
     _label.userInteractionEnabled = NO;
     [self addSubview:_label];
 
@@ -300,8 +297,8 @@ static void placeQualityPill(UIView *host) {
 
     CGSize sz = [pill intrinsicPillSize];
     CGFloat x = round((host.bounds.size.width - sz.width) / 2.0);
-    // Positioned cleanly BELOW the scrub bar & timestamps (between scrubber and playback controls).
-    CGFloat y = round(CGRectGetMaxY(scrubRect) - 2.0);
+    // Tucked directly underneath the scrub track, centered cleanly between elapsed and remaining timestamps.
+    CGFloat y = round(CGRectGetMaxY(scrubRect) - 18.0);
     CGRect frame = CGRectMake(x, y, sz.width, sz.height);
     if (!CGRectEqualToRect(pill.frame, frame)) pill.frame = frame;
 }

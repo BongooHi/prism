@@ -15,8 +15,6 @@ static const CGFloat kGlowRadius = 5.5;
 static const float kGlowOpacity = 0.44f;
 static const CFTimeInterval kFlowDuration = 7.2;
 static const CFTimeInterval kSheenDuration = 4.8;
-static const CFTimeInterval kFloatDuration = 3.2;
-static const CFTimeInterval kTiltDuration = 4.6;
 static const CFTimeInterval kBeamFlowDuration = 5.4;
 
 static UIColor *rgb(uint32_t hex, CGFloat alpha) {
@@ -459,8 +457,6 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
         [_glowGradient removeAnimationForKey:@"prism.flow"];
         [_sheenGradient removeAnimationForKey:@"prism.sheen"];
         [_beamShimmerGrad removeAnimationForKey:@"prism.beamflow"];
-        [_prismContainer.layer removeAnimationForKey:@"prism.float"];
-        [_prismContainer.layer removeAnimationForKey:@"prism.tilt"];
         return;
     }
 
@@ -491,6 +487,7 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
     }
 
     // 3) Seamless light stream flowing outward through the crystal prism's rainbow dispersion rays.
+    // The crystal Prism triangle itself stays completely still.
     if (![_beamShimmerGrad animationForKey:@"prism.beamflow"]) {
         CABasicAnimation *bf = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
         bf.fromValue = @0;
@@ -500,30 +497,6 @@ static CATextLayer *makeWordMaskLayer(NSAttributedString *attributed) {
         bf.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
         bf.removedOnCompletion = NO;
         [_beamShimmerGrad addAnimation:bf forKey:@"prism.beamflow"];
-    }
-
-    // 4) Continuous gentle levitation & micro-tilt on the borderless crystal Prism mark itself.
-    if (![_prismContainer.layer animationForKey:@"prism.float"]) {
-        CABasicAnimation *lev = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-        lev.fromValue = @(-3.0);
-        lev.toValue = @(3.0);
-        lev.duration = kFloatDuration;
-        lev.autoreverses = YES;
-        lev.repeatCount = HUGE_VALF;
-        lev.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        lev.removedOnCompletion = NO;
-        [_prismContainer.layer addAnimation:lev forKey:@"prism.float"];
-    }
-    if (![_prismContainer.layer animationForKey:@"prism.tilt"]) {
-        CABasicAnimation *tilt = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        tilt.fromValue = @(-0.028);
-        tilt.toValue = @(0.028);
-        tilt.duration = kTiltDuration;
-        tilt.autoreverses = YES;
-        tilt.repeatCount = HUGE_VALF;
-        tilt.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        tilt.removedOnCompletion = NO;
-        [_prismContainer.layer addAnimation:tilt forKey:@"prism.tilt"];
     }
 }
 

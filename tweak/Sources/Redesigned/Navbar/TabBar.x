@@ -28,8 +28,10 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 @property (nonatomic, weak) UILongPressGestureRecognizer *hold;
 @property (nonatomic) BOOL holding;
 @property (nonatomic, strong) UIViewPropertyAnimator *springAnimator;
-@property (nonatomic, strong) UIButton *compactPill;
-@property (nonatomic, strong) UIVisualEffectView *compactGlass;
+@property (nonatomic, strong) UIButton *compactLeftPill;
+@property (nonatomic, strong) UIVisualEffectView *compactLeftGlass;
+@property (nonatomic, strong) UIButton *compactRightPill;
+@property (nonatomic, strong) UIVisualEffectView *compactRightGlass;
 @property (nonatomic) BOOL scrollCollapsed;
 - (void)animateSelectionSpring;
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated;
@@ -219,43 +221,93 @@ static void forwardTap(UIView *item) {
     [anim startAnimation];
 }
 
-- (void)ensureCompactPill {
+static UIImage *crispSymbolForTabTitle(NSString *title, NSUInteger index) {
+    NSString *t = title.lowercaseString ?: @"";
+    NSString *sym = @"house.fill";
+    if ([t containsString:@"search"]) sym = @"magnifyingglass";
+    else if ([t containsString:@"library"]) sym = @"books.vertical.fill";
+    else if ([t containsString:@"create"]) sym = @"plus";
+    else if ([t containsString:@"home"]) sym = @"house.fill";
+    else if (index == 1) sym = @"magnifyingglass";
+    else if (index == 2) sym = @"books.vertical.fill";
+    else if (index >= 3) sym = @"plus";
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold];
+    return [UIImage systemImageNamed:sym withConfiguration:cfg];
+}
+
+- (UIButton *)makeCompactCircleWithGlass:(UIVisualEffectView **)outGlass action:(SEL)action a11y:(NSString *)a11y {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.accessibilityLabel = a11y;
+    btn.alpha = 0;
+    btn.hidden = YES;
+    btn.transform = CGAffineTransformMakeScale(0.65, 0.65);
+
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    glass.userInteractionEnabled = NO;
+    SGShapeGlass(glass, 26, YES);
+    [btn insertSubview:glass atIndex:0];
+    if (outGlass) *outGlass = glass;
+
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)ensureCompactPills {
     UIView *host = self.superview;
     if (!host) return;
-    if (!self.compactPill) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.accessibilityLabel = @"Expand tab bar";
-        btn.tintColor = SGRAccent();
-        btn.alpha = 0;
-        btn.hidden = YES;
-        btn.transform = CGAffineTransformMakeScale(0.65, 0.65);
-
-        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
-        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        glass.userInteractionEnabled = NO;
-        SGShapeGlass(glass, 26, YES);
-        [btn insertSubview:glass atIndex:0];
-        self.compactGlass = glass;
-
-        [btn addTarget:self action:@selector(expandFromCompactPill) forControlEvents:UIControlEventTouchUpInside];
-        self.compactPill = btn;
+    if (!self.compactLeftPill) {
+        UIVisualEffectView *g = nil;
+        self.compactLeftPill = [self makeCompactCircleWithGlass:&g action:@selector(expandFromCompactPill) a11y:@"Expand navigation"];
+        self.compactLeftGlass = g;
     }
-    if (self.compactPill.superview != host) [host addSubview:self.compactPill];
-    CGFloat side = 52;
-    CGFloat y = MAX(4, round((host.bounds.size.height - host.safeAreaInsets.bottom - side) / 2.0));
-    self.compactPill.frame = CGRectMake(14, y, side, side);
-    self.compactGlass.frame = self.compactPill.bounds;
+    if (!self.compactRightPill) {
+        UIVisualEffectView *g = nil;
+        self.compactRightPill = [self makeCompactCircleWithGlass:&g action:@selector(tapCompactRightPill) a11y:@"Switch tab"];
+        self.compactRightGlass = g;
+    }
+    if (self.compactLeftPill.superview != host) [host addSubview:self.compactLeftPill];
+    if (self.compactRightPill.superview != host) [host addSubview:self.compactRightPill];
+
+    CGFloat side = 52.0;
+    CGFloat y = MAX(4.0, round((host.bounds.size.height - host.safeAreaInsets.bottom - side) / 2.0));
+    self.compactLeftPill.frame = CGRectMake(12.0, y, side, side);
+    self.compactLeftGlass.frame = self.compactLeftPill.bounds;
+    self.compactRightPill.frame = CGRectMake(host.bounds.size.width - 12.0 - side, y, side, side);
+    self.compactRightGlass.frame = self.compactRightPill.bounds;
     [self syncCompactPillIcon];
 }
 
+- (NSUInteger)secondaryCompactTabIndex {
+    NSUInteger activeIdx = [self.items indexOfObject:self.selectedItem];
+    if (activeIdx == NSNotFound) activeIdx = 0;
+    // Prefer Library (index 2) on the right circle just like Apple Music Screenshot 5; if already on Library, offer Search.
+    if (self.items.count > 2 && activeIdx != 2) return 2;
+    if (self.items.count > 1 && activeIdx != 1) return 1;
+    return 0;
+}
+
 - (void)syncCompactPillIcon {
-    if (!self.compactPill) return;
-    UIImage *img = self.selectedItem.selectedImage ?: self.selectedItem.image ?: [UIImage systemImageNamed:@"house.fill"];
-    [self.compactPill setImage:img forState:UIControlStateNormal];
-    self.compactPill.tintColor = SGRAccent();
+    if (!self.compactLeftPill) return;
+    NSUInteger activeIdx = [self.items indexOfObject:self.selectedItem];
+    if (activeIdx == NSNotFound) activeIdx = 0;
+    NSString *activeTitle = activeIdx < self.items.count ? self.items[activeIdx].title : @"Home";
+    [self.compactLeftPill setImage:crispSymbolForTabTitle(activeTitle, activeIdx) forState:UIControlStateNormal];
+    self.compactLeftPill.tintColor = SGRAccent();
+
+    NSUInteger rightIdx = [self secondaryCompactTabIndex];
+    NSString *rightTitle = rightIdx < self.items.count ? self.items[rightIdx].title : @"Library";
+    [self.compactRightPill setImage:crispSymbolForTabTitle(rightTitle, rightIdx) forState:UIControlStateNormal];
+    self.compactRightPill.tintColor = UIColor.whiteColor;
 }
 
 - (void)expandFromCompactPill {
+    [self setScrollCollapsed:NO animated:YES];
+}
+
+- (void)tapCompactRightPill {
+    NSUInteger idx = [self secondaryCompactTabIndex];
+    if (idx < self.sources.count) forwardTap(self.sources[idx]);
     [self setScrollCollapsed:NO animated:YES];
 }
 
@@ -263,41 +315,53 @@ static void forwardTap(UIView *item) {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
     if (_scrollCollapsed == collapsed) return;
     _scrollCollapsed = collapsed;
-    [self ensureCompactPill];
+    [self ensureCompactPills];
     SGRNowPlayingBarSetCollapsed(collapsed, animated);
 
-    // Smoothly shift & compress the full tab bar toward the leading circular active-tab pill
-    // (Apple Music iOS 26 morph), never just fading in place.
-    CGFloat w = MAX(self.bounds.size.width, 320);
+    // Smoothly transition full tab bar <-> left active-tab circle + right quick-tab circle
+    // (uniform scale, zero stretching, matched spring timing with the center miniplayer pill).
     CGAffineTransform barTarget = collapsed
-        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.24, 0.84), CGAffineTransformMakeTranslation(-round(w * 0.36), 0))
+        ? CGAffineTransformConcat(CGAffineTransformMakeScale(0.92, 0.92), CGAffineTransformMakeTranslation(0, 12))
         : CGAffineTransformIdentity;
     CGFloat barAlpha = collapsed ? 0.0 : 1.0;
 
-    CGAffineTransform pillTarget = collapsed ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.55, 0.55);
+    CGAffineTransform pillTarget = collapsed ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.65, 0.65);
     CGFloat pillAlpha = collapsed ? 1.0 : 0.0;
-    if (collapsed) self.compactPill.hidden = NO;
+    if (collapsed) {
+        self.compactLeftPill.hidden = NO;
+        self.compactRightPill.hidden = NO;
+    }
 
     if (!animated || SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
         self.transform = barTarget;
         self.alpha = barAlpha;
-        self.compactPill.transform = pillTarget;
-        self.compactPill.alpha = pillAlpha;
-        self.compactPill.hidden = !collapsed;
+        self.userInteractionEnabled = !collapsed;
+        self.compactLeftPill.transform = pillTarget;
+        self.compactLeftPill.alpha = pillAlpha;
+        self.compactLeftPill.hidden = !collapsed;
+        self.compactRightPill.transform = pillTarget;
+        self.compactRightPill.alpha = pillAlpha;
+        self.compactRightPill.hidden = !collapsed;
         return;
     }
     [self.springAnimator stopAnimation:YES];
+    self.userInteractionEnabled = !collapsed;
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.82 initialVelocity:CGVectorMake(0, 0)];
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.46 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
         weakSelf.transform = barTarget;
         weakSelf.alpha = barAlpha;
-        weakSelf.compactPill.transform = pillTarget;
-        weakSelf.compactPill.alpha = pillAlpha;
+        weakSelf.compactLeftPill.transform = pillTarget;
+        weakSelf.compactLeftPill.alpha = pillAlpha;
+        weakSelf.compactRightPill.transform = pillTarget;
+        weakSelf.compactRightPill.alpha = pillAlpha;
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
-        if (!weakSelf.scrollCollapsed) weakSelf.compactPill.hidden = YES;
+        if (!weakSelf.scrollCollapsed) {
+            weakSelf.compactLeftPill.hidden = YES;
+            weakSelf.compactRightPill.hidden = YES;
+        }
     }];
     self.springAnimator = anim;
     [anim startAnimation];
@@ -362,6 +426,10 @@ static void forwardTap(UIView *item) {
     UIEdgeInsets insets = [super safeAreaInsets];
     insets.bottom = MAX(0, insets.bottom - sg_room);
     return insets;
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
 }
 @end
 

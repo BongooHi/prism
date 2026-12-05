@@ -35,8 +35,9 @@ static NSString *sg_tabName;
 static NSString *timeOfDayGreeting(void) {
     NSInteger hour = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date];
     if (hour >= 5 && hour < 12) return @"Good morning";
-    if (hour >= 12 && hour < 18) return @"Good afternoon";
-    return @"Good evening";
+    if (hour >= 12 && hour < 17) return @"Good afternoon";
+    if (hour >= 17 && hour < 21) return @"Good evening";
+    return @"Good night";
 }
 
 #pragma mark - Liquid Glass Quick-Resume Card
@@ -165,6 +166,7 @@ static void placeQuickResumeIn(UIView *root) {
         }
     });
     if (!feed) return;
+    sg_homeFeed = feed;
     SGRHomeQuickResumeCard *card = objc_getAssociatedObject(feed, &kQuickCardKey);
     if (!card) {
         card = [[SGRHomeQuickResumeCard alloc] initWithFrame:CGRectZero];
@@ -228,8 +230,8 @@ static UILabel *titleIn(UIView *header) {
         title = [UILabel new];
         title.textColor = SGRPrimary();
         title.accessibilityTraits = UIAccessibilityTraitHeader;
-        title.adjustsFontSizeToFitWidth = YES;
-        title.minimumScaleFactor = 0.6;
+        title.adjustsFontSizeToFitWidth = NO;
+        title.lineBreakMode = NSLineBreakByClipping;
         title.userInteractionEnabled = NO;
         objc_setAssociatedObject(header, &kTitleKey, title, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -241,6 +243,18 @@ static UILabel *titleIn(UIView *header) {
 static __weak UIView *sg_header;
 static __weak UIStackView *sg_stack;
 static __weak UIView *sg_scrim;
+static __weak UICollectionView *sg_homeFeed;
+
+static void syncGreetingScroll(UIScrollView *feed) {
+    UIView *header = sg_header;
+    if (!header || !feed) return;
+    UILabel *title = objc_getAssociatedObject(header, &kTitleKey);
+    if (!title) return;
+    CGFloat scrollY = MAX(0, feed.contentOffset.y + feed.adjustedContentInset.top);
+    CGFloat alpha = MAX(0, MIN(1, 1.0 - (scrollY / 36.0)));
+    title.alpha = alpha;
+    title.transform = CGAffineTransformMakeTranslation(0, -MIN(scrollY, 44.0));
+}
 
 static BOOL findHeader(UIView *view) {
     if (sg_stack && [sg_stack isDescendantOfView:view]) return YES;
@@ -285,15 +299,28 @@ static void layoutHeader(UIViewController *page) {
         title.text = text;
         title.accessibilityLabel = text;
     }
-    UIFont *font = SGRFont(UIFontTextStyleLargeTitle, UIFontWeightBold, UIContentSizeCategoryLarge);
+    // 28pt bold fits "Good afternoon" cleanly on every iPhone without shrinking or clipping to "Good M...".
+    UIFont *font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
     if (![title.font isEqual:font]) title.font = font;
 
-    CGFloat trailing = face ? CGRectGetMinX([stack convertRect:face.frame toView:header]) - SGRGrid : header.bounds.size.width - SGRSideMargin;
+    CGFloat trailing = face ? CGRectGetMinX([stack convertRect:face.frame toView:header]) - 10 : header.bounds.size.width - SGRSideMargin;
+    CGFloat width = MAX(220, trailing - SGRSideMargin);
     CGFloat height = ceil(font.lineHeight);
-    CGRect frame = CGRectMake(SGRSideMargin, round(CGRectGetMidY(stack.frame) - height / 2), MAX(0, trailing - SGRSideMargin), height);
-    if (!CGRectEqualToRect(title.frame, frame)) title.frame = frame;
+    CGRect frame = CGRectMake(SGRSideMargin, round(CGRectGetMidY(stack.frame) - height / 2), width, height);
+    // Measure/set bounds+center so an active scroll transform never corrupts layout.
+    if (!CGSizeEqualToSize(title.bounds.size, frame.size)) title.bounds = (CGRect){CGPointZero, frame.size};
+    CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    if (!CGPointEqualToPoint(title.center, center)) title.center = center;
 
     placeQuickResumeIn(view);
+    if (!sg_homeFeed) {
+        SGForEachView(view, ^(UIView *v) {
+            if (!sg_homeFeed && [v isKindOfClass:UICollectionView.class] && v.bounds.size.height > 300) {
+                sg_homeFeed = (UICollectionView *)v;
+            }
+        });
+    }
+    if (sg_homeFeed) syncGreetingScroll(sg_homeFeed);
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -314,6 +341,13 @@ static void layoutHeader(UIViewController *page) {
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     %orig;
     [((UIViewController *)self).viewIfLoaded setNeedsLayout];
+}
+%end
+
+%hook UIScrollView
+- (void)setContentOffset:(CGPoint)offset {
+    %orig;
+    if ((id)self == sg_homeFeed) syncGreetingScroll((UIScrollView *)self);
 }
 %end
 
