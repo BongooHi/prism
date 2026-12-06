@@ -6,9 +6,9 @@
 UIViewController *SGRHomeSettingsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Home" intro:SGRestartNote sections:@[
         SGSection(@"Header", @[
-            SGWithSymbol(SGSwitchRow(@"Time-of-day greeting",
-                                     @"Shows Good morning, afternoon, or evening at the top of Home",
-                                     SGRKeyHomeGreeting), @"sun.max.fill"),
+            SGWithSymbol(SGSwitchRow(@"Personalized greeting",
+                                     @"Shows Hello, <Name> at the top of Home",
+                                     SGRKeyHomeGreeting), @"hand.wave.fill"),
             SGWithSymbol(SGSwitchRow(@"Quick-resume card",
                                      @"Liquid Glass continue-listening card at the top of Home",
                                      SGRKeyHomeQuickResume), @"play.circle.fill"),

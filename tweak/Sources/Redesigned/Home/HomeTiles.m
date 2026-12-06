@@ -154,3 +154,13 @@ void SGRHomeStyleTile(UIView *tile) {
     refresh(tile);
     SGRHomeProbeEnd(SGRHomeProbeTiles, began);
 }
+
+void SGRHomeClearTile(UIView *tile) {
+    UIView *surface = objc_getAssociatedObject(tile, &kSurfaceKey);
+    if (surface) {
+        [surface removeFromSuperview];
+        objc_setAssociatedObject(tile, &kSurfaceKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(tile, &kShownKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(tile, &kImageKey, nil, OBJC_ASSOCIATION_ASSIGN);
+}

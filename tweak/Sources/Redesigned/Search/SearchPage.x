@@ -143,7 +143,10 @@ static void layoutHeader(UIStackView *row) {
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *view = ((UIViewController *)self).viewIfLoaded;
-    if (!view || !findParts(view)) return;
+    if (!view) return;
+    if (![view.backgroundColor isEqual:UIColor.blackColor]) view.backgroundColor = UIColor.blackColor;
+    if (!findParts(view)) return;
+    if (![sg_list.backgroundColor isEqual:UIColor.blackColor]) sg_list.backgroundColor = UIColor.blackColor;
     layoutHeader(sg_row);
     SGRSearchCloseGap(sg_list);
 }

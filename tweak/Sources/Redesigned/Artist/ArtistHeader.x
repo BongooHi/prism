@@ -40,7 +40,7 @@ static const CGFloat kMinCover = 80, kMinHero = 120;
 // The collapsed ImageHeaderView, Spotify's navigation bar; the text fades out over the last kFade before it.
 static const CGFloat kBar = 100, kFade = 150;
 
-static char kInfoKey, kHeroKey, kHeroHeightKey, kContainerHeightKey, kRowWatchedKey, kLongPressKey, kLogoResolvedKey;
+static char kInfoKey, kHeroKey, kHeroHeightKey, kContainerHeightKey, kRowWatchedKey, kLongPressKey;
 static char kTitleKey, kMetaKey, kShuffleKey, kPlayKey, kFollowKey, kArtworkKey, kBarKey, kMoreKey, kMoreButtonKey;
 
 #pragma mark - Spotify's views
@@ -336,21 +336,6 @@ static void applyHeader(UIView *header) {
     UIView *listeners = SGRFindByIdentifier(header, @"Components.Header.UI.Metadata", &kMetaKey);
     NSString *name = firstText(title) ?: firstText(bar);
     [info showTitle:name creator:nil length:firstText(listeners) about:nil];
-    if (name.length) {
-        NSString *resolved = objc_getAssociatedObject(info, &kLogoResolvedKey);
-        if (![resolved isEqualToString:name]) {
-            objc_setAssociatedObject(info, &kLogoResolvedKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            __weak SGRHeaderInfo *weakInfo = info;
-            SGResolveArtistLogoFor(name, ^(UIImage *logo, NSString *sourceName) {
-                SGRHeaderInfo *strong = weakInfo;
-                if (!strong || ![objc_getAssociatedObject(strong, &kLogoResolvedKey) isEqualToString:name]) return;
-                if (logo) {
-                    [strong showTitleLogo:logo];
-                    SGLog(@"redesign artist: applied %@ wordmark logo for \"%@\"", sourceName ?: @"external", name);
-                }
-            });
-        }
-    }
 
     UIView *shuffle = SGRFindByIdentifier(header, @"Components.UI.ShuffleButton", &kShuffleKey);
     UIView *play = SGRFindByIdentifier(header, @"header-play-button", &kPlayKey);

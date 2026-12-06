@@ -142,7 +142,7 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 - (void)refreshRoute {
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionPortDescription *outPort = session.currentRoute.outputs.firstObject;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIFontWeightSemibold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
     _iconView.image = [UIImage systemImageNamed:symbolForPortType(outPort.portType) withConfiguration:cfg];
     _deviceLabel.text = outPort.portName.length ? outPort.portName : @"iPhone Speaker";
     _transportLabel.text = transportLabelForPort(outPort);
@@ -238,7 +238,7 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 
 - (void)refresh {
     AVAudioSessionPortDescription *outPort = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIFontWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIImageSymbolWeightBold];
     _glyph.image = [UIImage systemImageNamed:symbolForPortType(outPort.portType) withConfiguration:cfg];
     _label.text = activeQualityString();
     [_label sizeToFit];
@@ -297,8 +297,9 @@ static void placeQualityPill(UIView *host) {
 
     CGSize sz = [pill intrinsicPillSize];
     CGFloat x = round((host.bounds.size.width - sz.width) / 2.0);
-    // Tucked directly underneath the scrub track, centered cleanly between elapsed and remaining timestamps.
-    CGFloat y = round(CGRectGetMaxY(scrubRect) - 18.0);
+    // Dedicated vertical breathing room well below the scrub bar timestamps (0:12 / -5:46),
+    // cleanly separated from both the scrub line and the lowered transport controls below.
+    CGFloat y = round(CGRectGetMaxY(scrubRect) + 6.0);
     CGRect frame = CGRectMake(x, y, sz.width, sz.height);
     if (!CGRectEqualToRect(pill.frame, frame)) pill.frame = frame;
 }

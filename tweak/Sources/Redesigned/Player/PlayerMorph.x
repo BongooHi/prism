@@ -216,17 +216,30 @@ static CGFloat screenRadius(void) {
     [CATransaction setDisableActions:YES];
     overlay.layer.sublayerTransform = CATransform3DIdentity;
     if (overlay.layer.mask == _mask) overlay.layer.mask = nil;
-    overlay.alpha = _spotifyAlpha;
-    if (overlay) overlay.frame = _spotifyFrame;
-    if (!overlay.layer.backgroundColor) overlay.layer.backgroundColor = _overlayColor;
-    CGColorRelease(_overlayColor);
-    _overlayColor = NULL;
+    if (overlay) {
+        overlay.alpha = _spotifyAlpha;
+        if (!CGRectIsEmpty(_spotifyFrame)) overlay.frame = _spotifyFrame;
+        if (!overlay.layer.backgroundColor && _overlayColor) overlay.layer.backgroundColor = _overlayColor;
+    }
+    if (_overlayColor) {
+        CGColorRelease(_overlayColor);
+        _overlayColor = NULL;
+    }
     [_sheet removeFromSuperview];
+    _sheet = nil;
     [_cover removeFromSuperview];
+    _cover = nil;
+    [_mask removeFromSuperlayer];
+    _mask = nil;
     [CATransaction commit];
     if (_coverHidden) SGRPlayerSetCoverHidden(NO);
     _coverHidden = NO;
-    _cover = nil;
+    _overlay = nil;
+    _container = nil;
+}
+
+- (void)dealloc {
+    if (_sheet || _cover || _overlayColor) [self tearDown];
 }
 
 @end
@@ -249,6 +262,15 @@ static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition,
 - (void)setProgress:(double)progress {
     %orig;
     [morphFor(self, YES) apply:[self progress]];
+}
+
+- (void)animationEnded:(BOOL)transitionCompleted {
+    SGRPlayerMorph *morph = morphFor(self, NO);
+    if (morph) {
+        [morph tearDown];
+        objc_setAssociatedObject(self, &kMorphKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    %orig;
 }
 
 - (void)destroyTransitioningContext {

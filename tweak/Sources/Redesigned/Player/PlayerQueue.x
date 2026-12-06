@@ -1,3 +1,4 @@
+#import <objc/message.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -259,7 +260,7 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 }
 
 - (void)setSymbol:(NSString *)symbol {
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIFontWeightSemibold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
     _iconView.image = [UIImage systemImageNamed:symbol withConfiguration:cfg];
 }
 
@@ -309,6 +310,116 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 }
 @end
 
+#pragma mark - Full Queue Collector (captures full upcoming queue across all SPTEsperantoPlayer instances)
+
+static NSString *const kFullQueueUpdatedNotification = @"SGRFullQueueDidUpdateNotification";
+static NSHashTable *sg_allPlayers;
+static NSString *sg_bestFutureTrackURI;
+static NSArray<SPTPlayerTrack *> *sg_bestFutureTracks;
+
+static NSArray<SPTPlayerTrack *> *extractTracksFromCollection(id raw) {
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<SPTPlayerTrack *> *out = [NSMutableArray array];
+    for (id obj in (NSArray *)raw) {
+        if ([obj respondsToSelector:@selector(trackTitle)] && [obj respondsToSelector:@selector(URI)]) {
+            [out addObject:obj];
+        }
+    }
+    return out;
+}
+
+static void ingestFullQueueState(SPTPlayerState *state) {
+    if (!state || ![state respondsToSelector:@selector(track)]) return;
+    NSString *curURI = SGURIString(state.track.URI);
+    if (!curURI.length) return;
+
+    NSMutableArray<SPTPlayerTrack *> *best = [NSMutableArray array];
+    if ([state respondsToSelector:@selector(future)]) {
+        [best addObjectsFromArray:extractTracksFromCollection(state.future)];
+    }
+    for (NSString *selName in @[@"nextTracks", @"queueTracks", @"futureTracks"]) {
+        SEL s = NSSelectorFromString(selName);
+        if ([state respondsToSelector:s]) {
+            id val = ((id (*)(id, SEL))objc_msgSend)(state, s);
+            NSArray<SPTPlayerTrack *> *cand = extractTracksFromCollection(val);
+            if (cand.count > best.count) best = [cand mutableCopy];
+        }
+    }
+    if (!best.count) return;
+
+    BOOL trackChanged = ![curURI isEqualToString:sg_bestFutureTrackURI];
+    if (trackChanged || best.count > sg_bestFutureTracks.count) {
+        sg_bestFutureTrackURI = [curURI copy];
+        sg_bestFutureTracks = [best copy];
+        [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+    }
+}
+
+static void ingestQueuePayload(id payload, NSString *curURI) {
+    if (!payload || !curURI.length) return;
+    NSMutableArray<SPTPlayerTrack *> *combined = [NSMutableArray array];
+    if ([payload isKindOfClass:NSArray.class]) {
+        [combined addObjectsFromArray:extractTracksFromCollection(payload)];
+    } else {
+        for (NSString *selName in @[@"nextTracks", @"queueTracks", @"tracks", @"future"]) {
+            SEL s = NSSelectorFromString(selName);
+            if ([payload respondsToSelector:s]) {
+                id val = ((id (*)(id, SEL))objc_msgSend)(payload, s);
+                [combined addObjectsFromArray:extractTracksFromCollection(val)];
+            }
+        }
+    }
+    if (combined.count > sg_bestFutureTracks.count || ![curURI isEqualToString:sg_bestFutureTrackURI]) {
+        if (combined.count > 0) {
+            sg_bestFutureTrackURI = [curURI copy];
+            sg_bestFutureTracks = [combined copy];
+            [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+        }
+    }
+}
+
+static void requestExpandedQueueFromPlayers(void) {
+    NSString *curURI = SGURIString(SGPlayerState().track.URI);
+    NSMutableArray *players = [NSMutableArray array];
+    if (sg_allPlayers) [players addObjectsFromArray:sg_allPlayers.allObjects];
+    id primary = SGPlayer();
+    if (primary && ![players containsObject:primary]) [players addObject:primary];
+
+    for (id player in players) {
+        if ([player respondsToSelector:@selector(state)]) {
+            id st = ((id (*)(id, SEL))objc_msgSend)(player, @selector(state));
+            if (st) ingestFullQueueState(st);
+        }
+        SEL fetchQueueSel = NSSelectorFromString(@"fetchQueue:");
+        if ([player respondsToSelector:fetchQueueSel]) {
+            void (^cb)(id) = ^(id res) {
+                dispatch_async(dispatch_get_main_queue(), ^{ ingestQueuePayload(res, curURI); });
+            };
+            ((void (*)(id, SEL, id))objc_msgSend)(player, fetchQueueSel, cb);
+        }
+        SEL fetchStateSel = NSSelectorFromString(@"fetchState:");
+        if ([player respondsToSelector:fetchStateSel]) {
+            void (^cb)(id) = ^(id res) {
+                dispatch_async(dispatch_get_main_queue(), ^{ ingestFullQueueState(res); });
+            };
+            ((void (*)(id, SEL, id))objc_msgSend)(player, fetchStateSel, cb);
+        }
+    }
+}
+
+@interface SGRQueueObserver : NSObject
+@end
+
+@implementation SGRQueueObserver
+- (void)player:(id)player stateDidChange:(id)state {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ingestFullQueueState(state);
+    });
+}
+@end
+
+static SGRQueueObserver *sg_queueObserver;
+
 #pragma mark - Inline Queue View (Embedded Directly Inside Now Playing)
 
 @interface SGRInlineQueueView () <UITableViewDataSource, UITableViewDelegate, SGPlayerStateObserver>
@@ -319,7 +430,6 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     SGRQueuePillButton *_shufflePill;
     SGRQueuePillButton *_repeatPill;
     SGRQueuePillButton *_sleepPill;
-    UILabel *_queueTitle;
     UILabel *_queueSubtitle;
     UIButton *_selectButton;
     UIButton *_removeSelectedButton;
@@ -328,6 +438,7 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     UITableView *_table;
     NSMutableArray<SPTPlayerTrack *> *_tracks;
     NSMutableSet<NSString *> *_removedURIs;
+    NSString *_activeTrackURI;
     BOOL _selecting;
     NSTimer *_sleepTick;
 }
@@ -348,14 +459,9 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     [_sleepPill addTarget:self action:@selector(tapSleepTimer) forControlEvents:UIControlEventTouchUpInside];
     for (UIView *v in @[_shufflePill, _repeatPill, _sleepPill]) [self addSubview:v];
 
-    _queueTitle = [UILabel new];
-    _queueTitle.text = @"Continue playing";
-    _queueTitle.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
-    _queueTitle.textColor = UIColor.whiteColor;
-    [self addSubview:_queueTitle];
-
+    // Context subtitle + Select directly under the control pills (no redundant "Continue playing" heading).
     _queueSubtitle = [UILabel new];
-    _queueSubtitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    _queueSubtitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     _queueSubtitle.textColor = SGRSecondary();
     [self addSubview:_queueSubtitle];
 
@@ -405,6 +511,7 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     SGAddPlayerStateObserver(self);
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(refreshPills) name:kSleepChangedNotification object:nil];
+    [nc addObserver:self selector:@selector(refreshNow) name:kFullQueueUpdatedNotification object:nil];
     [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationWillEnterForegroundNotification object:nil];
     [self refreshNow];
@@ -419,7 +526,10 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window) [self refreshNow];
+    if (self.window) {
+        requestExpandedQueueFromPlayers();
+        [self refreshNow];
+    }
     [self updateSleepTicker];
 }
 
@@ -448,16 +558,15 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
         pills[i].frame = CGRectMake(pad + i * (pillW + pillGap), pillY, pillW, pillH);
     }
 
-    // Queue header ("Continue playing" + context + Select)
-    CGFloat qY = pillY + pillH + 16;
+    // Compact context row ("from <Context>" + Select) directly below the pills.
+    CGFloat qY = pillY + pillH + 12;
     CGFloat selW = 58;
-    _selectButton.frame = CGRectMake(b.size.width - pad - selW, qY + 2, selW, 28);
-    _removeSelectedButton.frame = CGRectMake(CGRectGetMinX(_selectButton.frame) - 8 - 72, qY + 3, 72, 26);
+    _selectButton.frame = CGRectMake(b.size.width - pad - selW, qY, selW, 26);
+    _removeSelectedButton.frame = CGRectMake(CGRectGetMinX(_selectButton.frame) - 8 - 72, qY, 72, 26);
     CGFloat qTextW = (_selecting ? CGRectGetMinX(_removeSelectedButton.frame) : CGRectGetMinX(_selectButton.frame)) - pad - 8;
-    _queueTitle.frame = CGRectMake(pad, qY, MAX(80, qTextW), 22);
-    _queueSubtitle.frame = CGRectMake(pad, qY + 22, MAX(80, qTextW), 18);
+    _queueSubtitle.frame = CGRectMake(pad, qY + 3, MAX(80, qTextW), 20);
 
-    CGFloat listY = qY + 46;
+    CGFloat listY = qY + 32;
     _tableWrap.frame = CGRectMake(0, listY, b.size.width, MAX(40, b.size.height - listY));
     _table.frame = _tableWrap.bounds;
     [CATransaction begin];
@@ -467,10 +576,12 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    ingestFullQueueState(state);
     [self syncFromState:state];
 }
 
 - (void)refreshNow {
+    requestExpandedQueueFromPlayers();
     [self syncFromState:SGPlayerState()];
 }
 
@@ -489,11 +600,27 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     }
     _queueSubtitle.text = contextSubtitleForState(state);
 
-    NSArray *future = [state respondsToSelector:@selector(future)] ? state.future : nil;
+    NSString *curURI = SGURIString(state.track.URI);
+    BOOL trackChanged = curURI.length && ![curURI isEqualToString:_activeTrackURI];
+    if (trackChanged) {
+        _activeTrackURI = [curURI copy];
+        [_removedURIs removeAllObjects];
+    }
+
+    NSArray<SPTPlayerTrack *> *source = extractTracksFromCollection([state respondsToSelector:@selector(future)] ? state.future : nil);
+    if (curURI.length && [curURI isEqualToString:sg_bestFutureTrackURI] && sg_bestFutureTracks.count > source.count) {
+        source = sg_bestFutureTracks;
+    }
+
+    // Never truncate a fuller active track list down to a smaller 2-track heartbeat on the same song.
+    if (!trackChanged && _tracks.count > source.count && source.count <= 2) {
+        [self refreshPills];
+        return;
+    }
+
     NSMutableArray<SPTPlayerTrack *> *next = [NSMutableArray array];
-    for (id obj in future) {
-        if (![obj isKindOfClass:objc_getClass("SPTPlayerTrack")]) continue;
-        NSString *u = SGURIString(((SPTPlayerTrack *)obj).URI);
+    for (SPTPlayerTrack *obj in source) {
+        NSString *u = SGURIString(obj.URI);
         if (u && [_removedURIs containsObject:u]) continue;
         [next addObject:obj];
     }
@@ -620,6 +747,63 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     SGPlayFeedback(SGFeedbackSkip);
 }
 
+// Swipe Right -> Play Next (Queue Next)
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)table leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
+    if (_selecting || (NSUInteger)path.row >= _tracks.count) return nil;
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *playNext = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"Play Next" handler:^(__unused UIContextualAction *action, __unused UIView *source, void (^done)(BOOL)) {
+        __strong typeof(self) strong = weakSelf;
+        if (!strong || (NSUInteger)path.row >= strong->_tracks.count) { done(NO); return; }
+        SPTPlayerTrack *track = strong->_tracks[(NSUInteger)path.row];
+        id player = SGPlayer();
+        SEL queueSel = NSSelectorFromString(@"queueTrack:");
+        if (player && [player respondsToSelector:queueSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(player, queueSel, track);
+        }
+        if (path.row > 0) {
+            [strong->_tracks removeObjectAtIndex:(NSUInteger)path.row];
+            [strong->_tracks insertObject:track atIndex:0];
+            [strong->_table moveRowAtIndexPath:path toIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+        }
+        SGPlayFeedback(SGFeedbackToggle);
+        done(YES);
+    }];
+    playNext.backgroundColor = [UIColor colorWithRed:0.18 green:0.48 blue:0.96 alpha:1.0];
+    playNext.image = [UIImage systemImageNamed:@"text.line.first.and.arrowtriangle.forward"];
+    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[playNext]];
+    cfg.performsFirstActionWithFullSwipe = YES;
+    return cfg;
+}
+
+// Swipe Left -> Remove from Queue
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)table trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
+    if (_selecting || (NSUInteger)path.row >= _tracks.count) return nil;
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Remove" handler:^(__unused UIContextualAction *action, __unused UIView *source, void (^done)(BOOL)) {
+        __strong typeof(self) strong = weakSelf;
+        if (!strong || (NSUInteger)path.row >= strong->_tracks.count) { done(NO); return; }
+        SPTPlayerTrack *track = strong->_tracks[(NSUInteger)path.row];
+        NSString *u = SGURIString(track.URI);
+        if (u) [strong->_removedURIs addObject:u];
+        id player = SGPlayer();
+        for (NSString *selName in @[@"removeTrackFromQueue:", @"removeFromQueue:"]) {
+            SEL s = NSSelectorFromString(selName);
+            if (player && [player respondsToSelector:s]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(player, s, track);
+                break;
+            }
+        }
+        [strong->_tracks removeObjectAtIndex:(NSUInteger)path.row];
+        [strong->_table deleteRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationAutomatic];
+        SGPlayFeedback(SGFeedbackToggle);
+        done(YES);
+    }];
+    remove.image = [UIImage systemImageNamed:@"trash.fill"];
+    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[remove]];
+    cfg.performsFirstActionWithFullSwipe = YES;
+    return cfg;
+}
+
 - (BOOL)tableView:(UITableView *)table canMoveRowAtIndexPath:(NSIndexPath *)path {
     return YES;
 }
@@ -633,8 +817,30 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 
 @end
 
+// Watch every SPTEsperantoPlayer instance so queue/connect players carrying the full upcoming future
+// track list feed SGRInlineQueueView rather than getting stuck on Now Playing's 2-track window.
+%hook SPTEsperantoPlayer
+- (void)addPlayerObserver:(id)observer {
+    %orig;
+    if (observer == sg_queueObserver) return;
+    id player = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!sg_allPlayers) sg_allPlayers = [NSHashTable weakObjectsHashTable];
+        if ([sg_allPlayers containsObject:player]) return;
+        [sg_allPlayers addObject:player];
+        if (!sg_queueObserver) sg_queueObserver = [SGRQueueObserver new];
+        [(id<SPTPlayer>)player addPlayerObserver:sg_queueObserver];
+        if ([player respondsToSelector:@selector(state)]) {
+            ingestFullQueueState([(id<SPTPlayer>)player state]);
+        }
+    });
+}
+%end
+
 %ctor {
     if (!SGRedesignedUI()) return;
+    %init;
     sg_sleepWatcher = [SGRSleepTrackWatcher new];
     SGAddPlayerStateObserver(sg_sleepWatcher);
+    SGRequireClasses(@[@"SPTEsperantoPlayer", @"SPTPlayerState"]);
 }

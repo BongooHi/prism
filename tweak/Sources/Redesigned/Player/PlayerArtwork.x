@@ -19,7 +19,7 @@ static const CGFloat kPausedScale = 0.84, kPausedScaleReduceMotion = 0.92;
 // The bar's 40pt cover lives in a tilt view of its own; the player's is 354.
 static const CGFloat kCoverMinWidth = 200;
 
-static char kPlateKey;
+static char kPlateKey, kZeroHeightKey;
 static NSHashTable<UIView *> *sg_tilts;
 // The cover of each tilt view once found. A frame Spotify sets on a scaled view becomes its scaled
 // size, leaving bounds that no longer match the tilt view's, so the cover is not looked for by size again.
@@ -59,7 +59,13 @@ static void scaleCover(UIView *tilt, CGFloat scale) {
     SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
     SGRArtworkLayoutMode mode = SGRCurrentArtworkLayout();
     CGFloat layoutScale = (mode == SGRArtworkLayoutFullScreen) ? (scale * 1.12) : scale;
-    CGAffineTransform transform = CGAffineTransformMakeScale(layoutScale, layoutScale);
+    // Gently raise the artwork when idle to trim the empty top gap above the cover while staying
+    // identity-aligned during open/close morph transitions.
+    CGFloat liftY = SGRPlayerIsTransitioning() ? 0.0 : -10.0;
+    CGAffineTransform transform = CGAffineTransformConcat(
+        CGAffineTransformMakeScale(layoutScale, layoutScale),
+        CGAffineTransformMakeTranslation(0, liftY)
+    );
     cover.transform = transform;
     plate.transform = transform;
 }
@@ -163,6 +169,33 @@ static void scaleEveryCover(BOOL animated) {
 }
 %end
 
+static void collapseZeroHeight(UIView *v) {
+    if (!v) return;
+    if (!v.hidden) v.hidden = YES;
+    if (v.alpha != 0) v.alpha = 0;
+    v.userInteractionEnabled = NO;
+    v.accessibilityElementsHidden = YES;
+    NSLayoutConstraint *ours = objc_getAssociatedObject(v, &kZeroHeightKey);
+    for (NSLayoutConstraint *c in v.constraints) {
+        if (c == ours) continue;
+        if (c.firstItem == v && c.secondItem == nil && c.firstAttribute == NSLayoutAttributeHeight) {
+            if (c.relation == NSLayoutRelationEqual) {
+                if (c.constant != 0) c.constant = 0;
+            } else {
+                c.active = NO;
+            }
+        }
+    }
+    if (!ours) {
+        ours = [v.heightAnchor constraintEqualToConstant:0];
+        ours.priority = UILayoutPriorityRequired - 1;
+        ours.active = YES;
+        objc_setAssociatedObject(v, &kZeroHeightKey, ours, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!ours.active) {
+        ours.active = YES;
+    }
+}
+
 static void suppressSpotifyNPVLyricsIn(UIView *coverCell) {
     if (!coverCell) return;
     SGForEachView(coverCell, ^(UIView *v) {
@@ -177,10 +210,7 @@ static void suppressSpotifyNPVLyricsIn(UIView *coverCell) {
                           || (aid.length > 0 && [aid localizedCaseInsensitiveContainsString:@"lyric"]);
         BOOL isCoverCellLabel = [v isKindOfClass:UILabel.class];
         if (!isLyricsClass && !isCoverCellLabel) return;
-        if (!v.hidden) v.hidden = YES;
-        if (v.alpha != 0) v.alpha = 0;
-        v.userInteractionEnabled = NO;
-        v.accessibilityElementsHidden = YES;
+        collapseZeroHeight(v);
     });
 }
 
@@ -202,17 +232,11 @@ static void suppressSpotifyNPVLyricsIn(UIView *coverCell) {
 }
 - (void)didMoveToWindow {
     %orig;
-    UIView *v = (UIView *)self;
-    v.hidden = YES;
-    v.alpha = 0;
-    v.userInteractionEnabled = NO;
+    collapseZeroHeight((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;
-    UIView *v = (UIView *)self;
-    if (!v.hidden) v.hidden = YES;
-    if (v.alpha != 0) v.alpha = 0;
-    v.userInteractionEnabled = NO;
+    collapseZeroHeight((UIView *)self);
 }
 %end
 

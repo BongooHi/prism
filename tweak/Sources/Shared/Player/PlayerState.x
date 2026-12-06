@@ -33,8 +33,12 @@ id<SPTPlayer> SGPlayer(void) {
 static NSString *keyOf(SPTPlayerState *state) {
     SPTPlayerOptions *options = [state respondsToSelector:@selector(options)] ? state.options : nil;
     BOOL shuffling = [options respondsToSelector:@selector(shufflingContext)] && options.shufflingContext;
-    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d", SGURIString(state.track.URI), SGURIString(state.contextURI),
-            state.isPaused, state.isPlaying, [state respondsToSelector:@selector(isLoading)] && state.isLoading, shuffling];
+    BOOL repCtx = [options respondsToSelector:@selector(repeatingContext)] && options.repeatingContext;
+    BOOL repTrk = [options respondsToSelector:@selector(repeatingTrack)] && options.repeatingTrack;
+    NSUInteger futureCount = [state respondsToSelector:@selector(future)] ? state.future.count : 0;
+    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d%d%d|%lu", SGURIString(state.track.URI), SGURIString(state.contextURI),
+            state.isPaused, state.isPlaying, [state respondsToSelector:@selector(isLoading)] && state.isLoading,
+            shuffling, repCtx, repTrk, (unsigned long)futureCount];
 }
 
 static void publish(SPTPlayerState *state) {

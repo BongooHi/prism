@@ -55,6 +55,7 @@ static void style(UIView *button) {
         SGRHomeStyleTile(button);
         return;
     }
+    SGRHomeClearTile(button);
     if ([identifier isEqualToString:@"Components.UI.HomeCard"]) {
         roundCover(button);
         return;

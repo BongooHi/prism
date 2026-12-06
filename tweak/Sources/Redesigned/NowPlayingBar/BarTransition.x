@@ -22,6 +22,8 @@
 @interface SPTBarOverlayPresentationTransition : NSObject
 - (UIView *)bottomBarView;
 - (UIView *)tabBarView;
+- (UIView *)barSnapshotView;
+- (UIView *)tabBarSnapshotView;
 @end
 
 // The panes to copy: glass views and UIKit's tab bar platters, whose glass is not a UIVisualEffectView.
@@ -93,6 +95,16 @@ static void backWithGlass(UIView *snapshot, UIView *source, NSString *what) {
 }
 - (void)setTabBarSnapshotView:(UIView *)view {
     backWithGlass(view, [self tabBarView], @"tab bar");
+    %orig;
+}
+- (void)destroyTransitioningContext {
+    UIView *barSnap = [self respondsToSelector:@selector(barSnapshotView)] ? [self barSnapshotView] : nil;
+    UIView *tabSnap = [self respondsToSelector:@selector(tabBarSnapshotView)] ? [self tabBarSnapshotView] : nil;
+    for (UIView *snap in @[barSnap ?: NSNull.null, tabSnap ?: NSNull.null]) {
+        if (![snap isKindOfClass:UIView.class]) continue;
+        [snap.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+        [snap removeFromSuperview];
+    }
     %orig;
 }
 %end

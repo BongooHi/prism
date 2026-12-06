@@ -170,7 +170,15 @@ static void roundCover(UIView *content) {
 }
 
 static void style(UIView *box) {
-    if (!isCategoryCard(box)) return;
+    if (!isCategoryCard(box)) {
+        SGRSearchCardParts *stale = objc_getAssociatedObject(box, &kPartsKey);
+        if (stale) {
+            [stale.plate removeFromSuperview];
+            [stale.glass removeFromSuperview];
+            objc_setAssociatedObject(box, &kPartsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
     UIView *content = contentOf(box);
     CAShapeLayer *fill = fillLayerOf(box);
     if (!content || !fill) {

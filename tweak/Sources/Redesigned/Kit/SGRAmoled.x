@@ -51,13 +51,28 @@ static CGColorRef copyBlack(CGColorRef color) {
 }
 %end
 
-// Spotify's settings list paints nothing of its own and shows whatever sits under it, which is not
-// the base grey the hooks above turn black. The list is the top surface, so it takes the black.
+// Spotify's settings list and top-level Home/Library feeds can leave transparent voids where dismissed
+// layers or lower view controllers show through as faint ghosting. Keep their base surfaces opaque black.
 %hook _TtC21Settings_PlatformImpl26SettingsListViewController
 - (void)viewDidLayoutSubviews {
     %orig;
-    for (UIView *sub in ((UIViewController *)self).view.subviews) {
+    UIView *v = ((UIViewController *)self).viewIfLoaded;
+    if (v && ![v.backgroundColor isEqual:UIColor.blackColor]) v.backgroundColor = UIColor.blackColor;
+    for (UIView *sub in v.subviews) {
         if ([sub isKindOfClass:UICollectionView.class]) sub.backgroundColor = UIColor.blackColor;
+    }
+}
+%end
+
+%hook _TtC19Home_FunkisPageImpl20FunkisViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *v = ((UIViewController *)self).viewIfLoaded;
+    if (v && ![v.backgroundColor isEqual:UIColor.blackColor]) v.backgroundColor = UIColor.blackColor;
+    for (UIView *sub in v.subviews) {
+        if ([sub isKindOfClass:UICollectionView.class] && ![sub.backgroundColor isEqual:UIColor.blackColor]) {
+            sub.backgroundColor = UIColor.blackColor;
+        }
     }
 }
 %end

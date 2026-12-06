@@ -64,6 +64,11 @@ static void hairline(UIView *cell, UIView *thumb) {
 }
 
 static void style(UIView *cell) {
+    if (![cell.backgroundColor isEqual:UIColor.blackColor]) cell.backgroundColor = UIColor.blackColor;
+    if ([cell isKindOfClass:UICollectionViewCell.class]) {
+        UIView *cv = ((UICollectionViewCell *)cell).contentView;
+        if (![cv.backgroundColor isEqual:UIColor.blackColor]) cv.backgroundColor = UIColor.blackColor;
+    }
     UIView *thumb = SGRFindByIdentifier(cell, @"Artwork.Row.Library", &kThumbKey);
     if (thumb) roundCorners(thumb, SGRRadiusThumb);
     else roundCorners(SGRFindByIdentifier(cell, @"Components.UI.CardLibrary.Artwork", &kCoverKey), SGRRadiusCover);
@@ -79,6 +84,19 @@ static void style(UIView *cell) {
 }
 
 %hook _TtC21YourLibrary_CommonKit47YourLibrarySwipeableCollectionViewCellContainer
+- (void)prepareForReuse {
+    %orig;
+    UIView *cell = (UIView *)self;
+    CALayer *line = objc_getAssociatedObject(cell, &kLineKey);
+    if (line) {
+        [line removeFromSuperlayer];
+        objc_setAssociatedObject(cell, &kLineKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(cell, &kThumbKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(cell, &kCoverKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    cell.backgroundColor = UIColor.blackColor;
+}
+
 - (void)layoutSubviews {
     %orig;
     style((UIView *)self);

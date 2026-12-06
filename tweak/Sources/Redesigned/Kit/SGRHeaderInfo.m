@@ -99,10 +99,11 @@ static BOOL setText(UILabel *label, NSString *text) {
 }
 
 - (void)showTitleLogo:(UIImage *)logo {
-    if (_titleLogo.image == logo) return;
-    _titleLogo.image = logo;
-    _titleLogo.hidden = (logo == nil);
-    _title.hidden = (logo != nil) || (_title.text.length == 0);
+    // Artist logo image replacement disabled so artist titles always render crisp text without broken boxes.
+    (void)logo;
+    _titleLogo.image = nil;
+    _titleLogo.hidden = YES;
+    _title.hidden = (_title.text.length == 0);
     [self setNeedsLayout];
 }
 

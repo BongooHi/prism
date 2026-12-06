@@ -31,12 +31,10 @@ static NSString *const kLyricsSymbol = @"quote.bubble", *const kLyricsSymbolOpen
 static const CGFloat kLeading = 0.2, kMiddle = 0.5, kTrailing = 0.8;
 static const CGFloat kGlyphMaxWidth = 30;
 
-// Issue #54: Spotify ends its bottom stack well above the home indicator, so the footer row sits
-// elevated and the playback controls crowd the scrubber. Pull the footer closer to the home
-// indicator (middle kRowAboveSafeArea above safeAreaInsets.bottom) and let the controls follow so
-// the vertical rhythm matches Apple Music.
-static const CGFloat kRowAboveSafeArea = 12, kRowMinBottom = 26;
-static const CGFloat kControlsShare = 0.42;
+// Rebalance vertical rhythm on Now Playing: pull the bottom utility row cleanly above the home indicator
+// and let the transport controls follow with generous separation below the scrub bar & audio quality badge.
+static const CGFloat kRowAboveSafeArea = 10, kRowMinBottom = 24;
+static const CGFloat kControlsShare = 0.56;
 
 static char kConnectKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph, *sg_queueGlyph;

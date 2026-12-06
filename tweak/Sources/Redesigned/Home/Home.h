@@ -28,6 +28,7 @@ BOOL SGRHomeSectionCollapsed(UIView *cell);
 
 // Styles a shortcut tile (id=Shortcut.Card.Home) and keeps its picture in step with its cover (HomeTiles.m).
 void SGRHomeStyleTile(UIView *tile);
+void SGRHomeClearTile(UIView *tile);
 
 // FLEX builds only (HomePerf.x): a hook takes the time as it starts and hands it back as it ends; outside
 // a FLEX build Begin returns 0 and End does nothing.

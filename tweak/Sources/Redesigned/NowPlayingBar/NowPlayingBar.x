@@ -76,6 +76,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
 @implementation SGRAppleMiniBar {
     UIVisualEffectView *_glassView;
+    UIView *_glassFill;
     UIImageView *_artworkView;
     UIView *_textWrap;
     CAGradientLayer *_textFadeMask;
@@ -91,12 +92,23 @@ static void triggerSpotifyBarOpen(UIView *root) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
 
-    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    UIVisualEffect *effect = SGGlassEffect();
+    if ([effect respondsToSelector:@selector(setTintColor:)]) {
+        [(id)effect setTintColor:[UIColor colorWithWhite:0.14 alpha:0.38]];
+    }
+    _glassView = [[UIVisualEffectView alloc] initWithEffect:effect];
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _glassView.userInteractionEnabled = NO;
     _glassView.layer.zPosition = -1;
     SGShapeGlass(_glassView, 24, YES);
     [self addSubview:_glassView];
+
+    _glassFill = [UIView new];
+    _glassFill.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.48];
+    _glassFill.layer.cornerCurve = kCACornerCurveContinuous;
+    _glassFill.clipsToBounds = YES;
+    _glassFill.userInteractionEnabled = NO;
+    [_glassView.contentView addSubview:_glassFill];
 
     _artworkView = [UIImageView new];
     _artworkView.contentMode = UIViewContentModeScaleAspectFill;
@@ -234,6 +246,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
     CGFloat r = b.size.height / 2.0;
     _glassView.frame = b;
     SGShapeGlass(_glassView, r, YES);
+    _glassFill.frame = _glassView.contentView.bounds;
+    _glassFill.layer.cornerRadius = r;
 
     CGFloat artSide = _compact ? 30.0 : 34.0;
     CGFloat artX = _compact ? 8.0 : 7.0;
@@ -392,11 +406,16 @@ static void styleNowPlayingBar(UIViewController *container) {
     if (appleStyle) {
         container.view.layer.backgroundColor = NULL;
         if (bar != container.view) {
-            bar.alpha = 0.01;
+            if (bar.alpha != 0.0) bar.alpha = 0.0;
+            if (!bar.layer.mask) bar.layer.mask = [CALayer layer];
             bar.userInteractionEnabled = NO;
+            bar.accessibilityElementsHidden = YES;
         }
         UIVisualEffectView *oldGlass = objc_getAssociatedObject(container.view, &kGlassKey);
-        if (oldGlass) oldGlass.hidden = YES;
+        if (oldGlass) {
+            [oldGlass removeFromSuperview];
+            objc_setAssociatedObject(container.view, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
 
         BOOL created = NO;
         if (!mini) {
@@ -420,10 +439,15 @@ static void styleNowPlayingBar(UIViewController *container) {
     }
 
     // Spotify Classic glass bar style
-    if (mini) mini.hidden = YES;
+    if (mini) {
+        mini.hidden = YES;
+        [mini removeFromSuperview];
+    }
     if (bar != container.view) {
+        if (bar.layer.mask) bar.layer.mask = nil;
         bar.alpha = 1.0;
         bar.userInteractionEnabled = YES;
+        bar.accessibilityElementsHidden = NO;
     }
     UIView *card = sgr_nowPlayingCard;
     if (!card || !SGIsInside(card, bar)) card = sgr_nowPlayingCard = detectColoredCard(bar);

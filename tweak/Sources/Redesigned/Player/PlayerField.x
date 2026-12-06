@@ -69,11 +69,32 @@ static SGRArtworkField *fieldIn(UIView *plane) {
 }
 
 %hook _TtC21NowPlaying_ScrollImpl27NPVBackgroundViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    UIView *plane = ((UIViewController *)self).viewIfLoaded;
+    SGRArtworkField *field = plane ? objc_getAssociatedObject(plane, &kFieldKey) : nil;
+    if (field) {
+        field.hidden = NO;
+        if (field.superview != plane) [plane addSubview:field];
+    }
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    UIView *plane = ((UIViewController *)self).viewIfLoaded;
+    SGRArtworkField *field = plane ? objc_getAssociatedObject(plane, &kFieldKey) : nil;
+    if (field) {
+        field.hidden = YES;
+        [field removeFromSuperview];
+    }
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *plane = ((UIViewController *)self).viewIfLoaded;
-    if (!plane || plane.bounds.size.height < 200) return;
+    if (!plane || !plane.window || plane.bounds.size.height < 200) return;
     SGRArtworkField *field = fieldIn(plane);
+    field.hidden = NO;
     sg_field = field;
     if (field.superview != plane) [plane addSubview:field];
     else if (plane.subviews.lastObject != field) [plane bringSubviewToFront:field];

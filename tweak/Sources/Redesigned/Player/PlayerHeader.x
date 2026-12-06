@@ -7,8 +7,21 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey, kMaxWidthKey;
 static __weak UIView *sg_nativeMoreButton;
+
+static void applyMaxWidthConstraint(UIView *view, CGFloat maxWidth) {
+    if (!view || maxWidth < 40.0) return;
+    NSLayoutConstraint *c = objc_getAssociatedObject(view, &kMaxWidthKey);
+    if (!c) {
+        c = [view.widthAnchor constraintLessThanOrEqualToConstant:maxWidth];
+        c.priority = UILayoutPriorityRequired - 1;
+        c.active = YES;
+        objc_setAssociatedObject(view, &kMaxWidthKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (fabs(c.constant - maxWidth) > 0.5) {
+        c.constant = maxWidth;
+    }
+}
 
 static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
     if (SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) return;
@@ -20,7 +33,18 @@ static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
     }
     if (!element || element.bounds.size.height < 1) return;
     CGFloat elemLeft = SGFrameIn(element, host).origin.x;
-    CGFloat allowed = MAX(40.0, rightLimit - 12.0 - elemLeft);
+    // Leave at least 14pt clear breathing room before the Liked checkmark button.
+    CGFloat allowed = MAX(60.0, rightLimit - 14.0 - elemLeft);
+    applyMaxWidthConstraint(element, allowed);
+    element.clipsToBounds = YES;
+    SGForEachView(element, ^(UIView *v) {
+        if ([v isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)v;
+            lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+            lbl.numberOfLines = 1;
+            applyMaxWidthConstraint(lbl, allowed);
+        }
+    });
     if (allowed >= element.bounds.size.width - 0.5) {
         element.layer.mask = nil;
         return;
@@ -33,7 +57,7 @@ static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
         mask.endPoint = CGPointMake(1, 0.5);
         element.layer.mask = mask;
     }
-    CGFloat fade = MIN(22.0, allowed);
+    CGFloat fade = MIN(16.0, allowed);
     CGRect frame = CGRectMake(0, 0, allowed, element.bounds.size.height);
     if (CGRectEqualToRect(frame, mask.frame)) return;
     [CATransaction begin];
@@ -67,16 +91,18 @@ static void styleTopGrabber(UIViewController *unit) {
     }
     UIView *close = SGRFindByIdentifier(host, @"now-playing-minimize-button", &kCloseKey);
 
-    // Conceal Spotify's top header row (chevron, context title, top-right ⋯) cleanly so only Apple Music's
-    // centered pull-down grabber sits at the top of Now Playing.
+    // Conceal Spotify's top header row (chevron, context title, top-right ⋯) with zero alpha + empty mask
+    // so nothing ghosts behind the top pull-down grabber.
     for (UIView *sub in host.subviews) {
         if (sub == objc_getAssociatedObject(host, &kGrabberKey)) continue;
-        if (sub.alpha > 0.01) sub.alpha = 0.01;
+        if (sub.alpha != 0.0) sub.alpha = 0.0;
+        if (!sub.layer.mask) sub.layer.mask = [CALayer layer];
         sub.userInteractionEnabled = NO;
         sub.accessibilityElementsHidden = YES;
     }
     if (close) {
-        close.alpha = 0.01;
+        close.alpha = 0.0;
+        if (!close.layer.mask) close.layer.mask = [CALayer layer];
         close.userInteractionEnabled = NO;
     }
 
@@ -92,7 +118,7 @@ static void styleTopGrabber(UIViewController *unit) {
     if (grabber.superview != host) [host addSubview:grabber];
     grabber.alpha = 1.0;
     CGFloat w = host.bounds.size.width;
-    CGRect gFrame = CGRectMake(round((w - 38.0) / 2.0), 8.0, 38.0, 5.0);
+    CGRect gFrame = CGRectMake(round((w - 38.0) / 2.0), 6.0, 38.0, 5.0);
     if (!CGRectEqualToRect(grabber.frame, gFrame)) grabber.frame = gFrame;
 }
 

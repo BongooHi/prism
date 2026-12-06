@@ -289,15 +289,45 @@ static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL act
     return [UIImage systemImageNamed:sym withConfiguration:cfg];
 }
 
+static UIVisualEffect *fullFillGlassEffect(void) {
+    UIVisualEffect *effect = SGGlassEffect();
+    if ([effect respondsToSelector:@selector(setTintColor:)]) {
+        [(id)effect setTintColor:[UIColor colorWithWhite:0.15 alpha:0.42]];
+    }
+    return effect;
+}
+
+static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
+    UIView *fill = [UIView new];
+    fill.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.52];
+    fill.layer.cornerCurve = kCACornerCurveContinuous;
+    fill.clipsToBounds = YES;
+    fill.userInteractionEnabled = NO;
+    CAGradientLayer *sheen = [CAGradientLayer layer];
+    sheen.colors = @[
+        (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.06].CGColor,
+    ];
+    sheen.locations = @[@0.0, @0.45, @1.0];
+    [fill.layer addSublayer:sheen];
+    if (outSheen) *outSheen = sheen;
+    return fill;
+}
+
 @implementation SGRAppleTabBar {
     UIView *_leftPill;
     UIVisualEffectView *_leftGlass;
+    UIView *_leftFill;
+    CAGradientLayer *_leftSheen;
     UIView *_leftLens;
     NSMutableArray<UIControl *> *_leftSlots;
     NSMutableArray<UIImageView *> *_leftIcons;
 
     UIControl *_rightCircle;
     UIVisualEffectView *_rightGlass;
+    UIView *_rightFill;
+    CAGradientLayer *_rightSheen;
     UIView *_rightLens;
     UIImageView *_rightIcon;
 
@@ -326,13 +356,18 @@ static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL act
     _leftPill.clipsToBounds = NO;
     [self addSubview:_leftPill];
 
-    _leftGlass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _leftGlass = [[UIVisualEffectView alloc] initWithEffect:fullFillGlassEffect()];
     _leftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     SGShapeGlass(_leftGlass, kAppleExpandedH / 2.0, YES);
     [_leftPill addSubview:_leftGlass];
 
+    CAGradientLayer *ls = nil;
+    _leftFill = makeGlassInnerFill(&ls);
+    _leftSheen = ls;
+    [_leftGlass.contentView addSubview:_leftFill];
+
     _leftLens = [UIView new];
-    _leftLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+    _leftLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     _leftLens.layer.cornerCurve = kCACornerCurveContinuous;
     _leftLens.userInteractionEnabled = NO;
     [_leftGlass.contentView addSubview:_leftLens];
@@ -343,11 +378,16 @@ static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL act
     [_rightCircle addTarget:self action:@selector(rightCircleTapped) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_rightCircle];
 
-    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:fullFillGlassEffect()];
     _rightGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _rightGlass.userInteractionEnabled = NO;
     SGShapeGlass(_rightGlass, kAppleExpandedH / 2.0, YES);
     [_rightCircle addSubview:_rightGlass];
+
+    CAGradientLayer *rs = nil;
+    _rightFill = makeGlassInnerFill(&rs);
+    _rightSheen = rs;
+    [_rightGlass.contentView addSubview:_rightFill];
 
     _rightLens = [UIView new];
     _rightLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
@@ -551,6 +591,12 @@ static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL act
     _leftPill.frame = leftFrame;
     _leftGlass.frame = _leftPill.bounds;
     SGShapeGlass(_leftGlass, leftFrame.size.height / 2.0, YES);
+    _leftFill.frame = _leftGlass.contentView.bounds;
+    _leftFill.layer.cornerRadius = leftFrame.size.height / 2.0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _leftSheen.frame = _leftFill.bounds;
+    [CATransaction commit];
 
     NSUInteger activeLeftPos = NSNotFound;
     for (NSUInteger i = 0; i < _leftSourceIndices.count; i++) {
@@ -602,6 +648,12 @@ static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL act
     _rightCircle.frame = rightFrame;
     _rightGlass.frame = _rightCircle.bounds;
     SGShapeGlass(_rightGlass, rightSide / 2.0, YES);
+    _rightFill.frame = _rightGlass.contentView.bounds;
+    _rightFill.layer.cornerRadius = rightSide / 2.0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _rightSheen.frame = _rightFill.bounds;
+    [CATransaction commit];
 
     _rightIcon.bounds = CGRectMake(0, 0, 23.0, 23.0);
     _rightIcon.center = CGPointMake(rightSide / 2.0, rightSide / 2.0);

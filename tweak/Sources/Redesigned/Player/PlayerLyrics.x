@@ -53,7 +53,7 @@ typedef NS_ENUM(NSInteger, SGRPlayerOverlayMode) {
     SGRPlayerOverlayQueue = 2,
 };
 
-static char kOverlayKey, kPlateKey, kTitleKey;
+static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey;
 static SGRPlayerOverlayMode sg_mode;
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
 static __weak UIView *sg_host;              // SPTNowPlayingView
@@ -253,17 +253,20 @@ static void placeTitleRow(SGRLyricsLayout l) {
     if (!info) return;
     [SGRowIn(info) layoutIfNeeded];
     BOOL open = isAnyOverlayOpen();
-    CGFloat lift = open ? l.lift : 0, shift = open ? l.shift : 0;
+    // When closed, lift the title/artist row gently (-8pt) for breathing room above the scrub bar.
+    CGFloat lift = open ? l.lift : -8.0, shift = open ? l.shift : 0;
     CGAffineTransform rise = CGAffineTransformMakeTranslation(0, round(lift));
     if (!CGAffineTransformEqualToTransform(info.transform, rise)) info.transform = rise;
     UIView *title = sg_titleElement;
     if (!title) return;
     CGAffineTransform slide = CGAffineTransformMakeTranslation(round(shift), 0);
     if (!CGAffineTransformEqualToTransform(title.transform, slide)) title.transform = slide;
-    // Closed it reaches as far as Spotify meant it to; moved, only as far as the controls it moved towards.
-    CGFloat room = CGFLOAT_MAX;
-    if (open) room = trailingEdgeIn(info) - kTitleGap - (CGRectGetMinX(untransformed(title, info)) + shift);
-    clipTitle(title, room);
+    // Only apply overlay-specific clipping while Lyrics/Queue is open; when closed, leave PlayerHeader.x's
+    // trailing truncation/mask intact so long titles never collide with the Liked checkmark button.
+    if (open) {
+        CGFloat room = trailingEdgeIn(info) - kTitleGap - (CGRectGetMinX(untransformed(title, info)) + shift);
+        clipTitle(title, room);
+    }
 }
 
 #pragma mark - opening and closing
@@ -377,7 +380,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         overlay.thumb.transform = willOpen ? away : CGAffineTransformIdentity;
         overlay.cover.layer.cornerRadius = thumbRadius(l, willOpen);
         placeTitleRow(l);
-        sg_floating.viewIfLoaded.alpha = willOpen ? 0 : 1;
+        sg_floating.viewIfLoaded.alpha = 0;
     };
     void (^show)(void) = ^{
         overlay.stage.alpha = willOpen ? 1 : 0;
@@ -421,6 +424,30 @@ void SGRPlayerToggleQueue(void) {
     }
 }
 
+static void suppressFloatingChips(UIView *view) {
+    if (!view) return;
+    if (view.alpha != 0) view.alpha = 0;
+    if (!view.hidden) view.hidden = YES;
+    view.userInteractionEnabled = NO;
+    view.accessibilityElementsHidden = YES;
+    NSLayoutConstraint *zeroH = objc_getAssociatedObject(view, &kFloatZeroHKey);
+    for (NSLayoutConstraint *c in view.constraints) {
+        if (c == zeroH) continue;
+        if (c.firstItem == view && c.secondItem == nil && c.firstAttribute == NSLayoutAttributeHeight) {
+            if (c.relation == NSLayoutRelationEqual) c.constant = 0;
+            else c.active = NO;
+        }
+    }
+    if (!zeroH) {
+        zeroH = [view.heightAnchor constraintEqualToConstant:0];
+        zeroH.priority = UILayoutPriorityRequired - 1;
+        zeroH.active = YES;
+        objc_setAssociatedObject(view, &kFloatZeroHKey, zeroH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!zeroH.active) {
+        zeroH.active = YES;
+    }
+}
+
 // A layout pass, a new track or a turn of the phone: the state is put back where it belongs without
 // animating, since the frames it is measured from have just changed.
 static void replace(void) {
@@ -430,7 +457,7 @@ static void replace(void) {
     BOOL open = isAnyOverlayOpen();
     if (open && !l.ok) return;
     placeTitleRow(l);
-    sg_floating.viewIfLoaded.alpha = open ? 0 : 1;
+    suppressFloatingChips(sg_floating.viewIfLoaded);
     if (!open) return;
     SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
     if (!overlay.superview) return;
@@ -500,13 +527,13 @@ static void replace(void) {
 }
 %end
 
-// The chips over the title (Switch to video and whatever else a track brings) sit in the middle of the
-// room the lines take, so they go while the lines are up. The row keeps its height: the rest of the
-// bottom stack stays where it was, which is the whole point of lifting only the title out of it.
+// Permanently hide Spotify's "Switch to video" pill button & collapse its height to 0pt so it never
+// clutters above the track title.
 %hook _TtC20NowPlaying_ModesImpl20FloatingElementsUnit
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_floating = (UIViewController *)self;
+    suppressFloatingChips(((UIViewController *)self).viewIfLoaded);
     replace();
 }
 %end
