@@ -31,12 +31,13 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 - (void)animateSelectionSpring;
 @end
 
-@interface SGRAppleTabBar : UIView
+@interface SGRAppleTabBar : UIView <UITabBarDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *stockBar;
 @property (nonatomic) BOOL scrollCollapsed;
 - (void)syncWithSources:(NSArray<UIView *> *)sources items:(NSArray<UITabBarItem *> *)items selectedIndex:(NSUInteger)selectedIndex;
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated;
 - (CGRect)compactCenterSlot;
+- (CGFloat)expandedHorizontalInset;
 @end
 
 static __weak SGRAppleTabBar *sg_liveAppleBar;
@@ -268,96 +269,91 @@ static void forwardTap(UIView *item) {
 
 @end
 
-#pragma mark - Apple Music split Liquid Glass tab bar (expanded pill + right circle <-> 46pt morph)
+#pragma mark - Apple Music split Liquid Glass tab bar (real iOS 26 UITabBar + detached interactive glass circle)
 
-static const CGFloat kAppleMargin = 16.0;
-static const CGFloat kAppleExpandedH = 54.0;
-static const CGFloat kAppleCompactH = 46.0;
+static const CGFloat kAppleCompactMargin = 16.0;
+static const CGFloat kAppleCompactH = 48.0;
 static const CGFloat kAppleCompactGap = 10.0;
+static const CGFloat kAppleFallbackMargin = 20.0;
+static const CGFloat kAppleFallbackSide = 62.0;
 
 static UIImage *fallbackSymbolForTab(NSString *title, NSUInteger index, BOOL active) {
     NSString *t = title.lowercaseString ?: @"";
     NSString *sym = active ? @"house.fill" : @"house";
     if ([t containsString:@"search"]) sym = @"magnifyingglass";
     else if ([t containsString:@"library"]) sym = active ? @"books.vertical.fill" : @"books.vertical";
-    else if ([t containsString:@"create"]) sym = @"plus";
     else if ([t containsString:@"home"]) sym = active ? @"house.fill" : @"house";
     else if (index == 1) sym = @"magnifyingglass";
-    else if (index == 2) sym = active ? @"books.vertical.fill" : @"books.vertical";
-    else if (index >= 3) sym = @"plus";
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold];
-    return [UIImage systemImageNamed:sym withConfiguration:cfg];
+    else if (index >= 2) sym = active ? @"books.vertical.fill" : @"books.vertical";
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+    return [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
-static UIVisualEffect *fullFillGlassEffect(void) {
-    UIVisualEffect *effect = SGGlassEffect();
-    if ([effect respondsToSelector:@selector(setTintColor:)]) {
-        [(id)effect setTintColor:[UIColor colorWithWhite:0.15 alpha:0.42]];
+static BOOL isCreateTab(UIView *source) {
+    if (!source) return NO;
+    __block BOOL found = [NSStringFromClass(source.class) containsString:@"CreateMenu"];
+    if (!found) {
+        SGForEachView(source, ^(UIView *v) {
+            if (!found && [NSStringFromClass(v.class) containsString:@"CreateMenu"]) found = YES;
+        });
     }
-    return effect;
+    if (found) return YES;
+    NSString *t = labelIn(source).text.lowercaseString ?: @"";
+    return [t isEqualToString:@"create"];
 }
 
-static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
-    UIView *fill = [UIView new];
-    fill.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.52];
-    fill.layer.cornerCurve = kCACornerCurveContinuous;
-    fill.clipsToBounds = YES;
-    fill.userInteractionEnabled = NO;
-    CAGradientLayer *sheen = [CAGradientLayer layer];
-    sheen.colors = @[
-        (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.06].CGColor,
-    ];
-    sheen.locations = @[@0.0, @0.45, @1.0];
-    [fill.layer addSublayer:sheen];
-    if (outSheen) *outSheen = sheen;
-    return fill;
+static BOOL isLibraryTab(UIView *source) {
+    if (!source) return NO;
+    NSString *t = labelIn(source).text.lowercaseString ?: @"";
+    if ([t containsString:@"library"]) return YES;
+    UIView *live = iconIn(source);
+    id icon = live ? encoreIconOf(live) : nil;
+    NSString *name = [icon respondsToSelector:@selector(name)] ? [[icon name] lowercaseString] : nil;
+    return name.length && ([name containsString:@"collection"] || [name containsString:@"library"]);
 }
 
-static UIColor *brightActiveTabColor(void) {
-    UIColor *accent = SGRAccent();
-    CGFloat h = 0, s = 0, b = 0, a = 1;
-    if ([accent getHue:&h saturation:&s brightness:&b alpha:&a]) {
-        return [UIColor colorWithHue:h saturation:s brightness:MAX(0.95, b) alpha:1.0];
-    }
-    return UIColor.whiteColor;
-}
-
-static UIVisualEffectView *makeBackdropBlur(void) {
-    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
-    blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    blur.layer.cornerCurve = kCACornerCurveContinuous;
-    blur.clipsToBounds = YES;
-    blur.userInteractionEnabled = NO;
-    return blur;
+static UIView *findPlatterIn(UIView *view) {
+    if (!view) return nil;
+    __block UIView *found = nil;
+    SGForEachView(view, ^(UIView *v) {
+        if (found || v.hidden || v.alpha < 0.01) return;
+        if ([NSStringFromClass(v.class) hasSuffix:@"PlatterView"] && v.bounds.size.width >= 40.0 && v.bounds.size.height >= 40.0) {
+            found = v;
+        }
+    });
+    return found;
 }
 
 @implementation SGRAppleTabBar {
-    UIView *_leftPill;
-    UIVisualEffectView *_leftBlur;
-    UIVisualEffectView *_leftGlass;
-    UIView *_leftFill;
-    CAGradientLayer *_leftSheen;
-    UIView *_leftLens;
-    NSMutableArray<UIControl *> *_leftSlots;
-    NSMutableArray<UIImageView *> *_leftIcons;
+    // Distinct soft frosted blur + dark gradient behind the bottom chrome (strictly behind glass pills,
+    // zPosition <= -10 so BarTransition.x never mistakes it for a glass platter).
+    UIView *_bottomScrim;
+    CAGradientLayer *_bottomScrimGrad;
+    UIVisualEffectView *_bottomBlur;
+    CAGradientLayer *_bottomBlurMask;
 
-    UIControl *_rightCircle;
-    UIVisualEffectView *_rightBlur;
+    // Real iOS 26 UITabBar for the left pill (Home + Search) — natively renders Apple's interactive
+    // expanding chromatic-dispersion Liquid Glass refracting loupe on press-and-drag.
+    UITabBar *_leftTabBar;
+    UILongPressGestureRecognizer *_homeHold;
+
+    // Detached right interactive Liquid Glass circle (Your Library) aligned to the live PlatterView.
+    UIView *_rightCircle;
     UIVisualEffectView *_rightGlass;
-    UIView *_rightFill;
-    CAGradientLayer *_rightSheen;
-    UIView *_rightLens;
     UIImageView *_rightIcon;
 
+    // Scroll-collapse 48pt left interactive Liquid Glass circle (takes over from _leftTabBar on scroll).
+    UIView *_compactLeftCircle;
+    UIVisualEffectView *_compactLeftGlass;
+    UIImageView *_compactLeftIcon;
+
     NSArray<UIView *> *_sources;
-    NSArray<UITabBarItem *> *_items;
+    NSArray<UITabBarItem *> *_sourceItems;
     NSMutableArray<NSNumber *> *_leftSourceIndices;
     NSUInteger _rightSourceIndex;
     NSUInteger _selectedSourceIndex;
+    CGRect _cachedPlatterRect;
     UIViewPropertyAnimator *_morphAnim;
-    UIViewPropertyAnimator *_lensAnim;
     BOOL _holdingHome;
 }
 
@@ -365,188 +361,306 @@ static UIVisualEffectView *makeBackdropBlur(void) {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
-    _leftSlots = [NSMutableArray array];
-    _leftIcons = [NSMutableArray array];
     _leftSourceIndices = [NSMutableArray array];
     _rightSourceIndex = NSNotFound;
     _selectedSourceIndex = 0;
+    _cachedPlatterRect = CGRectNull;
 
-    // Left Liquid Glass pill: full-bounds SystemChromeMaterialDark blur at index 0 for genuine frosted blur
-    // across 100% of the pill interior, topped by iOS 26 Liquid Glass rim + lens strictly below tab icons.
-    _leftPill = [UIView new];
-    _leftPill.clipsToBounds = NO;
-    [self addSubview:_leftPill];
+    // 1) Subtle dark scrim + distinct frosted blur backdrop behind the bottom buttons.
+    _bottomScrim = [UIView new];
+    _bottomScrim.userInteractionEnabled = NO;
+    _bottomScrim.layer.zPosition = -11;
+    _bottomScrimGrad = [CAGradientLayer layer];
+    _bottomScrimGrad.colors = @[
+        (id)[UIColor colorWithWhite:0.0 alpha:0.08].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.34].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.62].CGColor,
+    ];
+    _bottomScrimGrad.locations = @[@0.0, @0.50, @1.0];
+    [_bottomScrim.layer addSublayer:_bottomScrimGrad];
+    [self addSubview:_bottomScrim];
 
-    _leftBlur = makeBackdropBlur();
-    [_leftPill insertSubview:_leftBlur atIndex:0];
+    _bottomBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    _bottomBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _bottomBlur.userInteractionEnabled = NO;
+    _bottomBlur.layer.zPosition = -10;
+    _bottomBlurMask = [CAGradientLayer layer];
+    _bottomBlurMask.colors = @[
+        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+    ];
+    _bottomBlur.layer.mask = _bottomBlurMask;
+    [self addSubview:_bottomBlur];
 
-    _leftGlass = [[UIVisualEffectView alloc] initWithEffect:fullFillGlassEffect()];
-    _leftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    SGShapeGlass(_leftGlass, kAppleExpandedH / 2.0, YES);
-    [_leftPill addSubview:_leftGlass];
+    // 2) Real Apple iOS 26 UITabBar for the left capsule (Home + Search, icon-only).
+    _leftTabBar = [[UITabBar alloc] initWithFrame:CGRectZero];
+    _leftTabBar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _leftTabBar.delegate = self;
+    _leftTabBar.tintColor = SGRAccent();
+    _leftTabBar.unselectedItemTintColor = UIColor.whiteColor;
+    _leftTabBar.clipsToBounds = NO;
+    _homeHold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(homeHeld:)];
+    _homeHold.minimumPressDuration = 0.85;
+    _homeHold.allowableMovement = 8.0;
+    _homeHold.delegate = self;
+    [_leftTabBar addGestureRecognizer:_homeHold];
+    [self addSubview:_leftTabBar];
 
-    CAGradientLayer *ls = nil;
-    _leftFill = makeGlassInnerFill(&ls);
-    _leftFill.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
-    _leftFill.layer.zPosition = 0;
-    _leftSheen = ls;
-    [_leftGlass.contentView addSubview:_leftFill];
+    // 3) Compact left interactive Liquid Glass circle (shown only during scroll collapse).
+    _compactLeftCircle = [UIView new];
+    _compactLeftCircle.clipsToBounds = NO;
+    _compactLeftCircle.alpha = 0.0;
+    _compactLeftCircle.userInteractionEnabled = NO;
+    [self addSubview:_compactLeftCircle];
 
-    _leftLens = [UIView new];
-    _leftLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
-    _leftLens.layer.cornerCurve = kCACornerCurveContinuous;
-    _leftLens.layer.zPosition = 1;
-    _leftLens.userInteractionEnabled = NO;
-    [_leftGlass.contentView addSubview:_leftLens];
+    _compactLeftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _compactLeftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _compactLeftGlass.userInteractionEnabled = YES;
+    SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
+    [_compactLeftCircle addSubview:_compactLeftGlass];
 
-    // Right detached Liquid Glass circle (Library / trailing tab) with matching full-bounds blur.
-    _rightCircle = [UIControl new];
+    _compactLeftIcon = [UIImageView new];
+    _compactLeftIcon.contentMode = UIViewContentModeScaleAspectFit;
+    _compactLeftIcon.userInteractionEnabled = NO;
+    [_compactLeftGlass.contentView addSubview:_compactLeftIcon];
+
+    UITapGestureRecognizer *compactLeftTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(compactLeftTapped)];
+    compactLeftTap.cancelsTouchesInView = NO;
+    [_compactLeftGlass addGestureRecognizer:compactLeftTap];
+
+    // 4) Detached right interactive Liquid Glass circle (Your Library).
+    _rightCircle = [UIView new];
     _rightCircle.clipsToBounds = NO;
-    [_rightCircle addTarget:self action:@selector(rightCircleTapped) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_rightCircle];
 
-    _rightBlur = makeBackdropBlur();
-    [_rightCircle insertSubview:_rightBlur atIndex:0];
-
-    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:fullFillGlassEffect()];
+    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
     _rightGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _rightGlass.userInteractionEnabled = NO;
-    SGShapeGlass(_rightGlass, kAppleExpandedH / 2.0, YES);
+    _rightGlass.userInteractionEnabled = YES;
+    SGShapeGlass(_rightGlass, kAppleFallbackSide / 2.0, YES);
     [_rightCircle addSubview:_rightGlass];
-
-    CAGradientLayer *rs = nil;
-    _rightFill = makeGlassInnerFill(&rs);
-    _rightFill.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
-    _rightFill.layer.zPosition = 0;
-    _rightSheen = rs;
-    [_rightGlass.contentView addSubview:_rightFill];
-
-    _rightLens = [UIView new];
-    _rightLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
-    _rightLens.layer.zPosition = 1;
-    _rightLens.userInteractionEnabled = NO;
-    [_rightGlass.contentView addSubview:_rightLens];
 
     _rightIcon = [UIImageView new];
     _rightIcon.contentMode = UIViewContentModeScaleAspectFit;
-    _rightIcon.layer.zPosition = 2;
     _rightIcon.userInteractionEnabled = NO;
     [_rightGlass.contentView addSubview:_rightIcon];
+
+    UITapGestureRecognizer *rightTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(rightCircleTapped)];
+    rightTap.cancelsTouchesInView = NO;
+    [_rightGlass addGestureRecognizer:rightTap];
 
     return self;
 }
 
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    return hit == self ? nil : hit;
+- (CGRect)resolvedPlatterRect {
+    if (!_scrollCollapsed) {
+        UIView *platter = findPlatterIn(_leftTabBar);
+        if (platter) {
+            CGRect r = [self convertRect:platter.bounds fromView:platter];
+            // Only cache resting platter geometry (not enlarged mid-loupe distortion frames).
+            if (r.size.height >= 48.0 && r.size.height <= 68.0 && r.origin.x >= 8.0 && r.origin.x <= 34.0) {
+                _cachedPlatterRect = r;
+            }
+        }
+    }
+    if (!CGRectIsNull(_cachedPlatterRect)) return _cachedPlatterRect;
+    CGFloat safeBottom = self.superview ? self.superview.safeAreaInsets.bottom : self.safeAreaInsets.bottom;
+    CGFloat y = MAX(0.0, round(self.bounds.size.height - safeBottom - kAppleFallbackSide - 2.0));
+    CGFloat leftW = MAX(140.0, _leftTabBar.bounds.size.width - kAppleFallbackMargin * 2.0);
+    return CGRectMake(kAppleFallbackMargin, y, leftW, kAppleFallbackSide);
 }
 
-- (CGFloat)expandedY {
-    CGFloat safeBottom = self.superview ? self.superview.safeAreaInsets.bottom : self.safeAreaInsets.bottom;
-    return MAX(4.0, round(self.bounds.size.height - safeBottom - kAppleExpandedH - 2.0));
+- (CGFloat)expandedHorizontalInset {
+    CGRect p = [self resolvedPlatterRect];
+    return (p.origin.x >= 10.0 && p.origin.x <= 34.0) ? round(p.origin.x) : kAppleFallbackMargin;
 }
 
 - (CGFloat)compactY {
-    return round([self expandedY] + (kAppleExpandedH - kAppleCompactH) / 2.0);
+    CGRect p = [self resolvedPlatterRect];
+    return round(p.origin.y + (p.size.height - kAppleCompactH) / 2.0);
 }
 
 - (CGRect)compactCenterSlot {
     CGFloat w = self.bounds.size.width;
-    CGFloat leftEdge = kAppleMargin + kAppleCompactH + kAppleCompactGap;
+    CGFloat leftEdge = kAppleCompactMargin + kAppleCompactH + kAppleCompactGap;
     CGFloat slotW = MAX(120.0, w - leftEdge * 2.0);
     return CGRectMake(leftEdge, [self compactY], slotW, kAppleCompactH);
 }
 
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (!hit || hit == self || hit == _bottomBlur || hit == _bottomScrim) return nil;
+    // Pass touches in the empty transparent area of _leftTabBar outside its glass platter through to the page.
+    if (!_scrollCollapsed && hit == _leftTabBar) {
+        CGRect platter = [self resolvedPlatterRect];
+        if (!CGRectContainsPoint(CGRectInset(platter, -6.0, -6.0), point)) return nil;
+    }
+    return hit;
+}
+
 - (UIImage *)iconForSourceIndex:(NSUInteger)srcIdx active:(BOOL)active {
-    if (srcIdx < _items.count) {
-        UIImage *img = active ? (_items[srcIdx].selectedImage ?: _items[srcIdx].image) : _items[srcIdx].image;
-        if (img) return img;
+    if (srcIdx < _sourceItems.count) {
+        UIImage *img = active ? (_sourceItems[srcIdx].selectedImage ?: _sourceItems[srcIdx].image) : _sourceItems[srcIdx].image;
+        if (img) return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     }
     NSString *title = srcIdx < _sources.count ? labelIn(_sources[srcIdx]).text : nil;
     return fallbackSymbolForTab(title, srcIdx, active);
 }
 
-- (void)rebuildLeftSlots {
-    for (UIControl *slot in _leftSlots) [slot removeFromSuperview];
-    [_leftSlots removeAllObjects];
-    [_leftIcons removeAllObjects];
-
-    for (NSUInteger i = 0; i < _leftSourceIndices.count; i++) {
-        NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
-        UIControl *slot = [UIControl new];
-        slot.tag = (NSInteger)srcIdx;
-        slot.layer.zPosition = 2;
-        [slot addTarget:self action:@selector(leftSlotTapped:) forControlEvents:UIControlEventTouchUpInside];
-        if (srcIdx < _sources.count && isHome(_sources[srcIdx], self.stockBar)) {
-            UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(homeHeld:)];
-            [slot addGestureRecognizer:hold];
-        }
-        UIImageView *iv = [UIImageView new];
-        iv.contentMode = UIViewContentModeScaleAspectFit;
-        iv.userInteractionEnabled = NO;
-        [slot addSubview:iv];
-        [_leftGlass.contentView addSubview:slot];
-        [_leftSlots addObject:slot];
-        [_leftIcons addObject:iv];
-    }
-}
-
 - (void)syncWithSources:(NSArray<UIView *> *)sources items:(NSArray<UITabBarItem *> *)items selectedIndex:(NSUInteger)selectedIndex {
     _sources = [sources copy];
-    _items = [items copy];
+    _sourceItems = [items copy];
+    _leftTabBar.tintColor = SGRAccent();
 
-    // Partition tabs to match Apple Music iOS 26: Library goes in the detached right Liquid Glass circle,
-    // and primary tabs (Home, Search, ...) sit cleanly inside the left Liquid Glass pill.
-    NSUInteger rightIdx = NSNotFound;
+    // Exclude Create (+) in Apple Music style; place Your Library in the detached right circle,
+    // and primary tabs (Home, Search) in the real iOS 26 UITabBar on the left.
+    NSMutableArray<NSNumber *> *eligible = [NSMutableArray array];
     for (NSUInteger i = 0; i < sources.count; i++) {
-        NSString *t = labelIn(sources[i]).text.lowercaseString ?: @"";
-        if ([t containsString:@"library"]) { rightIdx = i; break; }
+        if (!isCreateTab(sources[i])) [eligible addObject:@(i)];
     }
-    if (rightIdx == NSNotFound && sources.count >= 2) rightIdx = sources.count - 1;
+    if (!eligible.count) {
+        for (NSUInteger i = 0; i < sources.count; i++) [eligible addObject:@(i)];
+    }
+
+    NSUInteger rightIdx = NSNotFound;
+    for (NSNumber *num in eligible) {
+        NSUInteger idx = num.unsignedIntegerValue;
+        if (isLibraryTab(sources[idx])) { rightIdx = idx; break; }
+    }
+    if (rightIdx == NSNotFound && eligible.count >= 2) {
+        rightIdx = eligible.lastObject.unsignedIntegerValue;
+    }
 
     NSMutableArray<NSNumber *> *newLeft = [NSMutableArray array];
-    for (NSUInteger i = 0; i < sources.count; i++) {
-        if (i != rightIdx) [newLeft addObject:@(i)];
+    for (NSNumber *num in eligible) {
+        if (num.unsignedIntegerValue != rightIdx) [newLeft addObject:num];
     }
 
-    BOOL structureChanged = (rightIdx != _rightSourceIndex) || ![newLeft isEqualToArray:_leftSourceIndices] || _leftSlots.count != newLeft.count;
+    BOOL structureChanged = (rightIdx != _rightSourceIndex) || ![newLeft isEqualToArray:_leftSourceIndices] || _leftTabBar.items.count != newLeft.count;
     _rightSourceIndex = rightIdx;
     _leftSourceIndices = newLeft;
-    if (structureChanged) [self rebuildLeftSlots];
 
-    BOOL selectionChanged = (selectedIndex != NSNotFound && selectedIndex != _selectedSourceIndex);
+    if (structureChanged) {
+        NSMutableArray<UITabBarItem *> *leftItems = [NSMutableArray arrayWithCapacity:newLeft.count];
+        for (NSNumber *num in newLeft) {
+            NSUInteger srcIdx = num.unsignedIntegerValue;
+            UIImage *img = [self iconForSourceIndex:srcIdx active:NO];
+            UIImage *selImg = [self iconForSourceIndex:srcIdx active:YES];
+            UITabBarItem *tabItem = [[UITabBarItem alloc] initWithTitle:nil image:img selectedImage:selImg];
+            tabItem.tag = (NSInteger)srcIdx;
+            [leftItems addObject:tabItem];
+        }
+        [_leftTabBar setItems:leftItems animated:NO];
+    } else {
+        // Update images in-place without calling setItems: so an active Liquid Glass drag-loupe is never interrupted.
+        for (NSUInteger i = 0; i < _leftSourceIndices.count && i < _leftTabBar.items.count; i++) {
+            NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
+            UITabBarItem *tabItem = _leftTabBar.items[i];
+            UIImage *img = [self iconForSourceIndex:srcIdx active:NO];
+            UIImage *selImg = [self iconForSourceIndex:srcIdx active:YES];
+            if (img && tabItem.image != img) tabItem.image = img;
+            if (selImg && tabItem.selectedImage != selImg) tabItem.selectedImage = selImg;
+            if (tabItem.title != nil) tabItem.title = nil;
+        }
+    }
+
     if (selectedIndex != NSNotFound) _selectedSourceIndex = selectedIndex;
 
-    [self refreshIconsAndTint];
-    if (structureChanged) {
+    if (_selectedSourceIndex == _rightSourceIndex) {
+        if (_leftTabBar.selectedItem != nil) _leftTabBar.selectedItem = nil;
+    } else {
+        UITabBarItem *match = nil;
+        for (NSUInteger i = 0; i < _leftSourceIndices.count && i < _leftTabBar.items.count; i++) {
+            if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) {
+                match = _leftTabBar.items[i];
+                break;
+            }
+        }
+        if (match && _leftTabBar.selectedItem != match) _leftTabBar.selectedItem = match;
+    }
+
+    [self refreshCircleIcons];
+    if (structureChanged || CGRectIsNull(_cachedPlatterRect)) {
         [self applyLayoutForCollapsed:_scrollCollapsed];
-    } else if (selectionChanged && !_scrollCollapsed && !_morphAnim) {
-        [self animateSelectionLens];
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strong = weakSelf;
+            if (strong && (!strong->_morphAnim || strong->_morphAnim.state != UIViewAnimatingStateActive)) {
+                [strong applyLayoutForCollapsed:strong->_scrollCollapsed];
+            }
+        });
     }
 }
 
-- (void)refreshIconsAndTint {
-    UIColor *activeColor = brightActiveTabColor();
-    UIColor *inactiveColor = [UIColor colorWithWhite:1.0 alpha:0.74];
-
-    for (NSUInteger i = 0; i < _leftSourceIndices.count && i < _leftIcons.count; i++) {
-        NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
-        BOOL active = (srcIdx == _selectedSourceIndex);
-        UIImageView *iv = _leftIcons[i];
-        UIImage *img = [self iconForSourceIndex:srcIdx active:active];
-        iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        iv.tintColor = active ? activeColor : inactiveColor;
-        iv.alpha = 1.0;
-    }
+- (void)refreshCircleIcons {
+    UIColor *accent = SGRAccent();
 
     _rightCircle.hidden = (_rightSourceIndex == NSNotFound);
     if (_rightSourceIndex != NSNotFound) {
         BOOL rightActive = (_rightSourceIndex == _selectedSourceIndex);
-        UIImage *img = [self iconForSourceIndex:_rightSourceIndex active:rightActive];
-        _rightIcon.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        _rightIcon.tintColor = rightActive ? activeColor : inactiveColor;
+        _rightIcon.image = [self iconForSourceIndex:_rightSourceIndex active:rightActive];
+        _rightIcon.tintColor = rightActive ? accent : UIColor.whiteColor;
         _rightIcon.alpha = 1.0;
     }
+
+    NSUInteger focalLeftSrc = _leftSourceIndices.count ? _leftSourceIndices[0].unsignedIntegerValue : 0;
+    BOOL leftActive = NO;
+    for (NSNumber *num in _leftSourceIndices) {
+        if (num.unsignedIntegerValue == _selectedSourceIndex) {
+            focalLeftSrc = _selectedSourceIndex;
+            leftActive = YES;
+            break;
+        }
+    }
+    _compactLeftIcon.image = [self iconForSourceIndex:focalLeftSrc active:YES];
+    _compactLeftIcon.tintColor = leftActive ? accent : UIColor.whiteColor;
+    _compactLeftIcon.alpha = 1.0;
+}
+
+#pragma mark - UITabBarDelegate & gestures
+
+- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
+    if (tabBar != _leftTabBar) return;
+    NSUInteger srcIdx = (NSUInteger)item.tag;
+    if (_holdingHome || srcIdx >= _sources.count) return;
+    _selectedSourceIndex = srcIdx;
+    [self refreshCircleIcons];
+    forwardTap(_sources[srcIdx]);
+    UIView *stockBar = self.stockBar;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (stockBar) syncBar(stockBar);
+    });
+}
+
+- (UITabBarItem *)leftItemAt:(CGPoint)point {
+    __block UITabBarItem *nearest = nil;
+    __block CGFloat best = CGFLOAT_MAX;
+    SGForEachView(_leftTabBar, ^(UIView *v) {
+        if (![v isKindOfClass:UIImageView.class] || v.bounds.size.width < 1) return;
+        UIImage *image = ((UIImageView *)v).image;
+        if (!image) return;
+        CGFloat distance = fabs([v convertPoint:CGPointMake(CGRectGetMidX(v.bounds), 0) toView:_leftTabBar].x - point.x);
+        if (distance >= best) return;
+        for (UITabBarItem *item in _leftTabBar.items) {
+            if (image != item.image && image != item.selectedImage) continue;
+            best = distance;
+            nearest = item;
+            break;
+        }
+    });
+    return nearest;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
+    if (recognizer != _homeHold) return YES;
+    if (_scrollCollapsed) return NO;
+    UITabBarItem *hit = [self leftItemAt:[recognizer locationInView:_leftTabBar]];
+    if (!hit) return NO;
+    NSUInteger srcIdx = (NSUInteger)hit.tag;
+    return srcIdx < _sources.count && isHome(_sources[srcIdx], self.stockBar);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
 }
 
 - (void)homeHeld:(UILongPressGestureRecognizer *)hold {
@@ -562,150 +676,120 @@ static UIVisualEffectView *makeBackdropBlur(void) {
     }
 }
 
-- (void)leftSlotTapped:(UIControl *)sender {
-    if (_scrollCollapsed) {
-        [self setScrollCollapsed:NO animated:YES];
-        return;
-    }
-    NSUInteger srcIdx = (NSUInteger)sender.tag;
-    if (_holdingHome || srcIdx >= _sources.count) return;
-    _selectedSourceIndex = srcIdx;
-    [self refreshIconsAndTint];
-    [self animateSelectionLens];
-    forwardTap(_sources[srcIdx]);
-    UIView *stockBar = self.stockBar;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (stockBar) syncBar(stockBar);
-    });
+- (void)compactLeftTapped {
+    [self setScrollCollapsed:NO animated:YES];
 }
 
 - (void)rightCircleTapped {
     if (_rightSourceIndex == NSNotFound || _rightSourceIndex >= _sources.count) return;
     _selectedSourceIndex = _rightSourceIndex;
-    [self refreshIconsAndTint];
+    _leftTabBar.selectedItem = nil;
+    [self refreshCircleIcons];
     forwardTap(_sources[_rightSourceIndex]);
-    if (_scrollCollapsed) {
-        [self setScrollCollapsed:NO animated:YES];
-    } else {
-        [self animateSelectionLens];
-    }
+    if (_scrollCollapsed) [self setScrollCollapsed:NO animated:YES];
     UIView *stockBar = self.stockBar;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (stockBar) syncBar(stockBar);
     });
 }
 
-- (void)animateSelectionLens {
-    if (SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
-        [self applyLayoutForCollapsed:_scrollCollapsed];
-        return;
+#pragma mark - Layout & scroll collapse
+
+- (void)updateBottomBackdropForCollapsed:(BOOL)collapsed {
+    CGRect b = self.bounds;
+    BOOL hasMiniAbove = !collapsed && !CGRectIsNull(SGRNowPlayingCardFrameIn(self, NULL));
+    CGFloat topExtend = hasMiniAbove ? 0.0 : 20.0;
+    CGRect backdropFrame = CGRectMake(0, -topExtend, b.size.width, b.size.height + topExtend);
+    _bottomScrim.frame = backdropFrame;
+    _bottomBlur.frame = backdropFrame;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _bottomScrimGrad.frame = _bottomScrim.bounds;
+    _bottomBlurMask.frame = _bottomBlur.bounds;
+    if (hasMiniAbove) {
+        // Meet the miniplayer's backdrop blur seamlessly at y = 0 with zero visible seam.
+        _bottomBlurMask.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+        ];
+        _bottomBlurMask.locations = @[@0.0, @1.0];
+    } else {
+        // Standalone feathered fade above the tab bar when collapsed or when no miniplayer is visible.
+        _bottomBlurMask.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.88].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+        ];
+        _bottomBlurMask.locations = @[@0.0, @0.32, @1.0];
     }
-    [_lensAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.78 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 timingParameters:timing];
-    __weak typeof(self) weakSelf = self;
-    [anim addAnimations:^{
-        [weakSelf applyLayoutForCollapsed:weakSelf.scrollCollapsed];
-    }];
-    _lensAnim = anim;
-    [anim startAnimation];
+    [CATransaction commit];
 }
 
 - (void)applyLayoutForCollapsed:(BOOL)collapsed {
     CGFloat w = self.bounds.size.width;
-    if (w < 120) return;
+    CGFloat h = self.bounds.size.height;
+    if (w < 120 || h < 40) return;
 
-    CGFloat expY = [self expandedY];
-    CGFloat cmpY = [self compactY];
+    [self updateBottomBackdropForCollapsed:collapsed];
+
+    // 1) Left real iOS 26 UITabBar sized to match Apple Music's compact Home+Search capsule proportions.
     NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
-    CGFloat slotW = (leftCount <= 2) ? 74.0 : 66.0;
-    CGFloat maxLeftW = MAX(kAppleCompactH, w - kAppleMargin * 2.0 - kAppleExpandedH - 18.0);
-    CGFloat expLeftW = MIN(maxLeftW, leftCount * slotW + 14.0);
-    CGFloat actualSlotW = (expLeftW - 14.0) / (CGFloat)leftCount;
-
-    // 1) Left pill <-> sleek 46pt left circle (real frame morph, zero stretching).
-    CGRect leftFrame = collapsed
-        ? CGRectMake(kAppleMargin, cmpY, kAppleCompactH, kAppleCompactH)
-        : CGRectMake(kAppleMargin, expY, expLeftW, kAppleExpandedH);
-    _leftPill.frame = leftFrame;
-    _leftBlur.frame = _leftPill.bounds;
-    _leftBlur.layer.cornerRadius = leftFrame.size.height / 2.0;
-    _leftGlass.frame = _leftPill.bounds;
-    SGShapeGlass(_leftGlass, leftFrame.size.height / 2.0, YES);
-    _leftFill.frame = _leftGlass.contentView.bounds;
-    _leftFill.layer.cornerRadius = leftFrame.size.height / 2.0;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _leftSheen.frame = _leftFill.bounds;
-    [CATransaction commit];
-
-    NSUInteger activeLeftPos = NSNotFound;
-    for (NSUInteger i = 0; i < _leftSourceIndices.count; i++) {
-        if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) { activeLeftPos = i; break; }
+    CGFloat targetBarW = (leftCount <= 2)
+        ? MIN(w - 96.0, MAX(224.0, round(w * 0.59)))
+        : MIN(w - 92.0, leftCount * 82.0 + 72.0);
+    CGRect leftBarBounds = CGRectMake(0, 0, targetBarW, h);
+    if (!CGRectEqualToRect(_leftTabBar.bounds, leftBarBounds)) {
+        _leftTabBar.bounds = leftBarBounds;
     }
-    NSUInteger focalLeftPos = (activeLeftPos != NSNotFound) ? activeLeftPos : 0;
-
-    CGPoint compactCenter = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
-    for (NSUInteger i = 0; i < _leftSlots.count; i++) {
-        UIControl *slot = _leftSlots[i];
-        UIImageView *iv = _leftIcons[i];
-        CGFloat slotH = collapsed ? kAppleCompactH : kAppleExpandedH;
-        CGFloat slotWidth = collapsed ? kAppleCompactH : actualSlotW;
-        CGPoint expCenter = CGPointMake(7.0 + actualSlotW * (i + 0.5), kAppleExpandedH / 2.0);
-
-        slot.bounds = CGRectMake(0, 0, slotWidth, slotH);
-        slot.center = collapsed ? compactCenter : expCenter;
-        iv.bounds = CGRectMake(0, 0, 23.0, 23.0);
-        iv.center = CGPointMake(slotWidth / 2.0, slotH / 2.0);
-
-        if (collapsed) {
-            BOOL focal = (i == focalLeftPos);
-            slot.alpha = focal ? 1.0 : 0.0;
-            slot.transform = focal ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformMakeScale(0.42, 0.42);
-            slot.userInteractionEnabled = focal;
-        } else {
-            slot.alpha = 1.0;
-            slot.transform = CGAffineTransformIdentity;
-            slot.userInteractionEnabled = YES;
-        }
+    CGPoint leftBarCenter = CGPointMake(targetBarW / 2.0, h / 2.0);
+    if (!CGPointEqualToPoint(_leftTabBar.center, leftBarCenter)) {
+        _leftTabBar.center = leftBarCenter;
     }
+    if (!collapsed) [_leftTabBar layoutIfNeeded];
 
-    if (!collapsed && activeLeftPos != NSNotFound) {
-        CGFloat lensH = kAppleExpandedH - 10.0;
-        CGFloat lensW = MAX(46.0, actualSlotW - 4.0);
-        CGFloat lensX = 7.0 + activeLeftPos * actualSlotW + (actualSlotW - lensW) / 2.0;
-        _leftLens.frame = CGRectMake(lensX, 5.0, lensW, lensH);
-        _leftLens.layer.cornerRadius = lensH / 2.0;
-        _leftLens.alpha = 1.0;
+    CGRect platter = [self resolvedPlatterRect];
+    CGFloat expSide = platter.size.height;
+    CGFloat expY = platter.origin.y;
+    CGFloat expMargin = (platter.origin.x >= 10.0 && platter.origin.x <= 34.0) ? round(platter.origin.x) : kAppleFallbackMargin;
+    CGFloat cmpY = round(expY + (expSide - kAppleCompactH) / 2.0);
+
+    // 2) Cross-morph left UITabBar <-> 48pt compact interactive Liquid Glass circle on scroll.
+    _compactLeftCircle.frame = CGRectMake(kAppleCompactMargin, cmpY, kAppleCompactH, kAppleCompactH);
+    _compactLeftGlass.frame = _compactLeftCircle.bounds;
+    SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
+    _compactLeftIcon.bounds = CGRectMake(0, 0, 22.0, 22.0);
+    _compactLeftIcon.center = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
+
+    if (collapsed) {
+        CGFloat dx = (kAppleCompactMargin + kAppleCompactH / 2.0) - CGRectGetMidX(platter);
+        _leftTabBar.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.68, 0.78), CGAffineTransformMakeTranslation(dx * 0.55, cmpY - expY));
+        _leftTabBar.alpha = 0.0;
+        _leftTabBar.userInteractionEnabled = NO;
+
+        _compactLeftCircle.alpha = 1.0;
+        _compactLeftCircle.transform = CGAffineTransformIdentity;
+        _compactLeftCircle.userInteractionEnabled = YES;
     } else {
-        _leftLens.frame = CGRectMake(compactCenter.x - 18.0, compactCenter.y - 18.0, 36.0, 36.0);
-        _leftLens.layer.cornerRadius = 18.0;
-        _leftLens.alpha = 0.0;
+        _leftTabBar.transform = CGAffineTransformIdentity;
+        _leftTabBar.alpha = 1.0;
+        _leftTabBar.userInteractionEnabled = YES;
+
+        _compactLeftCircle.alpha = 0.0;
+        _compactLeftCircle.transform = CGAffineTransformMakeScale(0.75, 0.75);
+        _compactLeftCircle.userInteractionEnabled = NO;
     }
 
-    // 2) Right detached circle <-> 46pt right circle on the EXACT same compactY centerline.
-    CGFloat rightSide = collapsed ? kAppleCompactH : kAppleExpandedH;
-    CGRect rightFrame = CGRectMake(w - kAppleMargin - rightSide, collapsed ? cmpY : expY, rightSide, rightSide);
-    _rightCircle.frame = rightFrame;
-    _rightBlur.frame = _rightCircle.bounds;
-    _rightBlur.layer.cornerRadius = rightSide / 2.0;
+    // 3) Detached right interactive Liquid Glass circle (Your Library) aligned pixel-for-pixel to _leftTabBar's platter.
+    CGFloat rightSide = collapsed ? kAppleCompactH : expSide;
+    CGFloat rightMargin = collapsed ? kAppleCompactMargin : expMargin;
+    CGFloat rightY = collapsed ? cmpY : expY;
+    _rightCircle.frame = CGRectMake(w - rightMargin - rightSide, rightY, rightSide, rightSide);
     _rightGlass.frame = _rightCircle.bounds;
     SGShapeGlass(_rightGlass, rightSide / 2.0, YES);
-    _rightFill.frame = _rightGlass.contentView.bounds;
-    _rightFill.layer.cornerRadius = rightSide / 2.0;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _rightSheen.frame = _rightFill.bounds;
-    [CATransaction commit];
-
-    _rightIcon.bounds = CGRectMake(0, 0, 23.0, 23.0);
+    CGFloat iconSide = collapsed ? 22.0 : 25.0;
+    _rightIcon.bounds = CGRectMake(0, 0, iconSide, iconSide);
     _rightIcon.center = CGPointMake(rightSide / 2.0, rightSide / 2.0);
-    _rightIcon.transform = collapsed ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
-
-    BOOL rightActive = (_rightSourceIndex != NSNotFound && _rightSourceIndex == _selectedSourceIndex);
-    _rightLens.frame = CGRectInset(_rightCircle.bounds, 5.0, 5.0);
-    _rightLens.layer.cornerRadius = _rightLens.bounds.size.height / 2.0;
-    _rightLens.alpha = (!collapsed && rightActive) ? 1.0 : 0.0;
 }
 
 - (void)layoutSubviews {
@@ -747,6 +831,12 @@ CGRect SGRTabBarCompactCenterSlotIn(UIView *targetView) {
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || !apple.window || !targetView || apple.bounds.size.width < 120) return CGRectNull;
     return [targetView convertRect:[apple compactCenterSlot] fromView:apple];
+}
+
+CGFloat SGRTabBarExpandedHorizontalInset(void) {
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (!apple || apple.bounds.size.width < 120) return kAppleFallbackMargin;
+    return [apple expandedHorizontalInset];
 }
 
 // The system bar's own view in Spotify's bar. UIKit measures the system bar and lays it out by the safe

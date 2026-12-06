@@ -1,3 +1,4 @@
+#import <objc/message.h>
 #import "SGGlass.h"
 #import "SGRuntime.h"
 
@@ -8,6 +9,15 @@ UIVisualEffect *SGGlassEffect(void) {
     Class glass = NSClassFromString(@"UIGlassEffect");
     if ([glass respondsToSelector:@selector(effectWithStyle:)]) return [glass effectWithStyle:0];
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
+}
+
+UIVisualEffect *SGInteractiveGlassEffect(void) {
+    UIVisualEffect *effect = SGGlassEffect();
+    SEL setInteractive = NSSelectorFromString(@"setInteractive:");
+    if ([effect respondsToSelector:setInteractive]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, setInteractive, YES);
+    }
+    return effect;
 }
 
 static UIVisualEffectView *newPane(void) {

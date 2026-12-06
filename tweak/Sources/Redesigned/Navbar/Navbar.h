@@ -29,8 +29,11 @@ void SGRLogTabBarRow(UIView *tabBar);
 // Lays the bar out again after the Navbar page changes something, so it does not wait for a touch.
 void SGRRefreshTabBar(void);
 // Exact pixel-aligned frame for the contracted Apple Music miniplayer pill between the left & right
-// 46pt Liquid Glass tab circles, converted into `targetView`'s coordinate space (CGRectNull if unavailable).
+// 48pt Liquid Glass tab circles, converted into `targetView`'s coordinate space (CGRectNull if unavailable).
 CGRect SGRTabBarCompactCenterSlotIn(UIView *targetView);
+// Live outer horizontal inset of iOS 26's UITabBar platter (typically ~20pt) so the miniplayer pill
+// aligns flush with the left tab pill and right Library circle.
+CGFloat SGRTabBarExpandedHorizontalInset(void);
 
 UIViewController *SGRNavbarSettingsPage(void);   // the tab editor, in Mod Settings
 UIViewController *SGRNavbarEditorPage(void);     // the tab editor alone, for the welcome tour

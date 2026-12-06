@@ -12,12 +12,14 @@
 #import "Shared/Player/PlayerState.h"
 #import "NowPlayingBar.h"
 
-static const CGFloat kCardRadius = 24;
-static char kGlassKey, kAppleBarKey;
+static const CGFloat kCardRadius = 26;
+static char kGlassKey, kAppleBarKey, kBarBlurKey, kBarBlurMaskKey, kBarScrimKey, kBarScrimGradKey;
 static __weak UIVisualEffectView *sg_cardGlass;
 static __weak UIView *sg_cardArtwork;
 static __weak UIView *sg_barContainerView;
 static __weak UIView *sg_appleMiniBar;
+static __weak UIView *sg_barBackdropBlur;
+static __weak UIView *sg_barBackdropScrim;
 static UIViewPropertyAnimator *sg_barCollapseAnim;
 static BOOL sg_barCollapsed;
 
@@ -66,7 +68,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
 #pragma mark - Crisp Native Apple Music Miniplayer Pill
 
-@interface SGRAppleMiniBar : UIControl <SGPlayerStateObserver>
+@interface SGRAppleMiniBar : UIView <SGPlayerStateObserver, UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *spotifyBarView;
 @property (nonatomic) BOOL compact;
 @property (nonatomic, readonly) UIVisualEffectView *glassView;
@@ -75,9 +77,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 @end
 
 @implementation SGRAppleMiniBar {
-    UIVisualEffectView *_blurView;
     UIVisualEffectView *_glassView;
-    UIView *_glassFill;
     UIImageView *_artworkView;
     UIView *_textWrap;
     CAGradientLayer *_textFadeMask;
@@ -93,38 +93,24 @@ static void triggerSpotifyBarOpen(UIView *root) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
 
-    _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
-    _blurView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _blurView.layer.cornerCurve = kCACornerCurveContinuous;
-    _blurView.clipsToBounds = YES;
-    _blurView.userInteractionEnabled = NO;
-    _blurView.layer.zPosition = -2;
-    [self insertSubview:_blurView atIndex:0];
-
-    UIVisualEffect *effect = SGGlassEffect();
-    if ([effect respondsToSelector:@selector(setTintColor:)]) {
-        [(id)effect setTintColor:[UIColor colorWithWhite:0.14 alpha:0.38]];
-    }
-    _glassView = [[UIVisualEffectView alloc] initWithEffect:effect];
+    // Pure iOS 26 interactive Liquid Glass capsule (zero opaque grey blur slab inside).
+    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _glassView.userInteractionEnabled = NO;
-    _glassView.layer.zPosition = -1;
-    SGShapeGlass(_glassView, 24, YES);
+    _glassView.userInteractionEnabled = YES;
+    SGShapeGlass(_glassView, kCardRadius, YES);
     [self addSubview:_glassView];
 
-    _glassFill = [UIView new];
-    _glassFill.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
-    _glassFill.layer.cornerCurve = kCACornerCurveContinuous;
-    _glassFill.clipsToBounds = YES;
-    _glassFill.userInteractionEnabled = NO;
-    [_glassView.contentView addSubview:_glassFill];
+    UITapGestureRecognizer *openTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openFullPlayer)];
+    openTap.cancelsTouchesInView = NO;
+    openTap.delegate = self;
+    [_glassView addGestureRecognizer:openTap];
 
     _artworkView = [UIImageView new];
     _artworkView.contentMode = UIViewContentModeScaleAspectFill;
     _artworkView.clipsToBounds = YES;
     _artworkView.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
     _artworkView.userInteractionEnabled = NO;
-    [self addSubview:_artworkView];
+    [_glassView.contentView addSubview:_artworkView];
 
     _textWrap = [UIView new];
     _textWrap.userInteractionEnabled = NO;
@@ -134,41 +120,46 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _textFadeMask.endPoint = CGPointMake(1, 0.5);
     _textFadeMask.locations = @[@0.0, @0.88, @1.0];
     _textWrap.layer.mask = _textFadeMask;
-    [self addSubview:_textWrap];
+    [_glassView.contentView addSubview:_textWrap];
 
     _titleLabel = [UILabel new];
-    _titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     _titleLabel.textColor = UIColor.whiteColor;
     _titleLabel.lineBreakMode = NSLineBreakByClipping;
     [_textWrap addSubview:_titleLabel];
 
     _artistLabel = [UILabel new];
-    _artistLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
-    _artistLabel.textColor = SGRSecondary();
+    _artistLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+    _artistLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.68];
     _artistLabel.lineBreakMode = NSLineBreakByClipping;
     [_textWrap addSubview:_artistLabel];
 
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightBold];
     _playButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _playButton.tintColor = UIColor.whiteColor;
     _playButton.accessibilityLabel = @"Play or Pause";
     [_playButton setImage:[UIImage systemImageNamed:@"play.fill" withConfiguration:cfg] forState:UIControlStateNormal];
     [_playButton addTarget:self action:@selector(tapPlayPause) forControlEvents:UIControlEventTouchUpInside];
-    [self addSubview:_playButton];
+    [_glassView.contentView addSubview:_playButton];
 
     _nextButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _nextButton.tintColor = UIColor.whiteColor;
     _nextButton.accessibilityLabel = @"Next track";
     [_nextButton setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:cfg] forState:UIControlStateNormal];
     [_nextButton addTarget:self action:@selector(tapNext) forControlEvents:UIControlEventTouchUpInside];
-    [self addSubview:_nextButton];
+    [_glassView.contentView addSubview:_nextButton];
 
-    [self addTarget:self action:@selector(openFullPlayer) forControlEvents:UIControlEventTouchUpInside];
     SGAddPlayerStateObserver(self);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(artworkUpdated)
                                                name:SGRNowPlayingArtworkDidChangeNotification object:nil];
     [self syncFromState:SGPlayerState()];
     return self;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    UIView *v = touch.view;
+    if ([v isDescendantOfView:_playButton] || [v isDescendantOfView:_nextButton]) return NO;
+    return YES;
 }
 
 - (void)dealloc {
@@ -206,8 +197,10 @@ static void triggerSpotifyBarOpen(UIView *root) {
         if (texts.count > 0) _titleLabel.text = texts[0];
         if (texts.count > 1) _artistLabel.text = texts[1];
     }
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:_compact ? 16 : 18 weight:UIImageSymbolWeightBold];
     [_playButton setImage:[UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg]
+                 forState:UIControlStateNormal];
+    [_nextButton setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:cfg]
                  forState:UIControlStateNormal];
 
     // Always prefer high-resolution artwork (never Spotify's blurry 40px bar thumbnail).
@@ -259,26 +252,22 @@ static void triggerSpotifyBarOpen(UIView *root) {
     if (b.size.width < 60 || b.size.height < 30) return;
 
     CGFloat r = b.size.height / 2.0;
-    _blurView.frame = b;
-    _blurView.layer.cornerRadius = r;
     _glassView.frame = b;
     SGShapeGlass(_glassView, r, YES);
-    _glassFill.frame = _glassView.contentView.bounds;
-    _glassFill.layer.cornerRadius = r;
 
-    CGFloat artSide = _compact ? 30.0 : 34.0;
+    CGFloat artSide = _compact ? 32.0 : 38.0;
     CGFloat artX = _compact ? 8.0 : 7.0;
     _artworkView.frame = CGRectMake(artX, round((b.size.height - artSide) / 2.0), artSide, artSide);
     _artworkView.layer.cornerRadius = artSide / 2.0;
 
-    CGFloat btnW = _compact ? 28.0 : 32.0;
-    CGFloat rightPad = _compact ? 8.0 : 12.0;
-    CGFloat btnGap = _compact ? 1.0 : 4.0;
-    _nextButton.frame = CGRectMake(b.size.width - rightPad - btnW, round((b.size.height - 34.0) / 2.0), btnW, 34.0);
-    _playButton.frame = CGRectMake(CGRectGetMinX(_nextButton.frame) - btnGap - btnW, round((b.size.height - 34.0) / 2.0), btnW, 34.0);
+    CGFloat btnW = _compact ? 28.0 : 34.0;
+    CGFloat rightPad = _compact ? 8.0 : 14.0;
+    CGFloat btnGap = _compact ? 1.0 : 2.0;
+    _nextButton.frame = CGRectMake(b.size.width - rightPad - btnW, round((b.size.height - 36.0) / 2.0), btnW, 36.0);
+    _playButton.frame = CGRectMake(CGRectGetMinX(_nextButton.frame) - btnGap - btnW, round((b.size.height - 36.0) / 2.0), btnW, 36.0);
 
-    CGFloat tx = CGRectGetMaxX(_artworkView.frame) + (_compact ? 8.0 : 10.0);
-    CGFloat tw = MAX(20.0, CGRectGetMinX(_playButton.frame) - tx - 4.0);
+    CGFloat tx = CGRectGetMaxX(_artworkView.frame) + (_compact ? 8.0 : 11.0);
+    CGFloat tw = MAX(20.0, CGRectGetMinX(_playButton.frame) - tx - 6.0);
     _textWrap.frame = CGRectMake(tx, 0, tw, b.size.height);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -287,11 +276,11 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
     if (_compact) {
         _artistLabel.alpha = 0;
-        _titleLabel.frame = CGRectMake(0, round((b.size.height - 18.0) / 2.0), tw, 18.0);
+        _titleLabel.frame = CGRectMake(0, round((b.size.height - 19.0) / 2.0), tw, 19.0);
     } else {
         _artistLabel.alpha = 1;
-        _titleLabel.frame = CGRectMake(0, round(b.size.height / 2.0) - 16.0, tw, 17.0);
-        _artistLabel.frame = CGRectMake(0, round(b.size.height / 2.0) + 1.0, tw, 15.0);
+        _titleLabel.frame = CGRectMake(0, round(b.size.height / 2.0) - 17.0, tw, 18.0);
+        _artistLabel.frame = CGRectMake(0, round(b.size.height / 2.0) + 1.0, tw, 16.0);
     }
 }
 
@@ -300,14 +289,84 @@ static void triggerSpotifyBarOpen(UIView *root) {
 static CGRect appleBarTargetFrame(UIView *container, BOOL collapsed) {
     CGFloat w = container.bounds.size.width;
     if (collapsed) {
-        // Mathematically exact pixel-aligned slot between the 46pt left & right Liquid Glass tab circles.
+        // Mathematically exact pixel-aligned slot between the 48pt left & right Liquid Glass tab circles.
         CGRect exact = SGRTabBarCompactCenterSlotIn(container);
         if (!CGRectIsNull(exact) && exact.size.width >= 100.0) return exact;
-        CGFloat sideInset = 16.0 + 46.0 + 10.0;
-        return CGRectMake(sideInset, 58.0, MAX(120.0, w - sideInset * 2.0), 46.0);
+        CGFloat sideInset = 16.0 + 48.0 + 10.0;
+        return CGRectMake(sideInset, 58.0, MAX(120.0, w - sideInset * 2.0), 48.0);
     }
-    CGFloat y = MAX(0.0, round(container.bounds.size.height - 48.0 - 4.0));
-    return CGRectMake(16.0, y, MAX(140.0, w - 32.0), 48.0);
+    CGFloat inset = SGRTabBarExpandedHorizontalInset();
+    CGFloat pillH = 52.0;
+    CGFloat y = MAX(0.0, round(container.bounds.size.height - pillH - 6.0));
+    return CGRectMake(inset, y, MAX(140.0, w - inset * 2.0), pillH);
+}
+
+static void updateMiniBarBackdrop(UIView *container, BOOL active, BOOL collapsed) {
+    UIVisualEffectView *blur = objc_getAssociatedObject(container, &kBarBlurKey);
+    UIView *scrim = objc_getAssociatedObject(container, &kBarScrimKey);
+    if (!active) {
+        [blur removeFromSuperview];
+        [scrim removeFromSuperview];
+        objc_setAssociatedObject(container, &kBarBlurKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(container, &kBarBlurMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(container, &kBarScrimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(container, &kBarScrimGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    if (!scrim) {
+        scrim = [UIView new];
+        scrim.userInteractionEnabled = NO;
+        scrim.layer.zPosition = -11;
+        CAGradientLayer *g = [CAGradientLayer layer];
+        g.colors = @[
+            (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.08].CGColor,
+        ];
+        g.locations = @[@0.0, @1.0];
+        [scrim.layer addSublayer:g];
+        objc_setAssociatedObject(container, &kBarScrimKey, scrim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(container, &kBarScrimGradKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!blur) {
+        blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        blur.userInteractionEnabled = NO;
+        blur.layer.zPosition = -10;
+        CAGradientLayer *mask = [CAGradientLayer layer];
+        mask.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.86].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+        ];
+        mask.locations = @[@0.0, @0.38, @1.0];
+        blur.layer.mask = mask;
+        objc_setAssociatedObject(container, &kBarBlurKey, blur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(container, &kBarBlurMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if (scrim.superview != container) [container insertSubview:scrim atIndex:0];
+    if (blur.superview != container) [container insertSubview:blur aboveSubview:scrim];
+
+    // Extend 22pt above the miniplayer so the soft blur feathers gently into the feed above,
+    // meeting SGRAppleTabBar's bottom blur seamlessly at y = container.bounds.size.height.
+    CGRect frame = CGRectMake(0, -22.0, container.bounds.size.width, container.bounds.size.height + 22.0);
+    scrim.frame = frame;
+    blur.frame = frame;
+    CAGradientLayer *scrimGrad = objc_getAssociatedObject(container, &kBarScrimGradKey);
+    CAGradientLayer *blurMask = objc_getAssociatedObject(container, &kBarBlurMaskKey);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    scrimGrad.frame = scrim.bounds;
+    blurMask.frame = blur.bounds;
+    [CATransaction commit];
+
+    if (!sg_barCollapseAnim || sg_barCollapseAnim.state != UIViewAnimatingStateActive) {
+        blur.alpha = collapsed ? 0.0 : 1.0;
+        scrim.alpha = collapsed ? 0.0 : 1.0;
+    }
+    sg_barBackdropBlur = blur;
+    sg_barBackdropScrim = scrim;
 }
 
 void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
@@ -319,9 +378,14 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     if (!container || !mini) return;
 
     CGRect targetFrame = appleBarTargetFrame(container, collapsed);
+    UIView *backdropBlur = sg_barBackdropBlur;
+    UIView *backdropScrim = sg_barBackdropScrim;
     if (!animated || UIAccessibilityIsReduceMotionEnabled() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
         mini.compact = collapsed;
         mini.frame = targetFrame;
+        backdropBlur.alpha = collapsed ? 0.0 : 1.0;
+        backdropScrim.alpha = collapsed ? 0.0 : 1.0;
+        [mini syncFromState:SGPlayerState()];
         [mini layoutIfNeeded];
         return;
     }
@@ -331,7 +395,12 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     [anim addAnimations:^{
         mini.compact = collapsed;
         mini.frame = targetFrame;
+        backdropBlur.alpha = collapsed ? 0.0 : 1.0;
+        backdropScrim.alpha = collapsed ? 0.0 : 1.0;
         [mini layoutIfNeeded];
+    }];
+    [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        [mini syncFromState:SGPlayerState()];
     }];
     sg_barCollapseAnim = anim;
     [anim startAnimation];
@@ -434,6 +503,8 @@ static void styleNowPlayingBar(UIViewController *container) {
             objc_setAssociatedObject(container.view, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
+        updateMiniBarBackdrop(container.view, YES, sg_barCollapsed);
+
         BOOL created = NO;
         if (!mini) {
             mini = [[SGRAppleMiniBar alloc] initWithFrame:CGRectZero];
@@ -456,6 +527,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     }
 
     // Spotify Classic glass bar style
+    updateMiniBarBackdrop(container.view, NO, NO);
     if (mini) {
         mini.hidden = YES;
         [mini removeFromSuperview];

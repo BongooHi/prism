@@ -31,7 +31,7 @@
 // the image over.
 static void collectPanes(UIView *view, NSMutableArray<UIView *> *panes) {
     for (UIView *sub in view.subviews) {
-        if (sub.hidden || sub.alpha < 0.01) continue;
+        if (sub.hidden || sub.alpha < 0.01 || sub.layer.zPosition <= -5) continue;
         if ([sub isKindOfClass:UIVisualEffectView.class] || [NSStringFromClass(sub.class) hasSuffix:@"PlatterView"]) {
             [panes addObject:sub];
             continue;
