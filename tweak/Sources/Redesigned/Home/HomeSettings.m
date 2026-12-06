@@ -1,6 +1,7 @@
 // Mod Settings -> Home (Redesigned look): greeting header, quick-resume card, and shelf decluttering.
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGPageStyle.h"
 #import "Home.h"
 
 static void promptGreetingName(void) {
