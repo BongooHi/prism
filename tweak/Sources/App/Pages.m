@@ -74,11 +74,10 @@ SGModSection *SGAppearanceSection(void) {
         layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
         [rows addObject:layout];
     }
-    SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Logos & Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
+    SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
     artistHeaders.value = ^NSString *{
         NSUInteger custom = SGCustomArtistHeaderCount();
-        if (custom > 0) return [NSString stringWithFormat:@"%lu custom", (unsigned long)custom];
-        return SGFlag(SGKeyArtistHeaderExternal, YES) ? @"On" : @"Off";
+        return custom > 0 ? [NSString stringWithFormat:@"%lu custom", (unsigned long)custom] : nil;
     };
     [rows addObject:artistHeaders];
     [rows addObject:SGAppIconRow()];

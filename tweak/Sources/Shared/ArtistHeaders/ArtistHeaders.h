@@ -1,9 +1,7 @@
-// Artist Logo & Header Source Chain (Apple Music -> Wikimedia Commons -> fanart.tv -> Community JSON)
-// backed by SGCache, plus per-artist manual custom header overrides in Documents/Prism/ArtistHeaders/.
+// Artist Header Banner Source Chain & per-artist manual custom banner overrides in Documents/Prism/ArtistHeaders/.
 #import <UIKit/UIKit.h>
 
 #define SGKeyArtistHeaderSources @"spotifyglass.artistHeaders.sources"
-#define SGKeyArtistHeaderExternal @"spotifyglass.artistHeaders.useExternal"
 
 @interface SGArtistHeaderProvider : NSObject
 @property (nonatomic, copy) NSString *key;
@@ -24,13 +22,11 @@ BOOL SGSaveCustomArtistHeader(UIImage *image, NSString *artistName);
 void SGRemoveCustomArtistHeaderFor(NSString *artistName);
 NSUInteger SGCustomArtistHeaderCount(void);
 
-// Resolves custom override first, then SGCache, then the drag-ordered external source chain.
+// Resolves per-artist manual custom header banner override when set.
 void SGResolveArtistHeaderFor(NSString *artistName, void (^completion)(UIImage *image, NSString *sourceName));
-// Resolves transparent artist wordmark logo (TheAudioDB -> Wikimedia Commons -> Community JSON), SGCache-backed.
-void SGResolveArtistLogoFor(NSString *artistName, void (^completion)(UIImage *logo, NSString *sourceName));
 
 // Presents Photos / Files / URL / Reset picker sheet for long-pressing any artist header.
 void SGPresentCustomArtistHeaderPicker(NSString *artistName, void (^onUpdated)(UIImage *image));
 
-// Settings page with drag-to-reorder source chain and override management.
+// Settings page with drag-to-reorder banner source chain and override management.
 UIViewController *SGArtistHeaderSourcesPage(void);

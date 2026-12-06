@@ -57,7 +57,9 @@ static CGContextRef newBitmap(size_t width, size_t height) {
 }
 
 static void drawFilling(CGContextRef context, CGImageRef image, size_t width, size_t height) {
+    if (!context || !image || width < 1 || height < 1) return;
     CGFloat iw = CGImageGetWidth(image), ih = CGImageGetHeight(image);
+    if (iw < 1 || ih < 1) return;
     CGFloat scale = MAX(width / iw, height / ih);
     CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
     CGContextDrawImage(context, CGRectMake((width - iw * scale) / 2, (height - ih * scale) / 2, iw * scale, ih * scale), image);
@@ -349,6 +351,10 @@ static NSData *encodeCachedPalette(SGRPalette *p) {
 
 + (void)paletteForImage:(UIImage *)image identity:(NSString *)identity request:(SGRPaletteRequest)request completion:(void (^)(SGRPalette *palette))completion {
     if (!completion) return;
+    if (!image) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+        return;
+    }
     BOOL contrast = SGRIncreaseContrast();
     CGFloat ceiling = contrast ? kMaxLuminanceContrast : kMaxLuminance;
     CGFloat flowCeiling = contrast ? kMaxLuminance : kFlowLuminanceMax;

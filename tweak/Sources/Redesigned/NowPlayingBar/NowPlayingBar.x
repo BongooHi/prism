@@ -75,6 +75,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 @end
 
 @implementation SGRAppleMiniBar {
+    UIVisualEffectView *_blurView;
     UIVisualEffectView *_glassView;
     UIView *_glassFill;
     UIImageView *_artworkView;
@@ -92,6 +93,14 @@ static void triggerSpotifyBarOpen(UIView *root) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
 
+    _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    _blurView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _blurView.layer.cornerCurve = kCACornerCurveContinuous;
+    _blurView.clipsToBounds = YES;
+    _blurView.userInteractionEnabled = NO;
+    _blurView.layer.zPosition = -2;
+    [self insertSubview:_blurView atIndex:0];
+
     UIVisualEffect *effect = SGGlassEffect();
     if ([effect respondsToSelector:@selector(setTintColor:)]) {
         [(id)effect setTintColor:[UIColor colorWithWhite:0.14 alpha:0.38]];
@@ -104,7 +113,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
     [self addSubview:_glassView];
 
     _glassFill = [UIView new];
-    _glassFill.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.48];
+    _glassFill.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
     _glassFill.layer.cornerCurve = kCACornerCurveContinuous;
     _glassFill.clipsToBounds = YES;
     _glassFill.userInteractionEnabled = NO;
@@ -167,12 +176,17 @@ static void triggerSpotifyBarOpen(UIView *root) {
 }
 
 - (void)artworkUpdated {
-    UIImage *hd = SGRNowPlayingArtwork(NULL, NULL);
-    if (hd) _artworkView.image = hd;
+    dispatch_block_t run = ^{
+        UIImage *hd = SGRNowPlayingArtwork(NULL, NULL);
+        if (hd) _artworkView.image = hd;
+    };
+    if (NSThread.isMainThread) run();
+    else dispatch_async(dispatch_get_main_queue(), run);
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
-    [self syncFromState:state];
+    if (NSThread.isMainThread) [self syncFromState:state];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self syncFromState:state]; });
 }
 
 - (void)syncFromState:(SPTPlayerState *)state {
@@ -231,6 +245,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 - (void)tapNext {
     id<SPTPlayer> player = SGPlayer();
     if ([player respondsToSelector:@selector(skipToNextTrackWithOptions:)]) [player skipToNextTrackWithOptions:nil];
+    else if ([player respondsToSelector:@selector(skipToNextTrack)]) [player skipToNextTrack];
     SGPlayFeedback(SGFeedbackSkip);
 }
 
@@ -244,6 +259,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
     if (b.size.width < 60 || b.size.height < 30) return;
 
     CGFloat r = b.size.height / 2.0;
+    _blurView.frame = b;
+    _blurView.layer.cornerRadius = r;
     _glassView.frame = b;
     SGShapeGlass(_glassView, r, YES);
     _glassFill.frame = _glassView.contentView.bounds;

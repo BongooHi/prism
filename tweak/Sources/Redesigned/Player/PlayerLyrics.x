@@ -31,10 +31,10 @@
 #import "Player.h"
 #import "PlayerQueue.h"
 
-static const CGFloat kThumbSide = 72;          // the cover once the lyrics are up
-static const CGFloat kThumbGap = 16;           // between the thumbnail and the title beside it
+static const CGFloat kThumbSide = 56;          // compact Apple Music cover once lyrics/queue are up
+static const CGFloat kThumbGap = 12;           // between the thumbnail and the title beside it
 static const CGFloat kTitleGap = 12;           // between the title and the controls at the trailing edge
-static const CGFloat kTitleFade = 20;          // over how much of its end a title too long to fit fades out
+static const CGFloat kTitleFade = 14;          // over how much of its end a title too long to fit fades out
 static const CGFloat kThumbTop = 8;            // below the top of the artwork band
 static const CGFloat kLyricsTop = 20;          // between the title row and the first line
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
@@ -573,7 +573,7 @@ static SGRPlayerLyricsWatcher *sg_watcher;
     %init;
     sg_watcher = [SGRPlayerLyricsWatcher new];
     SGAddPlayerStateObserver(sg_watcher);
-    [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         if (!isAnyOverlayOpen()) return;
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
         overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL);

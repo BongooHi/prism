@@ -7,22 +7,11 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey, kMaxWidthKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey;
 static __weak UIView *sg_nativeMoreButton;
 
-static void applyMaxWidthConstraint(UIView *view, CGFloat maxWidth) {
-    if (!view || maxWidth < 40.0) return;
-    NSLayoutConstraint *c = objc_getAssociatedObject(view, &kMaxWidthKey);
-    if (!c) {
-        c = [view.widthAnchor constraintLessThanOrEqualToConstant:maxWidth];
-        c.priority = UILayoutPriorityRequired - 1;
-        c.active = YES;
-        objc_setAssociatedObject(view, &kMaxWidthKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (fabs(c.constant - maxWidth) > 0.5) {
-        c.constant = maxWidth;
-    }
-}
-
+// Clip Spotify's marquee title/artist element cleanly with a right-edge fade 12pt before the Liked
+// checkmark button — never adding Auto Layout width constraints (which collapse Spotify's MarqueeLabel).
 static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
     if (SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) return;
     UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleLabelKey);
@@ -32,19 +21,9 @@ static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
         if ([v.superview isKindOfClass:UIStackView.class]) { element = v; break; }
     }
     if (!element || element.bounds.size.height < 1) return;
-    CGFloat elemLeft = SGFrameIn(element, host).origin.x;
-    // Leave at least 14pt clear breathing room before the Liked checkmark button.
-    CGFloat allowed = MAX(60.0, rightLimit - 14.0 - elemLeft);
-    applyMaxWidthConstraint(element, allowed);
-    element.clipsToBounds = YES;
-    SGForEachView(element, ^(UIView *v) {
-        if ([v isKindOfClass:UILabel.class]) {
-            UILabel *lbl = (UILabel *)v;
-            lbl.lineBreakMode = NSLineBreakByTruncatingTail;
-            lbl.numberOfLines = 1;
-            applyMaxWidthConstraint(lbl, allowed);
-        }
-    });
+    CGRect elemFrame = SGFrameIn(element, host);
+    CGFloat elemLeft = elemFrame.origin.x - element.transform.tx;
+    CGFloat allowed = MAX(100.0, rightLimit - 12.0 - elemLeft);
     if (allowed >= element.bounds.size.width - 0.5) {
         element.layer.mask = nil;
         return;

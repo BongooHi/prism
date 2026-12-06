@@ -1,12 +1,11 @@
-// Drag-to-reorder Artist Logo & Header Source Chain settings page.
+// Drag-to-reorder Artist Header Banner Source Chain & manual override settings page.
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
 #import "ArtistHeaders.h"
 
 typedef NS_ENUM(NSInteger, SGHeaderSec) {
-    SGHeaderSecToggle = 0,
-    SGHeaderSecOn,
+    SGHeaderSecOn = 0,
     SGHeaderSecOff,
     SGHeaderSecCustom,
     SGHeaderSecCount,
@@ -59,14 +58,12 @@ typedef NS_ENUM(NSInteger, SGHeaderSec) {
 }
 
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section == SGHeaderSecToggle) return 1;
     if (section == SGHeaderSecOn) return (NSInteger)_on.count;
     if (section == SGHeaderSecOff) return (NSInteger)_off.count;
     return 1;
 }
 
 - (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
-    if (section == SGHeaderSecToggle) return SGSectionHeader(table, @"External Sources");
     if (section == SGHeaderSecOn) return SGSectionHeader(table, _on.count ? @"Priority Chain (Drag to Reorder)" : @"No Sources Active");
     if (section == SGHeaderSecOff) return _off.count ? SGSectionHeader(table, @"Disabled") : nil;
     return SGSectionHeader(table, @"Manual Overrides");
@@ -83,15 +80,6 @@ typedef NS_ENUM(NSInteger, SGHeaderSec) {
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = SGDequeueCell(table, @"ah_row");
-    if (path.section == SGHeaderSecToggle) {
-        SGFillCell(cell, @"Show artist wordmark logos", @"Fetches transparent artist logos via TheAudioDB & Wikimedia (SGCache)", nil, nil);
-        UISwitch *sw = [UISwitch new];
-        sw.onTintColor = SGGreen();
-        sw.on = SGFlag(SGKeyArtistHeaderExternal, YES);
-        [sw addTarget:self action:@selector(toggleExternal:) forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = sw;
-        return cell;
-    }
     if (path.section == SGHeaderSecCustom) {
         NSUInteger count = SGCustomArtistHeaderCount();
         NSString *sub = count ? [NSString stringWithFormat:@"%lu saved override%@ in Documents/Prism/ArtistHeaders/", (unsigned long)count, count == 1 ? @"" : @"s"]
@@ -107,10 +95,6 @@ typedef NS_ENUM(NSInteger, SGHeaderSec) {
     SGFillCell(cell, title, p.detail, on ? nil : SGGrey(), on ? @"checkmark.circle.fill" : @"circle");
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
-}
-
-- (void)toggleExternal:(UISwitch *)sw {
-    SGSetEnabled(SGKeyArtistHeaderExternal, sw.on);
 }
 
 - (BOOL)tableView:(UITableView *)table canMoveRowAtIndexPath:(NSIndexPath *)path {

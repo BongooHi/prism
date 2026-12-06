@@ -37,35 +37,18 @@ static __weak UIStackView *sg_stack;
 static __weak UIView *sg_scrim;
 static __weak UICollectionView *sg_homeFeed;
 
-static NSString *const kCachedDisplayNameKey = @"spotifyglass.redesign.cachedDisplayName";
-static NSString *sg_displayName;
+static NSString *const kLegacyCachedDisplayNameKey = @"spotifyglass.redesign.cachedDisplayName";
 
 static NSString *cleanDisplayName(NSString *raw) {
     if (![raw isKindOfClass:NSString.class]) return nil;
     NSString *s = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!s.length || s.length > 42) return nil;
-    // Strip common prefixes/suffixes if an accessibility label says "Profile, Name" or "Name, Profile".
-    if ([s containsString:@","]) {
-        for (NSString *part in [s componentsSeparatedByString:@","]) {
-            NSString *cand = cleanDisplayName(part);
-            if (cand.length) return cand;
-        }
+    NSString *lower = s.lowercaseString;
+    if ([lower containsString:@"prism"] || [lower containsString:@"settings"] || [lower containsString:@"profile"] ||
+        [lower containsString:@"drawer"] || [lower containsString:@"account"] || [lower containsString:@"menu"]) {
         return nil;
     }
-    NSString *lower = s.lowercaseString;
-    static NSSet<NSString *> *blocked;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        blocked = [NSSet setWithArray:@[
-            @"profile", @"view profile", @"your profile", @"account", @"my account",
-            @"settings", @"settings and privacy", @"menu", @"home", @"search", @"your library",
-            @"what's new", @"whats new", @"recents", @"listening history", @"add account",
-            @"your plan", @"prism", @"open navigation drawer", @"side drawer", @"show profile",
-            @"back", @"close", @"premium", @"free",
-        ]];
-    });
-    if ([blocked containsObject:lower]) return nil;
-    // Reject opaque 22+ char all-lowercase/digit Spotify user IDs with no spaces.
+    // Reject opaque 20+ char all-lowercase/digit Spotify user IDs with no spaces.
     if (s.length >= 20 && [s rangeOfString:@" "].location == NSNotFound) {
         NSCharacterSet *nonId = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789"] invertedSet];
         if ([s rangeOfCharacterFromSet:nonId].location == NSNotFound) return nil;
@@ -73,47 +56,37 @@ static NSString *cleanDisplayName(NSString *raw) {
     return s;
 }
 
-static void recordDisplayName(NSString *candidate) {
-    NSString *clean = cleanDisplayName(candidate);
-    if (!clean.length || [clean isEqualToString:sg_displayName]) return;
-    sg_displayName = [clean copy];
-    [NSUserDefaults.standardUserDefaults setObject:sg_displayName forKey:kCachedDisplayNameKey];
-    if (sg_header) {
-        UILabel *title = objc_getAssociatedObject(sg_header, &kTitleKey);
-        if (title && SGFlag(SGRKeyHomeGreeting, YES)) {
-            NSString *text = [NSString stringWithFormat:@"Hello, %@", sg_displayName];
-            title.text = text;
-            title.accessibilityLabel = text;
-        }
+static NSString *resolveDisplayName(void) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    // 1) Explicit user-chosen greeting name in Mod Settings -> Home (highest priority).
+    NSString *custom = [ud stringForKey:SGRKeyHomeGreetingName];
+    if ([custom isKindOfClass:NSString.class]) {
+        NSString *trimmed = [custom stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmed.length) return trimmed;
     }
+    // 2) Real Spotify user display name stored by Spotify's profile model in user defaults.
+    for (NSString *k in @[@"SPTCurrentUserDisplayName", @"com.spotify.user.displayName", @"current_user_display_name", @"user_display_name", @"display_name"]) {
+        NSString *found = cleanDisplayName([ud stringForKey:k]);
+        if (found.length) return found;
+    }
+    return nil;
 }
 
-static NSString *resolveDisplayName(UIView *face) {
-    if (!sg_displayName.length) {
-        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-        NSString *cached = cleanDisplayName([ud stringForKey:kCachedDisplayNameKey]);
-        if (cached.length) sg_displayName = cached;
-        if (!sg_displayName.length) {
-            for (NSString *k in @[@"SPTCurrentUserDisplayName", @"com.spotify.user.displayName", @"current_user_display_name", @"user_display_name", @"display_name"]) {
-                NSString *found = cleanDisplayName([ud stringForKey:k]);
-                if (found.length) { recordDisplayName(found); break; }
-            }
-        }
-    }
-    if (!sg_displayName.length && face) {
-        recordDisplayName(face.accessibilityLabel);
-        if (!sg_displayName.length) {
-            SGForEachView(face, ^(UIView *v) {
-                if (!sg_displayName.length && v.accessibilityLabel.length) recordDisplayName(v.accessibilityLabel);
-            });
-        }
-    }
-    return sg_displayName;
-}
-
-static NSString *homeGreetingText(UIView *face) {
-    NSString *name = resolveDisplayName(face);
+static NSString *homeGreetingText(void) {
+    NSString *name = resolveDisplayName();
     return name.length ? [NSString stringWithFormat:@"Hello, %@", name] : @"Hello";
+}
+
+void SGRHomeRefreshGreeting(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *header = sg_header;
+        if (!header || !SGFlag(SGRKeyHomeGreeting, YES)) return;
+        UILabel *title = objc_getAssociatedObject(header, &kTitleKey);
+        if (!title) return;
+        NSString *text = homeGreetingText();
+        title.text = text;
+        title.accessibilityLabel = text;
+    });
 }
 
 #pragma mark - Liquid Glass Quick-Resume Card
@@ -179,7 +152,8 @@ static NSString *homeGreetingText(UIView *face) {
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
-    [self syncFromState:state];
+    if (NSThread.isMainThread) [self syncFromState:state];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self syncFromState:state]; });
 }
 
 - (void)syncFromState:(SPTPlayerState *)state {
@@ -365,7 +339,7 @@ static void layoutHeader(UIViewController *page) {
     [stack layoutIfNeeded];
 
     UILabel *title = titleIn(header);
-    NSString *text = SGFlag(SGRKeyHomeGreeting, YES) ? homeGreetingText(face) : tabName(header.window);
+    NSString *text = SGFlag(SGRKeyHomeGreeting, YES) ? homeGreetingText() : tabName(header.window);
     if (![title.text isEqualToString:text]) {
         title.text = text;
         title.accessibilityLabel = text;
@@ -403,30 +377,6 @@ static void layoutHeader(UIViewController *page) {
     });
 }
 
-// Capture the current user's Spotify display name from the side drawer's profile header whenever opened.
-%hook _TtC23SideDrawer_ListPageImpl18ListViewController
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIView *root = ((UIViewController *)self).viewIfLoaded;
-    if (!root) return;
-    __block UILabel *bestLabel = nil;
-    __block CGFloat bestFontSize = 0;
-    SGForEachView(root, ^(UIView *v) {
-        if (![v isKindOfClass:UILabel.class]) return;
-        UILabel *lbl = (UILabel *)v;
-        CGRect f = SGFrameIn(lbl, root);
-        if (f.origin.y < 0 || f.origin.y > 190) return;
-        if (!cleanDisplayName(lbl.text)) return;
-        CGFloat sz = lbl.font.pointSize;
-        if (sz > bestFontSize) {
-            bestFontSize = sz;
-            bestLabel = lbl;
-        }
-    });
-    if (bestLabel.text.length) recordDisplayName(bestLabel.text);
-}
-%end
-
 %hook _TtC19Home_FunkisPageImpl20FunkisViewController
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -450,6 +400,7 @@ static void layoutHeader(UIViewController *page) {
 
 %ctor {
     if (!SGRedesignedUI()) return;
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kLegacyCachedDisplayNameKey];
     %init;
     SGRequireClasses(@[
         @"_TtC19Home_FunkisPageImpl20FunkisViewController",

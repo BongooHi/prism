@@ -31,22 +31,30 @@ id<SPTPlayer> SGPlayer(void) {
 
 // What an observer is told about; the state object itself is new with every position report.
 static NSString *keyOf(SPTPlayerState *state) {
+    if (!state) return @"";
+    SPTPlayerTrack *track = [state respondsToSelector:@selector(track)] ? state.track : nil;
+    NSString *trackURI = (track && [track respondsToSelector:@selector(URI)]) ? SGURIString(track.URI) : nil;
+    NSString *ctxURI = [state respondsToSelector:@selector(contextURI)] ? SGURIString(state.contextURI) : nil;
     SPTPlayerOptions *options = [state respondsToSelector:@selector(options)] ? state.options : nil;
     BOOL shuffling = [options respondsToSelector:@selector(shufflingContext)] && options.shufflingContext;
     BOOL repCtx = [options respondsToSelector:@selector(repeatingContext)] && options.repeatingContext;
     BOOL repTrk = [options respondsToSelector:@selector(repeatingTrack)] && options.repeatingTrack;
-    NSUInteger futureCount = [state respondsToSelector:@selector(future)] ? state.future.count : 0;
-    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d%d%d|%lu", SGURIString(state.track.URI), SGURIString(state.contextURI),
+    NSUInteger futureCount = ([state respondsToSelector:@selector(future)] && [state.future isKindOfClass:NSArray.class]) ? state.future.count : 0;
+    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d%d%d|%lu", trackURI ?: @"", ctxURI ?: @"",
             state.isPaused, state.isPlaying, [state respondsToSelector:@selector(isLoading)] && state.isLoading,
             shuffling, repCtx, repTrk, (unsigned long)futureCount];
 }
 
 static void publish(SPTPlayerState *state) {
+    if (!state) return;
     sg_playerState = state;
     NSString *key = keyOf(state);
     if ([key isEqualToString:sg_stateKey]) return;
     sg_stateKey = key;
-    for (id<SGPlayerStateObserver> observer in sg_stateObservers.allObjects) [observer playerStateDidChange:state];
+    NSArray<id<SGPlayerStateObserver>> *snapshot = sg_stateObservers.allObjects;
+    for (id<SGPlayerStateObserver> observer in snapshot) {
+        if ([observer respondsToSelector:@selector(playerStateDidChange:)]) [observer playerStateDidChange:state];
+    }
 }
 
 static void report(id state, BOOL platform) {

@@ -1,4 +1,3 @@
-#import <objc/message.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -203,7 +202,17 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
     _durationLabel.textAlignment = NSTextAlignmentRight;
 
     for (UIView *v in @[_artView, _titleLabel, _artistLabel, _durationLabel]) [self.contentView addSubview:v];
+    self.showsReorderControl = YES;
     return self;
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.representedKey = nil;
+    _artView.image = nil;
+    _titleLabel.text = nil;
+    _artistLabel.text = nil;
+    _durationLabel.text = nil;
 }
 
 - (void)layoutSubviews {
@@ -310,7 +319,7 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 }
 @end
 
-#pragma mark - Full Queue Collector (captures full upcoming queue across all SPTEsperantoPlayer instances)
+#pragma mark - Safe Full Queue Collector (zero unverified selectors, strictly main-thread)
 
 static NSString *const kFullQueueUpdatedNotification = @"SGRFullQueueDidUpdateNotification";
 static NSHashTable *sg_allPlayers;
@@ -319,8 +328,10 @@ static NSArray<SPTPlayerTrack *> *sg_bestFutureTracks;
 
 static NSArray<SPTPlayerTrack *> *extractTracksFromCollection(id raw) {
     if (![raw isKindOfClass:NSArray.class]) return @[];
+    Class trackCls = objc_getClass("SPTPlayerTrack");
     NSMutableArray<SPTPlayerTrack *> *out = [NSMutableArray array];
     for (id obj in (NSArray *)raw) {
+        if (trackCls && ![obj isKindOfClass:trackCls]) continue;
         if ([obj respondsToSelector:@selector(trackTitle)] && [obj respondsToSelector:@selector(URI)]) {
             [out addObject:obj];
         }
@@ -328,81 +339,38 @@ static NSArray<SPTPlayerTrack *> *extractTracksFromCollection(id raw) {
     return out;
 }
 
-static void ingestFullQueueState(SPTPlayerState *state) {
-    if (!state || ![state respondsToSelector:@selector(track)]) return;
-    NSString *curURI = SGURIString(state.track.URI);
-    if (!curURI.length) return;
+static BOOL ingestFullQueueState(id rawState, BOOL notify) {
+    if (!rawState || ![rawState isKindOfClass:objc_getClass("SPTPlayerState")]) return NO;
+    SPTPlayerState *state = (SPTPlayerState *)rawState;
+    SPTPlayerTrack *track = [state respondsToSelector:@selector(track)] ? state.track : nil;
+    NSString *curURI = track ? SGURIString(track.URI) : nil;
+    if (!curURI.length) return NO;
 
-    NSMutableArray<SPTPlayerTrack *> *best = [NSMutableArray array];
-    if ([state respondsToSelector:@selector(future)]) {
-        [best addObjectsFromArray:extractTracksFromCollection(state.future)];
-    }
-    for (NSString *selName in @[@"nextTracks", @"queueTracks", @"futureTracks"]) {
-        SEL s = NSSelectorFromString(selName);
-        if ([state respondsToSelector:s]) {
-            id val = ((id (*)(id, SEL))objc_msgSend)(state, s);
-            NSArray<SPTPlayerTrack *> *cand = extractTracksFromCollection(val);
-            if (cand.count > best.count) best = [cand mutableCopy];
-        }
-    }
-    if (!best.count) return;
-
+    NSArray<SPTPlayerTrack *> *future = [state respondsToSelector:@selector(future)]
+        ? extractTracksFromCollection(state.future) : @[];
     BOOL trackChanged = ![curURI isEqualToString:sg_bestFutureTrackURI];
-    if (trackChanged || best.count > sg_bestFutureTracks.count) {
+    if (trackChanged) {
         sg_bestFutureTrackURI = [curURI copy];
-        sg_bestFutureTracks = [best copy];
-        [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+        sg_bestFutureTracks = [future copy];
+        if (notify) [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+        return YES;
     }
+    if (future.count > sg_bestFutureTracks.count) {
+        sg_bestFutureTracks = [future copy];
+        if (notify) [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+        return YES;
+    }
+    return NO;
 }
 
-static void ingestQueuePayload(id payload, NSString *curURI) {
-    if (!payload || !curURI.length) return;
-    NSMutableArray<SPTPlayerTrack *> *combined = [NSMutableArray array];
-    if ([payload isKindOfClass:NSArray.class]) {
-        [combined addObjectsFromArray:extractTracksFromCollection(payload)];
-    } else {
-        for (NSString *selName in @[@"nextTracks", @"queueTracks", @"tracks", @"future"]) {
-            SEL s = NSSelectorFromString(selName);
-            if ([payload respondsToSelector:s]) {
-                id val = ((id (*)(id, SEL))objc_msgSend)(payload, s);
-                [combined addObjectsFromArray:extractTracksFromCollection(val)];
-            }
-        }
-    }
-    if (combined.count > sg_bestFutureTracks.count || ![curURI isEqualToString:sg_bestFutureTrackURI]) {
-        if (combined.count > 0) {
-            sg_bestFutureTrackURI = [curURI copy];
-            sg_bestFutureTracks = [combined copy];
-            [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
-        }
-    }
-}
-
-static void requestExpandedQueueFromPlayers(void) {
-    NSString *curURI = SGURIString(SGPlayerState().track.URI);
+static void pullStateFromAllPlayers(void) {
     NSMutableArray *players = [NSMutableArray array];
     if (sg_allPlayers) [players addObjectsFromArray:sg_allPlayers.allObjects];
     id primary = SGPlayer();
     if (primary && ![players containsObject:primary]) [players addObject:primary];
-
     for (id player in players) {
         if ([player respondsToSelector:@selector(state)]) {
-            id st = ((id (*)(id, SEL))objc_msgSend)(player, @selector(state));
-            if (st) ingestFullQueueState(st);
-        }
-        SEL fetchQueueSel = NSSelectorFromString(@"fetchQueue:");
-        if ([player respondsToSelector:fetchQueueSel]) {
-            void (^cb)(id) = ^(id res) {
-                dispatch_async(dispatch_get_main_queue(), ^{ ingestQueuePayload(res, curURI); });
-            };
-            ((void (*)(id, SEL, id))objc_msgSend)(player, fetchQueueSel, cb);
-        }
-        SEL fetchStateSel = NSSelectorFromString(@"fetchState:");
-        if ([player respondsToSelector:fetchStateSel]) {
-            void (^cb)(id) = ^(id res) {
-                dispatch_async(dispatch_get_main_queue(), ^{ ingestFullQueueState(res); });
-            };
-            ((void (*)(id, SEL, id))objc_msgSend)(player, fetchStateSel, cb);
+            ingestFullQueueState([(id<SPTPlayer>)player state], NO);
         }
     }
 }
@@ -412,8 +380,9 @@ static void requestExpandedQueueFromPlayers(void) {
 
 @implementation SGRQueueObserver
 - (void)player:(id)player stateDidChange:(id)state {
+    if (!state) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        ingestFullQueueState(state);
+        ingestFullQueueState(state, YES);
     });
 }
 @end
@@ -439,6 +408,7 @@ static SGRQueueObserver *sg_queueObserver;
     NSMutableArray<SPTPlayerTrack *> *_tracks;
     NSMutableSet<NSString *> *_removedURIs;
     NSString *_activeTrackURI;
+    NSUInteger _paletteGen;
     BOOL _selecting;
     NSTimer *_sleepTick;
 }
@@ -527,8 +497,8 @@ static SGRQueueObserver *sg_queueObserver;
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.window) {
-        requestExpandedQueueFromPlayers();
-        [self refreshNow];
+        pullStateFromAllPlayers();
+        [self syncFromState:SGPlayerState()];
     }
     [self updateSleepTicker];
 }
@@ -576,31 +546,41 @@ static SGRQueueObserver *sg_queueObserver;
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
-    ingestFullQueueState(state);
-    [self syncFromState:state];
+    dispatch_block_t run = ^{
+        ingestFullQueueState(state, NO);
+        [self syncFromState:state];
+    };
+    if (NSThread.isMainThread) run();
+    else dispatch_async(dispatch_get_main_queue(), run);
 }
 
 - (void)refreshNow {
-    requestExpandedQueueFromPlayers();
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self refreshNow]; });
+        return;
+    }
+    pullStateFromAllPlayers();
     [self syncFromState:SGPlayerState()];
 }
 
 - (void)syncFromState:(SPTPlayerState *)state {
+    if (!state) return;
     UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+    NSString *curURI = state.track ? SGURIString(state.track.URI) : nil;
     if (art) {
+        NSUInteger gen = ++_paletteGen;
         __weak typeof(self) weakSelf = self;
         SGRPaletteRequest req = {0};
         req.flow = YES;
-        [SGRPalette paletteForImage:art identity:SGURIString(state.track.URI) request:req completion:^(SGRPalette *palette) {
+        [SGRPalette paletteForImage:art identity:curURI request:req completion:^(SGRPalette *palette) {
             __strong typeof(self) strong = weakSelf;
-            if (!strong) return;
+            if (!strong || !palette || strong->_paletteGen != gen) return;
             strong->_accentColor = vibrantAccentFromColor(palette.flowColors.lastObject ?: palette.edgeColor);
             [strong refreshPills];
         }];
     }
     _queueSubtitle.text = contextSubtitleForState(state);
 
-    NSString *curURI = SGURIString(state.track.URI);
     BOOL trackChanged = curURI.length && ![curURI isEqualToString:_activeTrackURI];
     if (trackChanged) {
         _activeTrackURI = [curURI copy];
@@ -612,7 +592,7 @@ static SGRQueueObserver *sg_queueObserver;
         source = sg_bestFutureTracks;
     }
 
-    // Never truncate a fuller active track list down to a smaller 2-track heartbeat on the same song.
+    // Never truncate a fuller active track list down to a smaller heartbeat on the same song.
     if (!trackChanged && _tracks.count > source.count && source.count <= 2) {
         [self refreshPills];
         return;
@@ -709,6 +689,7 @@ static SGRQueueObserver *sg_queueObserver;
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     SGRQueueTrackCell *cell = [table dequeueReusableCellWithIdentifier:@"track" forIndexPath:path];
+    if (path.row < 0 || (NSUInteger)path.row >= _tracks.count) return cell;
     SPTPlayerTrack *track = _tracks[(NSUInteger)path.row];
     cell.titleLabel.text = track.trackTitle ?: @"Unknown Track";
     cell.artistLabel.text = track.artistName ?: @"";
@@ -738,28 +719,27 @@ static SGRQueueObserver *sg_queueObserver;
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     if (_selecting) return;
     [table deselectRowAtIndexPath:path animated:YES];
-    if ((NSUInteger)path.row >= _tracks.count) return;
+    if (path.row < 0 || (NSUInteger)path.row >= _tracks.count) return;
     SPTPlayerTrack *track = _tracks[(NSUInteger)path.row];
     id<SPTPlayer> player = SGPlayer();
-    if ([player respondsToSelector:@selector(skipToNextTrackWithOptions:track:)]) {
+    if (player && track && [player respondsToSelector:@selector(skipToNextTrackWithOptions:track:)]) {
         [player skipToNextTrackWithOptions:nil track:track];
     }
     SGPlayFeedback(SGFeedbackSkip);
 }
 
-// Swipe Right -> Play Next (Queue Next)
+- (BOOL)tableView:(UITableView *)table canEditRowAtIndexPath:(NSIndexPath *)path {
+    return path.row >= 0 && (NSUInteger)path.row < _tracks.count;
+}
+
+// Swipe Right -> Play Next (moves track to index 0 of upcoming queue)
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)table leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
-    if (_selecting || (NSUInteger)path.row >= _tracks.count) return nil;
+    if (_selecting || path.row < 0 || (NSUInteger)path.row >= _tracks.count) return nil;
     __weak typeof(self) weakSelf = self;
     UIContextualAction *playNext = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"Play Next" handler:^(__unused UIContextualAction *action, __unused UIView *source, void (^done)(BOOL)) {
         __strong typeof(self) strong = weakSelf;
-        if (!strong || (NSUInteger)path.row >= strong->_tracks.count) { done(NO); return; }
+        if (!strong || path.row < 0 || (NSUInteger)path.row >= strong->_tracks.count) { done(NO); return; }
         SPTPlayerTrack *track = strong->_tracks[(NSUInteger)path.row];
-        id player = SGPlayer();
-        SEL queueSel = NSSelectorFromString(@"queueTrack:");
-        if (player && [player respondsToSelector:queueSel]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(player, queueSel, track);
-        }
         if (path.row > 0) {
             [strong->_tracks removeObjectAtIndex:(NSUInteger)path.row];
             [strong->_tracks insertObject:track atIndex:0];
@@ -768,7 +748,7 @@ static SGRQueueObserver *sg_queueObserver;
         SGPlayFeedback(SGFeedbackToggle);
         done(YES);
     }];
-    playNext.backgroundColor = [UIColor colorWithRed:0.18 green:0.48 blue:0.96 alpha:1.0];
+    playNext.backgroundColor = _accentColor ?: [UIColor colorWithRed:0.18 green:0.48 blue:0.96 alpha:1.0];
     playNext.image = [UIImage systemImageNamed:@"text.line.first.and.arrowtriangle.forward"];
     UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[playNext]];
     cfg.performsFirstActionWithFullSwipe = YES;
@@ -777,22 +757,14 @@ static SGRQueueObserver *sg_queueObserver;
 
 // Swipe Left -> Remove from Queue
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)table trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
-    if (_selecting || (NSUInteger)path.row >= _tracks.count) return nil;
+    if (_selecting || path.row < 0 || (NSUInteger)path.row >= _tracks.count) return nil;
     __weak typeof(self) weakSelf = self;
     UIContextualAction *remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Remove" handler:^(__unused UIContextualAction *action, __unused UIView *source, void (^done)(BOOL)) {
         __strong typeof(self) strong = weakSelf;
-        if (!strong || (NSUInteger)path.row >= strong->_tracks.count) { done(NO); return; }
+        if (!strong || path.row < 0 || (NSUInteger)path.row >= strong->_tracks.count) { done(NO); return; }
         SPTPlayerTrack *track = strong->_tracks[(NSUInteger)path.row];
         NSString *u = SGURIString(track.URI);
         if (u) [strong->_removedURIs addObject:u];
-        id player = SGPlayer();
-        for (NSString *selName in @[@"removeTrackFromQueue:", @"removeFromQueue:"]) {
-            SEL s = NSSelectorFromString(selName);
-            if (player && [player respondsToSelector:s]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(player, s, track);
-                break;
-            }
-        }
         [strong->_tracks removeObjectAtIndex:(NSUInteger)path.row];
         [strong->_table deleteRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationAutomatic];
         SGPlayFeedback(SGFeedbackToggle);
@@ -805,11 +777,11 @@ static SGRQueueObserver *sg_queueObserver;
 }
 
 - (BOOL)tableView:(UITableView *)table canMoveRowAtIndexPath:(NSIndexPath *)path {
-    return YES;
+    return path.row >= 0 && (NSUInteger)path.row < _tracks.count;
 }
 
 - (void)tableView:(UITableView *)table moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
-    if ((NSUInteger)from.row >= _tracks.count || (NSUInteger)to.row >= _tracks.count) return;
+    if (from.row < 0 || to.row < 0 || (NSUInteger)from.row >= _tracks.count || (NSUInteger)to.row >= _tracks.count) return;
     SPTPlayerTrack *t = _tracks[(NSUInteger)from.row];
     [_tracks removeObjectAtIndex:(NSUInteger)from.row];
     [_tracks insertObject:t atIndex:(NSUInteger)to.row];
@@ -818,20 +790,22 @@ static SGRQueueObserver *sg_queueObserver;
 @end
 
 // Watch every SPTEsperantoPlayer instance so queue/connect players carrying the full upcoming future
-// track list feed SGRInlineQueueView rather than getting stuck on Now Playing's 2-track window.
+// track list feed SGRInlineQueueView without calling any unverified selectors.
 %hook SPTEsperantoPlayer
 - (void)addPlayerObserver:(id)observer {
     %orig;
-    if (observer == sg_queueObserver) return;
-    id player = self;
+    if (!observer || observer == sg_queueObserver) return;
+    __weak id weakPlayer = self;
     dispatch_async(dispatch_get_main_queue(), ^{
+        id player = weakPlayer;
+        if (!player) return;
         if (!sg_allPlayers) sg_allPlayers = [NSHashTable weakObjectsHashTable];
         if ([sg_allPlayers containsObject:player]) return;
         [sg_allPlayers addObject:player];
         if (!sg_queueObserver) sg_queueObserver = [SGRQueueObserver new];
         [(id<SPTPlayer>)player addPlayerObserver:sg_queueObserver];
         if ([player respondsToSelector:@selector(state)]) {
-            ingestFullQueueState([(id<SPTPlayer>)player state]);
+            ingestFullQueueState([(id<SPTPlayer>)player state], YES);
         }
     });
 }

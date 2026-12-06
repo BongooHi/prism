@@ -16,12 +16,14 @@
 #import <UIKit/UIKit.h>
 
 #define SGRKeyHomeGreeting @"spotifyglass.redesign.home.greeting"
+#define SGRKeyHomeGreetingName @"spotifyglass.redesign.home.greetingName"
 #define SGRKeyHomeQuickResume @"spotifyglass.redesign.home.quickResume"
 #define SGRKeyHomeHidePromo @"spotifyglass.redesign.home.hidePromo"
 #define SGRKeyHomeHideMerch @"spotifyglass.redesign.home.hideMerch"
 #define SGRKeyHomeHidePodcasts @"spotifyglass.redesign.home.hidePodcasts"
 
 UIViewController *SGRHomeSettingsPage(void);
+void SGRHomeRefreshGreeting(void);
 
 // Whether HomeSections.x has collapsed the section in this cell.
 BOOL SGRHomeSectionCollapsed(UIView *cell);

@@ -315,8 +315,27 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
     return fill;
 }
 
+static UIColor *brightActiveTabColor(void) {
+    UIColor *accent = SGRAccent();
+    CGFloat h = 0, s = 0, b = 0, a = 1;
+    if ([accent getHue:&h saturation:&s brightness:&b alpha:&a]) {
+        return [UIColor colorWithHue:h saturation:s brightness:MAX(0.95, b) alpha:1.0];
+    }
+    return UIColor.whiteColor;
+}
+
+static UIVisualEffectView *makeBackdropBlur(void) {
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    blur.layer.cornerCurve = kCACornerCurveContinuous;
+    blur.clipsToBounds = YES;
+    blur.userInteractionEnabled = NO;
+    return blur;
+}
+
 @implementation SGRAppleTabBar {
     UIView *_leftPill;
+    UIVisualEffectView *_leftBlur;
     UIVisualEffectView *_leftGlass;
     UIView *_leftFill;
     CAGradientLayer *_leftSheen;
@@ -325,6 +344,7 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
     NSMutableArray<UIImageView *> *_leftIcons;
 
     UIControl *_rightCircle;
+    UIVisualEffectView *_rightBlur;
     UIVisualEffectView *_rightGlass;
     UIView *_rightFill;
     CAGradientLayer *_rightSheen;
@@ -351,10 +371,14 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
     _rightSourceIndex = NSNotFound;
     _selectedSourceIndex = 0;
 
-    // Left Liquid Glass pill (all interactive icons sit inside glass.contentView so glyphs never refract).
+    // Left Liquid Glass pill: full-bounds SystemChromeMaterialDark blur at index 0 for genuine frosted blur
+    // across 100% of the pill interior, topped by iOS 26 Liquid Glass rim + lens strictly below tab icons.
     _leftPill = [UIView new];
     _leftPill.clipsToBounds = NO;
     [self addSubview:_leftPill];
+
+    _leftBlur = makeBackdropBlur();
+    [_leftPill insertSubview:_leftBlur atIndex:0];
 
     _leftGlass = [[UIVisualEffectView alloc] initWithEffect:fullFillGlassEffect()];
     _leftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -363,20 +387,26 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
 
     CAGradientLayer *ls = nil;
     _leftFill = makeGlassInnerFill(&ls);
+    _leftFill.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
+    _leftFill.layer.zPosition = 0;
     _leftSheen = ls;
     [_leftGlass.contentView addSubview:_leftFill];
 
     _leftLens = [UIView new];
-    _leftLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _leftLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
     _leftLens.layer.cornerCurve = kCACornerCurveContinuous;
+    _leftLens.layer.zPosition = 1;
     _leftLens.userInteractionEnabled = NO;
     [_leftGlass.contentView addSubview:_leftLens];
 
-    // Right detached Liquid Glass circle (Library / trailing tab).
+    // Right detached Liquid Glass circle (Library / trailing tab) with matching full-bounds blur.
     _rightCircle = [UIControl new];
     _rightCircle.clipsToBounds = NO;
     [_rightCircle addTarget:self action:@selector(rightCircleTapped) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_rightCircle];
+
+    _rightBlur = makeBackdropBlur();
+    [_rightCircle insertSubview:_rightBlur atIndex:0];
 
     _rightGlass = [[UIVisualEffectView alloc] initWithEffect:fullFillGlassEffect()];
     _rightGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -386,16 +416,20 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
 
     CAGradientLayer *rs = nil;
     _rightFill = makeGlassInnerFill(&rs);
+    _rightFill.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
+    _rightFill.layer.zPosition = 0;
     _rightSheen = rs;
     [_rightGlass.contentView addSubview:_rightFill];
 
     _rightLens = [UIView new];
-    _rightLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+    _rightLens.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    _rightLens.layer.zPosition = 1;
     _rightLens.userInteractionEnabled = NO;
     [_rightGlass.contentView addSubview:_rightLens];
 
     _rightIcon = [UIImageView new];
     _rightIcon.contentMode = UIViewContentModeScaleAspectFit;
+    _rightIcon.layer.zPosition = 2;
     _rightIcon.userInteractionEnabled = NO;
     [_rightGlass.contentView addSubview:_rightIcon];
 
@@ -441,6 +475,7 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
         NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
         UIControl *slot = [UIControl new];
         slot.tag = (NSInteger)srcIdx;
+        slot.layer.zPosition = 2;
         [slot addTarget:self action:@selector(leftSlotTapped:) forControlEvents:UIControlEventTouchUpInside];
         if (srcIdx < _sources.count && isHome(_sources[srcIdx], self.stockBar)) {
             UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(homeHeld:)];
@@ -491,22 +526,26 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
 }
 
 - (void)refreshIconsAndTint {
-    UIColor *accent = SGRAccent();
-    UIColor *inactive = [UIColor colorWithWhite:1.0 alpha:0.92];
+    UIColor *activeColor = brightActiveTabColor();
+    UIColor *inactiveColor = [UIColor colorWithWhite:1.0 alpha:0.74];
 
     for (NSUInteger i = 0; i < _leftSourceIndices.count && i < _leftIcons.count; i++) {
         NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
         BOOL active = (srcIdx == _selectedSourceIndex);
         UIImageView *iv = _leftIcons[i];
-        iv.image = [self iconForSourceIndex:srcIdx active:active];
-        iv.tintColor = active ? accent : inactive;
+        UIImage *img = [self iconForSourceIndex:srcIdx active:active];
+        iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        iv.tintColor = active ? activeColor : inactiveColor;
+        iv.alpha = 1.0;
     }
 
     _rightCircle.hidden = (_rightSourceIndex == NSNotFound);
     if (_rightSourceIndex != NSNotFound) {
         BOOL rightActive = (_rightSourceIndex == _selectedSourceIndex);
-        _rightIcon.image = [self iconForSourceIndex:_rightSourceIndex active:rightActive];
-        _rightIcon.tintColor = rightActive ? accent : inactive;
+        UIImage *img = [self iconForSourceIndex:_rightSourceIndex active:rightActive];
+        _rightIcon.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        _rightIcon.tintColor = rightActive ? activeColor : inactiveColor;
+        _rightIcon.alpha = 1.0;
     }
 }
 
@@ -589,6 +628,8 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
         ? CGRectMake(kAppleMargin, cmpY, kAppleCompactH, kAppleCompactH)
         : CGRectMake(kAppleMargin, expY, expLeftW, kAppleExpandedH);
     _leftPill.frame = leftFrame;
+    _leftBlur.frame = _leftPill.bounds;
+    _leftBlur.layer.cornerRadius = leftFrame.size.height / 2.0;
     _leftGlass.frame = _leftPill.bounds;
     SGShapeGlass(_leftGlass, leftFrame.size.height / 2.0, YES);
     _leftFill.frame = _leftGlass.contentView.bounds;
@@ -646,6 +687,8 @@ static UIView *makeGlassInnerFill(CAGradientLayer **outSheen) {
     CGFloat rightSide = collapsed ? kAppleCompactH : kAppleExpandedH;
     CGRect rightFrame = CGRectMake(w - kAppleMargin - rightSide, collapsed ? cmpY : expY, rightSide, rightSide);
     _rightCircle.frame = rightFrame;
+    _rightBlur.frame = _rightCircle.bounds;
+    _rightBlur.layer.cornerRadius = rightSide / 2.0;
     _rightGlass.frame = _rightCircle.bounds;
     SGShapeGlass(_rightGlass, rightSide / 2.0, YES);
     _rightFill.frame = _rightGlass.contentView.bounds;
