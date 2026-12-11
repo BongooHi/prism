@@ -160,6 +160,10 @@ static void triggerSpotifyBarOpen(UIView *root) {
     return YES;
 }
 
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -324,7 +328,9 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
         [mini layoutIfNeeded];
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        if (sg_barCollapseAnim == anim) sg_barCollapseAnim = nil;
         [mini syncFromState:SGPlayerState()];
+        [mini layoutIfNeeded];
     }];
     sg_barCollapseAnim = anim;
     [anim startAnimation];
@@ -526,11 +532,22 @@ static void styleNowPlayingBar(UIViewController *container) {
 // Ensure taps reach the contracted miniplayer pill even when it drops slightly below container bounds.
 %hook UIView
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (self == sg_barContainerView && sg_barCollapsed && sg_appleMiniBar && !sg_appleMiniBar.hidden) {
-        CGPoint pt = [sg_appleMiniBar convertPoint:point fromView:self];
-        if ([sg_appleMiniBar pointInside:pt withEvent:event]) {
-            UIView *hit = [sg_appleMiniBar hitTest:pt withEvent:event];
+    if (sg_barCollapsed && sg_appleMiniBar && !sg_appleMiniBar.hidden) {
+        if (self == sg_barContainerView) {
+            CGPoint pt = [sg_appleMiniBar convertPoint:point fromView:self];
+            if ([sg_appleMiniBar pointInside:pt withEvent:event]) {
+                UIView *hit = [sg_appleMiniBar hitTest:pt withEvent:event];
+                if (hit) return hit;
+            }
+        } else if (sg_barContainerView && self == sg_barContainerView.superview) {
+            UIView *hit = %orig;
             if (hit) return hit;
+            CGPoint pt = [sg_appleMiniBar convertPoint:point fromView:self];
+            if ([sg_appleMiniBar pointInside:pt withEvent:event]) {
+                UIView *miniHit = [sg_appleMiniBar hitTest:pt withEvent:event];
+                if (miniHit) return miniHit;
+            }
+            return nil;
         }
     }
     return %orig;

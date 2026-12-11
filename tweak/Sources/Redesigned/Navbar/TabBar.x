@@ -500,6 +500,11 @@ static UIView *findPlatterIn(UIView *view) {
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (_scrollCollapsed) {
+        BOOL inLeft = _compactLeftCircle.userInteractionEnabled && !_compactLeftCircle.hidden && CGRectContainsPoint(_compactLeftCircle.frame, point);
+        BOOL inRight = _rightCircle.userInteractionEnabled && !_rightCircle.hidden && CGRectContainsPoint(_rightCircle.frame, point);
+        if (!inLeft && !inRight) return nil;
+    }
     UIView *hit = [super hitTest:point withEvent:event];
     if (!hit || hit == self || hit == _bottomBlur || hit == _bottomScrim) return nil;
     // Pass touches in the empty transparent area of _leftTabBar outside its glass platter through to the page.
@@ -762,7 +767,13 @@ static UIView *findPlatterIn(UIView *view) {
     if (!CGPointEqualToPoint(_leftTabBar.center, leftBarCenter)) {
         _leftTabBar.center = leftBarCenter;
     }
-    if (!collapsed) [_leftTabBar layoutIfNeeded];
+    if (!collapsed) {
+        _leftTabBar.hidden = NO;
+        _leftTabBar.transform = CGAffineTransformIdentity;
+        _leftTabBar.alpha = 1.0;
+        _leftTabBar.userInteractionEnabled = YES;
+        [_leftTabBar layoutIfNeeded];
+    }
 
     CGRect platter = [self resolvedPlatterRect];
     CGFloat expSide = platter.size.height;
@@ -786,6 +797,7 @@ static UIView *findPlatterIn(UIView *view) {
 
     if (collapsed) {
         CGFloat dx = (kAppleCompactMargin + kAppleCompactH / 2.0) - CGRectGetMidX(platter);
+        _leftTabBar.hidden = NO;
         _leftTabBar.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.68, 0.78), CGAffineTransformMakeTranslation(dx * 0.55, cmpY - expY));
         _leftTabBar.alpha = 0.0;
         _leftTabBar.userInteractionEnabled = NO;
@@ -794,6 +806,7 @@ static UIView *findPlatterIn(UIView *view) {
         _compactLeftCircle.transform = CGAffineTransformIdentity;
         _compactLeftCircle.userInteractionEnabled = YES;
     } else {
+        _leftTabBar.hidden = NO;
         _leftTabBar.transform = CGAffineTransformIdentity;
         _leftTabBar.alpha = 1.0;
         _leftTabBar.userInteractionEnabled = YES;
@@ -842,7 +855,9 @@ static UIView *findPlatterIn(UIView *view) {
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
         __strong typeof(weakSelf) strong = weakSelf;
-        if (strong) strong->_morphAnim = nil;
+        if (!strong || strong->_morphAnim != anim) return;
+        strong->_morphAnim = nil;
+        [strong applyLayoutForCollapsed:strong->_scrollCollapsed];
     }];
     _morphAnim = anim;
     [anim startAnimation];
@@ -882,6 +897,11 @@ void SGRRefreshTabBarBackdrop(void) {
     return insets;
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (apple && !apple.hidden && apple.superview == self && apple.scrollCollapsed) {
+        CGPoint p = [apple convertPoint:point fromView:self];
+        return [apple hitTest:p withEvent:event];
+    }
     UIView *hit = [super hitTest:point withEvent:event];
     return hit == self ? nil : hit;
 }
@@ -1148,24 +1168,56 @@ static void itemDidLayOut(UIView *item) {
 %end
 
 // Matched spring scroll-collapse: when dragging vertically down a full-screen feed, morph the split
-// Liquid Glass tab bar into sleek 46pt left/right circles flanking the centered miniplayer pill.
+// Liquid Glass tab bar into sleek 48pt left/right circles flanking the centered miniplayer pill.
 static char kLastOffsetKey;
+static CFTimeInterval sg_lastScrollFlipTime;
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {
     %orig;
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || apple.hidden || !apple.window || !SGRUsesAppleMusicBars() || SGAppIsBackgrounded()) return;
     if (!self.isDragging || self.bounds.size.height < 420 || self.contentSize.height <= self.bounds.size.height + 160) return;
-    NSNumber *prev = objc_getAssociatedObject(self, &kLastOffsetKey);
-    objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!prev) return;
-    CGFloat delta = offset.y - prev.doubleValue;
-    if (offset.y <= -self.adjustedContentInset.top + 16) {
-        [apple setScrollCollapsed:NO animated:YES];
-    } else if (delta > 6.0) {
-        [apple setScrollCollapsed:YES animated:YES];
-    } else if (delta < -6.0) {
-        [apple setScrollCollapsed:NO animated:YES];
+
+    // Ignore top/bottom rubber-band overscroll so bouncing doesn't flip the bar back and forth.
+    CGFloat minY = -self.adjustedContentInset.top;
+    CGFloat maxY = MAX(minY, self.contentSize.height + self.adjustedContentInset.bottom - self.bounds.size.height);
+    if (offset.y < minY - 1.0 || offset.y > maxY + 1.0) return;
+
+    NSNumber *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
+    if (!anchor) {
+        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - sg_lastScrollFlipTime < 0.20) {
+        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    CGFloat anchorY = anchor.doubleValue;
+    CGFloat delta = offset.y - anchorY;
+    if (offset.y <= minY + 16.0) {
+        if (apple.scrollCollapsed) {
+            sg_lastScrollFlipTime = now;
+            [apple setScrollCollapsed:NO animated:YES];
+        }
+        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (delta >= 20.0) {
+        if (!apple.scrollCollapsed) {
+            sg_lastScrollFlipTime = now;
+            [apple setScrollCollapsed:YES animated:YES];
+        }
+        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (delta <= -20.0) {
+        if (apple.scrollCollapsed) {
+            sg_lastScrollFlipTime = now;
+            [apple setScrollCollapsed:NO animated:YES];
+        }
+        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
+        // Advance the anchor while continuing in the same direction so a subsequent reversal triggers after 20pt.
+        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 %end
