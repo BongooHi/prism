@@ -324,13 +324,22 @@ static UIView *findPlatterIn(UIView *view) {
     return found;
 }
 
+@interface SGRBottomScrimView : UIView
+@end
+
+@implementation SGRBottomScrimView
++ (Class)layerClass {
+    return CAGradientLayer.class;
+}
+@end
+
 @implementation SGRAppleTabBar {
-    // Distinct soft frosted blur + dark gradient behind the bottom chrome (strictly behind glass pills,
-    // zPosition <= -10 so BarTransition.x never mistakes it for a glass platter).
-    UIView *_bottomScrim;
-    CAGradientLayer *_bottomScrimGrad;
+    // Unified progressive blur + dark gradient scrim behind the bottom chrome (strictly behind
+    // glass pills, zPosition <= -9 so BarTransition.x never mistakes it for a glass platter).
     UIVisualEffectView *_bottomBlur;
     CAGradientLayer *_bottomBlurMask;
+    SGRBottomScrimView *_bottomScrim;
+    CGFloat _restingBackdropTop;
 
     // Real iOS 26 UITabBar for the left pill (Home + Search) — natively renders Apple's interactive
     // expanding chromatic-dispersion Liquid Glass refracting loupe on press-and-drag.
@@ -365,32 +374,36 @@ static UIView *findPlatterIn(UIView *view) {
     _rightSourceIndex = NSNotFound;
     _selectedSourceIndex = 0;
     _cachedPlatterRect = CGRectNull;
+    _restingBackdropTop = -28.0;
 
-    // 1) Subtle dark scrim + distinct frosted blur backdrop behind the bottom buttons.
-    _bottomScrim = [UIView new];
-    _bottomScrim.userInteractionEnabled = NO;
-    _bottomScrim.layer.zPosition = -11;
-    _bottomScrimGrad = [CAGradientLayer layer];
-    _bottomScrimGrad.colors = @[
-        (id)[UIColor colorWithWhite:0.0 alpha:0.08].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.34].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.62].CGColor,
-    ];
-    _bottomScrimGrad.locations = @[@0.0, @0.50, @1.0];
-    [_bottomScrim.layer addSublayer:_bottomScrimGrad];
-    [self addSubview:_bottomScrim];
-
+    // 1) Unified progressive blur + dark gradient scrim behind the bottom chrome.
     _bottomBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
     _bottomBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _bottomBlur.userInteractionEnabled = NO;
     _bottomBlur.layer.zPosition = -10;
     _bottomBlurMask = [CAGradientLayer layer];
     _bottomBlurMask.colors = @[
-        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.85].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.92].CGColor,
     ];
+    _bottomBlurMask.locations = @[@0.0, @0.24, @0.60, @1.0];
     _bottomBlur.layer.mask = _bottomBlurMask;
     [self addSubview:_bottomBlur];
+
+    _bottomScrim = [SGRBottomScrimView new];
+    _bottomScrim.userInteractionEnabled = NO;
+    _bottomScrim.layer.zPosition = -9;
+    CAGradientLayer *scrimGrad = (CAGradientLayer *)_bottomScrim.layer;
+    scrimGrad.colors = @[
+        (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.24].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.52].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.72].CGColor,
+    ];
+    scrimGrad.locations = @[@0.0, @0.30, @0.65, @1.0];
+    [self addSubview:_bottomScrim];
 
     // 2) Real Apple iOS 26 UITabBar for the left capsule (Home + Search, icon-only).
     _leftTabBar = [[UITabBar alloc] initWithFrame:CGRectZero];
@@ -697,33 +710,36 @@ static UIView *findPlatterIn(UIView *view) {
 
 - (void)updateBottomBackdropForCollapsed:(BOOL)collapsed {
     CGRect b = self.bounds;
-    BOOL hasMiniAbove = !collapsed && !CGRectIsNull(SGRNowPlayingCardFrameIn(self, NULL));
-    CGFloat topExtend = hasMiniAbove ? 0.0 : 20.0;
-    CGRect backdropFrame = CGRectMake(0, -topExtend, b.size.width, b.size.height + topExtend);
-    _bottomScrim.frame = backdropFrame;
-    _bottomBlur.frame = backdropFrame;
+    if (b.size.width < 1 || b.size.height < 1) return;
 
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _bottomScrimGrad.frame = _bottomScrim.bounds;
-    _bottomBlurMask.frame = _bottomBlur.bounds;
-    if (hasMiniAbove) {
-        // Meet the miniplayer's backdrop blur seamlessly at y = 0 with zero visible seam.
-        _bottomBlurMask.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
-        ];
-        _bottomBlurMask.locations = @[@0.0, @1.0];
-    } else {
-        // Standalone feathered fade above the tab bar when collapsed or when no miniplayer is visible.
-        _bottomBlurMask.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.88].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
-        ];
-        _bottomBlurMask.locations = @[@0.0, @0.32, @1.0];
+    static const CGFloat kCompactTop = -28.0;
+    static const CGFloat kMiniFeatherTop = 28.0;
+
+    CGRect miniRect = SGRNowPlayingCardFrameIn(self, NULL);
+    BOOL hasMini = !CGRectIsNull(miniRect) && miniRect.size.height > 10.0;
+    if (!collapsed && hasMini && miniRect.origin.y < 0.0) {
+        _restingBackdropTop = MIN(kCompactTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
+    } else if (!hasMini) {
+        _restingBackdropTop = kCompactTop;
     }
-    [CATransaction commit];
+
+    CGFloat expandedTop = MIN(kCompactTop, _restingBackdropTop);
+    CGFloat topY = collapsed ? kCompactTop : expandedTop;
+    // Keep _bottomBlur's height fixed to the expanded height so its gradient mask never desyncs during spring morphs.
+    CGFloat blurH = b.size.height - expandedTop;
+    CGFloat scrimH = b.size.height - topY;
+
+    CGRect blurFrame = CGRectMake(0, topY, b.size.width, blurH);
+    CGRect scrimFrame = CGRectMake(0, topY, b.size.width, scrimH);
+    if (!CGRectEqualToRect(_bottomBlur.frame, blurFrame)) _bottomBlur.frame = blurFrame;
+    if (!CGRectEqualToRect(_bottomScrim.frame, scrimFrame)) _bottomScrim.frame = scrimFrame;
+
+    if (!CGRectEqualToRect(_bottomBlurMask.frame, _bottomBlur.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _bottomBlurMask.frame = _bottomBlur.bounds;
+        [CATransaction commit];
+    }
 }
 
 - (void)applyLayoutForCollapsed:(BOOL)collapsed {
@@ -755,8 +771,15 @@ static UIView *findPlatterIn(UIView *view) {
     CGFloat cmpY = round(expY + (expSide - kAppleCompactH) / 2.0);
 
     // 2) Cross-morph left UITabBar <-> 48pt compact interactive Liquid Glass circle on scroll.
-    _compactLeftCircle.frame = CGRectMake(kAppleCompactMargin, cmpY, kAppleCompactH, kAppleCompactH);
-    _compactLeftGlass.frame = _compactLeftCircle.bounds;
+    // Set bounds + center rather than frame so an active 0.75 scale transform never inflates bounds to 64pt.
+    CGRect compactBounds = CGRectMake(0, 0, kAppleCompactH, kAppleCompactH);
+    CGPoint compactCenter = CGPointMake(kAppleCompactMargin + kAppleCompactH / 2.0, cmpY + kAppleCompactH / 2.0);
+    if (collapsed && !CGAffineTransformIsIdentity(_compactLeftCircle.transform)) {
+        _compactLeftCircle.transform = CGAffineTransformIdentity;
+    }
+    if (!CGRectEqualToRect(_compactLeftCircle.bounds, compactBounds)) _compactLeftCircle.bounds = compactBounds;
+    if (!CGPointEqualToPoint(_compactLeftCircle.center, compactCenter)) _compactLeftCircle.center = compactCenter;
+    _compactLeftGlass.frame = compactBounds;
     SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
     _compactLeftIcon.bounds = CGRectMake(0, 0, 22.0, 22.0);
     _compactLeftIcon.center = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
@@ -837,6 +860,12 @@ CGFloat SGRTabBarExpandedHorizontalInset(void) {
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || apple.bounds.size.width < 120) return kAppleFallbackMargin;
     return [apple expandedHorizontalInset];
+}
+
+void SGRRefreshTabBarBackdrop(void) {
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (!apple || apple.hidden) return;
+    [apple setNeedsLayout];
 }
 
 // The system bar's own view in Spotify's bar. UIKit measures the system bar and lays it out by the safe

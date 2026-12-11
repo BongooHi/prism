@@ -20,16 +20,12 @@
 // so it follows the app's language.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
-#import "Shared/Haptics/Haptics.h"
-#import "Shared/Player/PlayerState.h"
 #import "Home.h"
 
 // Tries at finding the tab's name before settling for the English one: a miss walks the window.
 static const NSUInteger kTitleTries = 8;
-static const CGFloat kQuickResumeHeight = 56;
-static const CGFloat kQuickResumeInset = 68;
 
-static char kTitleKey, kTabKey, kQuickCardKey, kQuickInsetKey;
+static char kTitleKey, kTabKey;
 static NSString *sg_tabName;
 // The header's views, found once: the page lays out again as it appears, and the walk names classes.
 static __weak UIView *sg_header;
@@ -72,9 +68,17 @@ static NSString *resolveDisplayName(void) {
     return nil;
 }
 
+static NSString *timeOfDayGreeting(void) {
+    NSInteger hour = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date];
+    if (hour >= 5 && hour < 12) return @"Good morning";
+    if (hour >= 12 && hour < 18) return @"Good afternoon";
+    return @"Good evening";
+}
+
 static NSString *homeGreetingText(void) {
+    NSString *greeting = timeOfDayGreeting();
     NSString *name = resolveDisplayName();
-    return name.length ? [NSString stringWithFormat:@"Hello, %@", name] : @"Hello";
+    return name.length ? [NSString stringWithFormat:@"%@, %@", greeting, name] : greeting;
 }
 
 void SGRHomeRefreshGreeting(void) {
@@ -87,158 +91,6 @@ void SGRHomeRefreshGreeting(void) {
         title.text = text;
         title.accessibilityLabel = text;
     });
-}
-
-#pragma mark - Liquid Glass Quick-Resume Card
-
-@interface SGRHomeQuickResumeCard : UIControl <SGPlayerStateObserver>
-@end
-
-@implementation SGRHomeQuickResumeCard {
-    UIVisualEffectView *_glass;
-    UIImageView *_artView;
-    UILabel *_eyebrow;
-    UILabel *_titleLabel;
-    UIImageView *_playBadge;
-}
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    self.clipsToBounds = YES;
-    self.layer.cornerRadius = 18;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-
-    _glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
-    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _glass.userInteractionEnabled = NO;
-    SGShapeGlass(_glass, 18, NO);
-    [self addSubview:_glass];
-
-    _artView = [UIImageView new];
-    _artView.contentMode = UIViewContentModeScaleAspectFill;
-    _artView.clipsToBounds = YES;
-    _artView.layer.cornerRadius = 9;
-    _artView.layer.cornerCurve = kCACornerCurveContinuous;
-    _artView.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
-    _artView.userInteractionEnabled = NO;
-    [self addSubview:_artView];
-
-    _eyebrow = [UILabel new];
-    _eyebrow.text = @"CONTINUE LISTENING";
-    _eyebrow.font = [UIFont systemFontOfSize:10 weight:UIFontWeightBold];
-    _eyebrow.textColor = SGRTertiary();
-    _eyebrow.userInteractionEnabled = NO;
-    [self addSubview:_eyebrow];
-
-    _titleLabel = [UILabel new];
-    _titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    _titleLabel.textColor = UIColor.whiteColor;
-    _titleLabel.userInteractionEnabled = NO;
-    [self addSubview:_titleLabel];
-
-    _playBadge = [UIImageView new];
-    _playBadge.contentMode = UIViewContentModeCenter;
-    _playBadge.tintColor = UIColor.whiteColor;
-    _playBadge.backgroundColor = [UIColor colorWithWhite:1 alpha:0.16];
-    _playBadge.layer.cornerRadius = 16;
-    _playBadge.clipsToBounds = YES;
-    _playBadge.userInteractionEnabled = NO;
-    [self addSubview:_playBadge];
-
-    [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
-    SGAddPlayerStateObserver(self);
-    [self syncFromState:SGPlayerState()];
-    return self;
-}
-
-- (void)playerStateDidChange:(SPTPlayerState *)state {
-    if (NSThread.isMainThread) [self syncFromState:state];
-    else dispatch_async(dispatch_get_main_queue(), ^{ [self syncFromState:state]; });
-}
-
-- (void)syncFromState:(SPTPlayerState *)state {
-    SPTPlayerTrack *track = state.track;
-    BOOL hasTrack = track.trackTitle.length > 0;
-    self.hidden = !hasTrack;
-    if (!hasTrack) return;
-
-    NSString *artist = track.artistName.length ? [NSString stringWithFormat:@" · %@", track.artistName] : @"";
-    _titleLabel.text = [track.trackTitle stringByAppendingString:artist];
-    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
-    if (art) _artView.image = art;
-
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold];
-    _playBadge.image = [UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg];
-    self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", state.isPaused ? @"Resume" : @"Pause", _titleLabel.text];
-}
-
-- (void)tapped {
-    id<SPTPlayer> player = SGPlayer();
-    SPTPlayerState *state = SGPlayerState();
-    if (state.isPaused) {
-        if ([player respondsToSelector:@selector(resume:)]) [player resume:nil];
-        SGPlayFeedback(SGFeedbackPlay);
-    } else {
-        if ([player respondsToSelector:@selector(pause:)]) [player pause:nil];
-        SGPlayFeedback(SGFeedbackPause);
-    }
-}
-
-- (void)setHighlighted:(BOOL)highlighted {
-    [super setHighlighted:highlighted];
-    CGAffineTransform t = highlighted ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity;
-    SGRAnimate(SGRMotionPress, ^{ self.transform = t; }, nil);
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGRect b = self.bounds;
-    _glass.frame = b;
-    CGFloat pad = 10;
-    CGFloat artSide = 38;
-    _artView.frame = CGRectMake(pad, round((b.size.height - artSide) / 2.0), artSide, artSide);
-    CGFloat playSide = 32;
-    _playBadge.frame = CGRectMake(b.size.width - pad - playSide, round((b.size.height - playSide) / 2.0), playSide, playSide);
-    CGFloat textX = CGRectGetMaxX(_artView.frame) + 10;
-    CGFloat textW = MAX(40, CGRectGetMinX(_playBadge.frame) - textX - 10);
-    _eyebrow.frame = CGRectMake(textX, 11, textW, 13);
-    _titleLabel.frame = CGRectMake(textX, 26, textW, 19);
-}
-
-@end
-
-static void placeQuickResumeIn(UIView *root) {
-    if (!SGFlag(SGRKeyHomeQuickResume, YES)) return;
-    __block UICollectionView *feed = nil;
-    SGForEachView(root, ^(UIView *v) {
-        if (!feed && [v isKindOfClass:UICollectionView.class] && v.bounds.size.height > 300) {
-            feed = (UICollectionView *)v;
-        }
-    });
-    if (!feed) return;
-    sg_homeFeed = feed;
-    SGRHomeQuickResumeCard *card = objc_getAssociatedObject(feed, &kQuickCardKey);
-    if (!card) {
-        card = [[SGRHomeQuickResumeCard alloc] initWithFrame:CGRectZero];
-        objc_setAssociatedObject(feed, &kQuickCardKey, card, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (card.superview != feed) [feed addSubview:card];
-    BOOL active = SGPlayerState().track.trackTitle.length > 0;
-    card.hidden = !active;
-    card.frame = CGRectMake(SGRSideMargin, -(kQuickResumeHeight + 8), MAX(0, feed.bounds.size.width - SGRSideMargin * 2), kQuickResumeHeight);
-
-    BOOL added = [objc_getAssociatedObject(feed, &kQuickInsetKey) boolValue];
-    if (active && !added) {
-        UIEdgeInsets inset = feed.contentInset;
-        inset.top += kQuickResumeInset;
-        feed.contentInset = inset;
-        objc_setAssociatedObject(feed, &kQuickInsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (!active && added) {
-        UIEdgeInsets inset = feed.contentInset;
-        inset.top = MAX(0, inset.top - kQuickResumeInset);
-        feed.contentInset = inset;
-        objc_setAssociatedObject(feed, &kQuickInsetKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
 }
 
 static void vanish(UIView *view) {
@@ -356,7 +208,6 @@ static void layoutHeader(UIViewController *page) {
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     if (!CGPointEqualToPoint(title.center, center)) title.center = center;
 
-    placeQuickResumeIn(view);
     if (!sg_homeFeed) {
         SGForEachView(view, ^(UIView *v) {
             if (!sg_homeFeed && [v isKindOfClass:UICollectionView.class] && v.bounds.size.height > 300) {

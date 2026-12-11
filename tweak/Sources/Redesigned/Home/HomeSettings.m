@@ -1,4 +1,4 @@
-// Mod Settings -> Home (Redesigned look): greeting header, quick-resume card, and shelf decluttering.
+// Mod Settings -> Home (Redesigned look): greeting header and shelf decluttering.
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
@@ -9,7 +9,7 @@ static void promptGreetingName(void) {
     if (!top) return;
     NSString *current = [NSUserDefaults.standardUserDefaults stringForKey:SGRKeyHomeGreetingName] ?: @"";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Greeting Name"
-                                                                   message:@"Optional name shown as \"Hello, <Name>\" at the top of Home. Leave blank for automatic or \"Hello\"."
+                                                                   message:@"Optional name shown after the greeting (e.g. \"Good morning, <Name>\") at the top of Home. Leave blank for automatic."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"Your name (optional)";
@@ -41,12 +41,9 @@ UIViewController *SGRHomeSettingsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Home" intro:SGRestartNote sections:@[
         SGSection(@"Header", @[
             SGWithSymbol(SGSwitchRow(@"Personalized greeting",
-                                     @"Shows Hello, <Name> at the top of Home",
+                                     @"Shows a time-of-day greeting at the top of Home",
                                      SGRKeyHomeGreeting), @"hand.wave.fill"),
             nameRow,
-            SGWithSymbol(SGSwitchRow(@"Quick-resume card",
-                                     @"Liquid Glass continue-listening card at the top of Home",
-                                     SGRKeyHomeQuickResume), @"play.circle.fill"),
         ]),
         SGSection(@"Shelf Decluttering", @[
             SGWithSymbol(SGSwitchRow(@"Hide promo banners",

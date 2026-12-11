@@ -13,13 +13,11 @@
 #import "NowPlayingBar.h"
 
 static const CGFloat kCardRadius = 26;
-static char kGlassKey, kAppleBarKey, kBarBlurKey, kBarBlurMaskKey, kBarScrimKey, kBarScrimGradKey;
+static char kGlassKey, kAppleBarKey, kHiddenNativeKey;
 static __weak UIVisualEffectView *sg_cardGlass;
 static __weak UIView *sg_cardArtwork;
 static __weak UIView *sg_barContainerView;
 static __weak UIView *sg_appleMiniBar;
-static __weak UIView *sg_barBackdropBlur;
-static __weak UIView *sg_barBackdropScrim;
 static UIViewPropertyAnimator *sg_barCollapseAnim;
 static BOOL sg_barCollapsed;
 
@@ -301,74 +299,6 @@ static CGRect appleBarTargetFrame(UIView *container, BOOL collapsed) {
     return CGRectMake(inset, y, MAX(140.0, w - inset * 2.0), pillH);
 }
 
-static void updateMiniBarBackdrop(UIView *container, BOOL active, BOOL collapsed) {
-    UIVisualEffectView *blur = objc_getAssociatedObject(container, &kBarBlurKey);
-    UIView *scrim = objc_getAssociatedObject(container, &kBarScrimKey);
-    if (!active) {
-        [blur removeFromSuperview];
-        [scrim removeFromSuperview];
-        objc_setAssociatedObject(container, &kBarBlurKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(container, &kBarBlurMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(container, &kBarScrimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(container, &kBarScrimGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-
-    if (!scrim) {
-        scrim = [UIView new];
-        scrim.userInteractionEnabled = NO;
-        scrim.layer.zPosition = -11;
-        CAGradientLayer *g = [CAGradientLayer layer];
-        g.colors = @[
-            (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.08].CGColor,
-        ];
-        g.locations = @[@0.0, @1.0];
-        [scrim.layer addSublayer:g];
-        objc_setAssociatedObject(container, &kBarScrimKey, scrim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(container, &kBarScrimGradKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (!blur) {
-        blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-        blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        blur.userInteractionEnabled = NO;
-        blur.layer.zPosition = -10;
-        CAGradientLayer *mask = [CAGradientLayer layer];
-        mask.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.86].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
-        ];
-        mask.locations = @[@0.0, @0.38, @1.0];
-        blur.layer.mask = mask;
-        objc_setAssociatedObject(container, &kBarBlurKey, blur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(container, &kBarBlurMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    if (scrim.superview != container) [container insertSubview:scrim atIndex:0];
-    if (blur.superview != container) [container insertSubview:blur aboveSubview:scrim];
-
-    // Extend 22pt above the miniplayer so the soft blur feathers gently into the feed above,
-    // meeting SGRAppleTabBar's bottom blur seamlessly at y = container.bounds.size.height.
-    CGRect frame = CGRectMake(0, -22.0, container.bounds.size.width, container.bounds.size.height + 22.0);
-    scrim.frame = frame;
-    blur.frame = frame;
-    CAGradientLayer *scrimGrad = objc_getAssociatedObject(container, &kBarScrimGradKey);
-    CAGradientLayer *blurMask = objc_getAssociatedObject(container, &kBarBlurMaskKey);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    scrimGrad.frame = scrim.bounds;
-    blurMask.frame = blur.bounds;
-    [CATransaction commit];
-
-    if (!sg_barCollapseAnim || sg_barCollapseAnim.state != UIViewAnimatingStateActive) {
-        blur.alpha = collapsed ? 0.0 : 1.0;
-        scrim.alpha = collapsed ? 0.0 : 1.0;
-    }
-    sg_barBackdropBlur = blur;
-    sg_barBackdropScrim = scrim;
-}
-
 void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
     if (sg_barCollapsed == collapsed) return;
@@ -378,13 +308,9 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     if (!container || !mini) return;
 
     CGRect targetFrame = appleBarTargetFrame(container, collapsed);
-    UIView *backdropBlur = sg_barBackdropBlur;
-    UIView *backdropScrim = sg_barBackdropScrim;
     if (!animated || UIAccessibilityIsReduceMotionEnabled() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
         mini.compact = collapsed;
         mini.frame = targetFrame;
-        backdropBlur.alpha = collapsed ? 0.0 : 1.0;
-        backdropScrim.alpha = collapsed ? 0.0 : 1.0;
         [mini syncFromState:SGPlayerState()];
         [mini layoutIfNeeded];
         return;
@@ -395,8 +321,6 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     [anim addAnimations:^{
         mini.compact = collapsed;
         mini.frame = targetFrame;
-        backdropBlur.alpha = collapsed ? 0.0 : 1.0;
-        backdropScrim.alpha = collapsed ? 0.0 : 1.0;
         [mini layoutIfNeeded];
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
@@ -479,6 +403,24 @@ static void restyleSpotifyCardContent(UIView *card) {
     });
 }
 
+static void hideNativeContainerSubview(UIView *sub) {
+    if (!sub) return;
+    if (sub.alpha != 0.0) sub.alpha = 0.0;
+    if (!sub.layer.mask) sub.layer.mask = [CALayer layer];
+    sub.userInteractionEnabled = NO;
+    sub.accessibilityElementsHidden = YES;
+    objc_setAssociatedObject(sub, &kHiddenNativeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void restoreNativeContainerSubview(UIView *sub) {
+    if (!sub || ![objc_getAssociatedObject(sub, &kHiddenNativeKey) boolValue]) return;
+    if (sub.layer.mask) sub.layer.mask = nil;
+    sub.alpha = 1.0;
+    sub.userInteractionEnabled = YES;
+    sub.accessibilityElementsHidden = NO;
+    objc_setAssociatedObject(sub, &kHiddenNativeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void styleNowPlayingBar(UIViewController *container) {
     UIViewController *barVC = container.childViewControllers.firstObject;
     UIView *bar = barVC.viewIfLoaded ?: container.view;
@@ -490,20 +432,13 @@ static void styleNowPlayingBar(UIViewController *container) {
     SGRAppleMiniBar *mini = objc_getAssociatedObject(container.view, &kAppleBarKey);
 
     if (appleStyle) {
+        container.view.backgroundColor = UIColor.clearColor;
         container.view.layer.backgroundColor = NULL;
-        if (bar != container.view) {
-            if (bar.alpha != 0.0) bar.alpha = 0.0;
-            if (!bar.layer.mask) bar.layer.mask = [CALayer layer];
-            bar.userInteractionEnabled = NO;
-            bar.accessibilityElementsHidden = YES;
-        }
         UIVisualEffectView *oldGlass = objc_getAssociatedObject(container.view, &kGlassKey);
         if (oldGlass) {
             [oldGlass removeFromSuperview];
             objc_setAssociatedObject(container.view, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-
-        updateMiniBarBackdrop(container.view, YES, sg_barCollapsed);
 
         BOOL created = NO;
         if (!mini) {
@@ -511,32 +446,42 @@ static void styleNowPlayingBar(UIViewController *container) {
             objc_setAssociatedObject(container.view, &kAppleBarKey, mini, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             created = YES;
         }
+        // Hide all native Spotify background/container subviews so no square-cornered card bleeds through.
+        for (UIView *sub in container.view.subviews) {
+            if (sub == mini || [sub isKindOfClass:SGRAppleMiniBar.class]) continue;
+            hideNativeContainerSubview(sub);
+        }
+        if (bar != container.view && bar != mini) hideNativeContainerSubview(bar);
+
         mini.spotifyBarView = bar;
         if (created || !mini.artworkView.image) [mini syncFromState:SGPlayerState()];
         mini.hidden = NO;
         if (mini.superview != container.view) [container.view addSubview:mini];
+        else if (container.view.subviews.lastObject != mini) [container.view bringSubviewToFront:mini];
         sg_appleMiniBar = mini;
         sg_cardGlass = mini.glassView;
         sg_cardArtwork = mini.artworkView;
         if (!sg_barCollapseAnim || sg_barCollapseAnim.state != UIViewAnimatingStateActive) {
             mini.compact = sg_barCollapsed;
             CGRect target = appleBarTargetFrame(container.view, sg_barCollapsed);
-            if (!CGRectEqualToRect(mini.frame, target)) mini.frame = target;
+            BOOL frameChanged = !CGRectEqualToRect(mini.frame, target);
+            if (frameChanged) mini.frame = target;
+            if (created || frameChanged) SGRRefreshTabBarBackdrop();
         }
         return;
     }
 
     // Spotify Classic glass bar style
-    updateMiniBarBackdrop(container.view, NO, NO);
     if (mini) {
         mini.hidden = YES;
         [mini removeFromSuperview];
     }
+    for (UIView *sub in container.view.subviews) {
+        if (sub == mini || [sub isKindOfClass:SGRAppleMiniBar.class]) continue;
+        restoreNativeContainerSubview(sub);
+    }
     if (bar != container.view) {
-        if (bar.layer.mask) bar.layer.mask = nil;
-        bar.alpha = 1.0;
-        bar.userInteractionEnabled = YES;
-        bar.accessibilityElementsHidden = NO;
+        restoreNativeContainerSubview(bar);
     }
     UIView *card = sgr_nowPlayingCard;
     if (!card || !SGIsInside(card, bar)) card = sgr_nowPlayingCard = detectColoredCard(bar);
