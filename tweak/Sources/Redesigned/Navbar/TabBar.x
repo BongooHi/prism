@@ -36,6 +36,7 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 @property (nonatomic) BOOL scrollCollapsed;
 - (void)syncWithSources:(NSArray<UIView *> *)sources items:(NSArray<UITabBarItem *> *)items selectedIndex:(NSUInteger)selectedIndex;
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated;
+- (void)updateBottomBackdropForCollapsed:(BOOL)collapsed;
 - (CGRect)compactCenterSlot;
 - (CGFloat)expandedHorizontalInset;
 @end
@@ -363,6 +364,7 @@ static UIView *findPlatterIn(UIView *view) {
     NSUInteger _selectedSourceIndex;
     CGRect _cachedPlatterRect;
     UIViewPropertyAnimator *_morphAnim;
+    BOOL _inMorphAnim;
     BOOL _holdingHome;
 }
 
@@ -376,37 +378,43 @@ static UIView *findPlatterIn(UIView *view) {
     _cachedPlatterRect = CGRectNull;
     _restingBackdropTop = -28.0;
 
-    // 1) Unified progressive blur + dark gradient scrim behind the bottom chrome.
+    CGFloat initW = MAX(320.0, frame.size.width);
+    CGFloat initH = MAX(83.0, frame.size.height);
+    CGRect initBackdropFrame = CGRectMake(0, -28.0, initW, initH + 28.0);
+
+    // 1) Unified dark scrim (behind blur) + progressive frosted blur behind the bottom chrome.
+    _bottomScrim = [[SGRBottomScrimView alloc] initWithFrame:initBackdropFrame];
+    _bottomScrim.userInteractionEnabled = NO;
+    _bottomScrim.layer.zPosition = -11;
+    CAGradientLayer *scrimGrad = (CAGradientLayer *)_bottomScrim.layer;
+    scrimGrad.colors = @[
+        (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.14].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.34].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.54].CGColor,
+    ];
+    scrimGrad.locations = @[@0.0, @0.28, @0.65, @1.0];
+    [self addSubview:_bottomScrim];
+
     _bottomBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    _bottomBlur.frame = initBackdropFrame;
     _bottomBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _bottomBlur.userInteractionEnabled = NO;
     _bottomBlur.layer.zPosition = -10;
     _bottomBlurMask = [CAGradientLayer layer];
+    _bottomBlurMask.frame = _bottomBlur.bounds;
     _bottomBlurMask.colors = @[
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.85].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.92].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.72].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.94].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
     ];
-    _bottomBlurMask.locations = @[@0.0, @0.24, @0.60, @1.0];
+    _bottomBlurMask.locations = @[@0.0, @0.18, @0.50, @1.0];
     _bottomBlur.layer.mask = _bottomBlurMask;
     [self addSubview:_bottomBlur];
 
-    _bottomScrim = [SGRBottomScrimView new];
-    _bottomScrim.userInteractionEnabled = NO;
-    _bottomScrim.layer.zPosition = -9;
-    CAGradientLayer *scrimGrad = (CAGradientLayer *)_bottomScrim.layer;
-    scrimGrad.colors = @[
-        (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.24].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.52].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.72].CGColor,
-    ];
-    scrimGrad.locations = @[@0.0, @0.30, @0.65, @1.0];
-    [self addSubview:_bottomScrim];
-
     // 2) Real Apple iOS 26 UITabBar for the left capsule (Home + Search, icon-only).
-    _leftTabBar = [[UITabBar alloc] initWithFrame:CGRectZero];
+    _leftTabBar = [[UITabBar alloc] initWithFrame:CGRectMake(0, 0, 240.0, initH)];
     _leftTabBar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _leftTabBar.delegate = self;
     _leftTabBar.tintColor = SGRAccent();
@@ -420,13 +428,15 @@ static UIView *findPlatterIn(UIView *view) {
     [self addSubview:_leftTabBar];
 
     // 3) Compact left interactive Liquid Glass circle (shown only during scroll collapse).
-    _compactLeftCircle = [UIView new];
+    CGRect initCompactBounds = CGRectMake(0, 0, kAppleCompactH, kAppleCompactH);
+    _compactLeftCircle = [[UIView alloc] initWithFrame:initCompactBounds];
     _compactLeftCircle.clipsToBounds = NO;
     _compactLeftCircle.alpha = 0.0;
     _compactLeftCircle.userInteractionEnabled = NO;
     [self addSubview:_compactLeftCircle];
 
     _compactLeftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _compactLeftGlass.frame = initCompactBounds;
     _compactLeftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _compactLeftGlass.userInteractionEnabled = YES;
     SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
@@ -442,11 +452,13 @@ static UIView *findPlatterIn(UIView *view) {
     [_compactLeftGlass addGestureRecognizer:compactLeftTap];
 
     // 4) Detached right interactive Liquid Glass circle (Your Library).
-    _rightCircle = [UIView new];
+    CGRect initRightBounds = CGRectMake(0, 0, kAppleFallbackSide, kAppleFallbackSide);
+    _rightCircle = [[UIView alloc] initWithFrame:initRightBounds];
     _rightCircle.clipsToBounds = NO;
     [self addSubview:_rightCircle];
 
     _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _rightGlass.frame = initRightBounds;
     _rightGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _rightGlass.userInteractionEnabled = YES;
     SGShapeGlass(_rightGlass, kAppleFallbackSide / 2.0, YES);
@@ -731,20 +743,37 @@ static UIView *findPlatterIn(UIView *view) {
     CGFloat expandedTop = MIN(kCompactTop, _restingBackdropTop);
     CGFloat topY = collapsed ? kCompactTop : expandedTop;
     // Keep _bottomBlur's height fixed to the expanded height so its gradient mask never desyncs during spring morphs.
-    CGFloat blurH = b.size.height - expandedTop;
-    CGFloat scrimH = b.size.height - topY;
+    CGFloat blurH = MAX(1.0, b.size.height - expandedTop);
+    CGFloat scrimH = MAX(1.0, b.size.height - topY);
 
     CGRect blurFrame = CGRectMake(0, topY, b.size.width, blurH);
     CGRect scrimFrame = CGRectMake(0, topY, b.size.width, scrimH);
+    _bottomBlur.hidden = NO;
+    _bottomBlur.alpha = 1.0;
+    _bottomScrim.hidden = NO;
+    _bottomScrim.alpha = 1.0;
     if (!CGRectEqualToRect(_bottomBlur.frame, blurFrame)) _bottomBlur.frame = blurFrame;
     if (!CGRectEqualToRect(_bottomScrim.frame, scrimFrame)) _bottomScrim.frame = scrimFrame;
 
-    if (!CGRectEqualToRect(_bottomBlurMask.frame, _bottomBlur.bounds)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _bottomBlurMask.frame = _bottomBlur.bounds;
-        [CATransaction commit];
+    CGRect blurBounds = _bottomBlur.bounds;
+    if (blurBounds.size.width >= 1 && blurBounds.size.height >= 1) {
+        if (_bottomBlur.layer.mask != _bottomBlurMask) _bottomBlur.layer.mask = _bottomBlurMask;
+        if (!CGRectEqualToRect(_bottomBlurMask.frame, blurBounds)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _bottomBlurMask.frame = blurBounds;
+            [CATransaction commit];
+        }
     }
+}
+
+static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
+    SGForEachView(tabBar, ^(UIView *v) {
+        if ([NSStringFromClass(v.class) hasSuffix:@"PlatterView"]) {
+            if (v.hidden) v.hidden = NO;
+            if (v.alpha < 1.0) v.alpha = 1.0;
+        }
+    });
 }
 
 - (void)applyLayoutForCollapsed:(BOOL)collapsed {
@@ -767,12 +796,15 @@ static UIView *findPlatterIn(UIView *view) {
     if (!CGPointEqualToPoint(_leftTabBar.center, leftBarCenter)) {
         _leftTabBar.center = leftBarCenter;
     }
-    if (!collapsed) {
+    BOOL animating = _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
+    if (!collapsed && !animating) {
         _leftTabBar.hidden = NO;
         _leftTabBar.transform = CGAffineTransformIdentity;
         _leftTabBar.alpha = 1.0;
         _leftTabBar.userInteractionEnabled = YES;
+        [_leftTabBar setNeedsLayout];
         [_leftTabBar layoutIfNeeded];
+        restoreTabBarPlatterVisibility(_leftTabBar);
     }
 
     CGRect platter = [self resolvedPlatterRect];
@@ -788,9 +820,13 @@ static UIView *findPlatterIn(UIView *view) {
     if (collapsed && !CGAffineTransformIsIdentity(_compactLeftCircle.transform)) {
         _compactLeftCircle.transform = CGAffineTransformIdentity;
     }
+    _compactLeftCircle.hidden = NO;
     if (!CGRectEqualToRect(_compactLeftCircle.bounds, compactBounds)) _compactLeftCircle.bounds = compactBounds;
     if (!CGPointEqualToPoint(_compactLeftCircle.center, compactCenter)) _compactLeftCircle.center = compactCenter;
-    _compactLeftGlass.frame = compactBounds;
+    _compactLeftGlass.hidden = NO;
+    _compactLeftGlass.alpha = 1.0;
+    if (!CGRectEqualToRect(_compactLeftGlass.bounds, compactBounds)) _compactLeftGlass.bounds = compactBounds;
+    _compactLeftGlass.center = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
     SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
     _compactLeftIcon.bounds = CGRectMake(0, 0, 22.0, 22.0);
     _compactLeftIcon.center = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
@@ -810,6 +846,7 @@ static UIView *findPlatterIn(UIView *view) {
         _leftTabBar.transform = CGAffineTransformIdentity;
         _leftTabBar.alpha = 1.0;
         _leftTabBar.userInteractionEnabled = YES;
+        restoreTabBarPlatterVisibility(_leftTabBar);
 
         _compactLeftCircle.alpha = 0.0;
         _compactLeftCircle.transform = CGAffineTransformMakeScale(0.75, 0.75);
@@ -851,7 +888,11 @@ static UIView *findPlatterIn(UIView *view) {
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.46 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
-        [weakSelf applyLayoutForCollapsed:collapsed];
+        __strong typeof(weakSelf) strong = weakSelf;
+        if (!strong) return;
+        strong->_inMorphAnim = YES;
+        [strong applyLayoutForCollapsed:collapsed];
+        strong->_inMorphAnim = NO;
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
         __strong typeof(weakSelf) strong = weakSelf;
@@ -880,6 +921,7 @@ CGFloat SGRTabBarExpandedHorizontalInset(void) {
 void SGRRefreshTabBarBackdrop(void) {
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || apple.hidden) return;
+    [apple updateBottomBackdropForCollapsed:apple.scrollCollapsed];
     [apple setNeedsLayout];
 }
 

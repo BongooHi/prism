@@ -285,8 +285,21 @@ static void placeQualityPill(UIView *host) {
 
     UIView *duration = sg_durationUnitView;
     if (!duration || !duration.window || ![duration isDescendantOfView:host]) return;
+
+    // Ensure the enclosing vertical stack (npv.bottomStackView) has laid out DurationElementUnit
+    // before reading its frame; otherwise initial open reads duration at y=0 above the scrubber.
+    for (UIView *v = duration.superview; v && v != host; v = v.superview) {
+        if ([v isKindOfClass:UIStackView.class]) {
+            [v layoutIfNeeded];
+            break;
+        }
+    }
+
     CGRect scrubRect = [duration convertRect:duration.bounds toView:host];
-    if (CGRectIsEmpty(scrubRect)) return;
+    if (CGRectIsEmpty(scrubRect) || duration.bounds.size.height < 20.0 || CGRectGetMinY(scrubRect) < host.bounds.size.height * 0.35) {
+        if (pill) pill.hidden = YES;
+        return;
+    }
 
     if (!pill) {
         pill = [[SGRAudioQualityPill alloc] initWithFrame:CGRectZero];
@@ -304,7 +317,26 @@ static void placeQualityPill(UIView *host) {
     if (!CGRectEqualToRect(pill.frame, frame)) pill.frame = frame;
 }
 
+static void scheduleQualityPillRelayout(void) {
+    if (sg_playerHostView) placeQualityPill(sg_playerHostView);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sg_playerHostView) placeQualityPill(sg_playerHostView);
+    });
+}
+
 %hook _TtC20NowPlaying_ModesImpl19DurationElementUnit
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    sg_durationUnitView = ((UIViewController *)self).viewIfLoaded;
+    scheduleQualityPillRelayout();
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    sg_durationUnitView = ((UIViewController *)self).viewIfLoaded;
+    scheduleQualityPillRelayout();
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_durationUnitView = ((UIViewController *)self).viewIfLoaded;
@@ -313,11 +345,40 @@ static void placeQualityPill(UIView *host) {
 %end
 
 %hook _TtC19NowPlaying_ViewImpl24NowPlayingViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host && host.bounds.size.height > 200) {
+        sg_playerHostView = host;
+        scheduleQualityPillRelayout();
+    }
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host && host.bounds.size.height > 200) {
+        sg_playerHostView = host;
+        scheduleQualityPillRelayout();
+    }
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (host && host.bounds.size.height > 200) {
         sg_playerHostView = host;
+        placeQualityPill(host);
+    }
+}
+%end
+
+%hook UIStackView
+- (void)layoutSubviews {
+    %orig;
+    UIView *host = sg_playerHostView;
+    UIView *duration = sg_durationUnitView;
+    if (host && duration && (UIView *)self != duration && [duration isDescendantOfView:(UIView *)self]) {
         placeQualityPill(host);
     }
 }

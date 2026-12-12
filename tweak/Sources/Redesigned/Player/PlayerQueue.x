@@ -1,3 +1,4 @@
+#import <objc/message.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -319,9 +320,10 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 }
 @end
 
-#pragma mark - Safe Full Queue Collector (zero unverified selectors, strictly main-thread)
+#pragma mark - Full Queue Collector (SPTEsperantoPlayer fetchState:futureCap: + fetchQueue: + queue observer)
 
 static NSString *const kFullQueueUpdatedNotification = @"SGRFullQueueDidUpdateNotification";
+static const NSUInteger kExpandedFutureCap = 200;
 static NSHashTable *sg_allPlayers;
 static NSString *sg_bestFutureTrackURI;
 static NSArray<SPTPlayerTrack *> *sg_bestFutureTracks;
@@ -339,6 +341,20 @@ static NSArray<SPTPlayerTrack *> *extractTracksFromCollection(id raw) {
     return out;
 }
 
+static BOOL ingestExpandedTracks(NSString *curURI, NSArray<SPTPlayerTrack *> *tracks, BOOL notify) {
+    if (!curURI.length || !tracks.count) return NO;
+    BOOL trackChanged = ![curURI isEqualToString:sg_bestFutureTrackURI];
+    if (trackChanged || tracks.count > sg_bestFutureTracks.count) {
+        sg_bestFutureTrackURI = [curURI copy];
+        sg_bestFutureTracks = [tracks copy];
+        if (notify) [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+        return YES;
+    }
+    return NO;
+}
+
+static void pullExpandedQueueFromPlayers(void);
+
 static BOOL ingestFullQueueState(id rawState, BOOL notify) {
     if (!rawState || ![rawState isKindOfClass:objc_getClass("SPTPlayerState")]) return NO;
     SPTPlayerState *state = (SPTPlayerState *)rawState;
@@ -353,6 +369,7 @@ static BOOL ingestFullQueueState(id rawState, BOOL notify) {
         sg_bestFutureTrackURI = [curURI copy];
         sg_bestFutureTracks = [future copy];
         if (notify) [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+        if (future.count <= 2) pullExpandedQueueFromPlayers();
         return YES;
     }
     if (future.count > sg_bestFutureTracks.count) {
@@ -363,14 +380,44 @@ static BOOL ingestFullQueueState(id rawState, BOOL notify) {
     return NO;
 }
 
-static void pullStateFromAllPlayers(void) {
+static void pullExpandedQueueFromPlayers(void) {
     NSMutableArray *players = [NSMutableArray array];
     if (sg_allPlayers) [players addObjectsFromArray:sg_allPlayers.allObjects];
     id primary = SGPlayer();
     if (primary && ![players containsObject:primary]) [players addObject:primary];
+
+    SEL fetchStateCapSel = @selector(fetchState:reverseCap:futureCap:on:);
+    SEL fetchQueueSel = @selector(fetchQueue:on:);
+
     for (id player in players) {
         if ([player respondsToSelector:@selector(state)]) {
             ingestFullQueueState([(id<SPTPlayer>)player state], NO);
+        }
+        // Request the full upcoming track window (futureCap=200) instead of Now Playing's 2-track cap.
+        if ([player respondsToSelector:fetchStateCapSel]) {
+            void (^onState)(id) = ^(id rawState) {
+                if (ingestFullQueueState(rawState, NO)) {
+                    [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+                }
+            };
+            ((void (*)(id, SEL, id, NSUInteger, NSUInteger, dispatch_queue_t))objc_msgSend)(
+                player, fetchStateCapSel, onState, 0, kExpandedFutureCap, dispatch_get_main_queue());
+        }
+        // Also query SPTEsperantoPlayer's full queue object (SPTPlayerQueueImplementation.nextTracks).
+        if ([player respondsToSelector:fetchQueueSel]) {
+            void (^onQueue)(id) = ^(id queueObj) {
+                if (!queueObj || ![queueObj respondsToSelector:@selector(nextTracks)]) return;
+                id qTrack = [queueObj respondsToSelector:@selector(track)]
+                    ? ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(track)) : nil;
+                NSString *curURI = qTrack ? SGURIString([qTrack URI]) : SGURIString(SGPlayerState().track.URI);
+                id rawNext = ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(nextTracks));
+                NSArray<SPTPlayerTrack *> *next = extractTracksFromCollection(rawNext);
+                if (ingestExpandedTracks(curURI, next, NO)) {
+                    [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
+                }
+            };
+            ((void (*)(id, SEL, id, dispatch_queue_t))objc_msgSend)(
+                player, fetchQueueSel, onQueue, dispatch_get_main_queue());
         }
     }
 }
@@ -383,6 +430,18 @@ static void pullStateFromAllPlayers(void) {
     if (!state) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         ingestFullQueueState(state, YES);
+    });
+}
+
+- (void)player:(id)player queueDidChange:(id)queueObj {
+    if (!queueObj || ![queueObj respondsToSelector:@selector(nextTracks)]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id qTrack = [queueObj respondsToSelector:@selector(track)]
+            ? ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(track)) : nil;
+        NSString *curURI = qTrack ? SGURIString([qTrack URI]) : SGURIString(SGPlayerState().track.URI);
+        id rawNext = ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(nextTracks));
+        NSArray<SPTPlayerTrack *> *next = extractTracksFromCollection(rawNext);
+        ingestExpandedTracks(curURI, next, YES);
     });
 }
 @end
@@ -497,7 +556,7 @@ static SGRQueueObserver *sg_queueObserver;
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.window) {
-        pullStateFromAllPlayers();
+        pullExpandedQueueFromPlayers();
         [self syncFromState:SGPlayerState()];
     }
     [self updateSleepTicker];
@@ -559,7 +618,7 @@ static SGRQueueObserver *sg_queueObserver;
         dispatch_async(dispatch_get_main_queue(), ^{ [self refreshNow]; });
         return;
     }
-    pullStateFromAllPlayers();
+    pullExpandedQueueFromPlayers();
     [self syncFromState:SGPlayerState()];
 }
 
@@ -745,6 +804,16 @@ static SGRQueueObserver *sg_queueObserver;
             [strong->_tracks insertObject:track atIndex:0];
             [strong->_table moveRowAtIndexPath:path toIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
         }
+        id player = SGPlayer();
+        SEL playNextSel = @selector(playAsNextInQueue:options:loggingParams:);
+        SEL logSel = @selector(loggingParamsWithTimestamp:);
+        if (player && track && [player respondsToSelector:playNextSel]) {
+            id params = [player respondsToSelector:logSel]
+                ? ((id (*)(id, SEL, id))objc_msgSend)(player, logSel, nil) : nil;
+            if (params) {
+                ((id (*)(id, SEL, id, id, id))objc_msgSend)(player, playNextSel, @[track], nil, params);
+            }
+        }
         SGPlayFeedback(SGFeedbackToggle);
         done(YES);
     }];
@@ -804,9 +873,10 @@ static SGRQueueObserver *sg_queueObserver;
         [sg_allPlayers addObject:player];
         if (!sg_queueObserver) sg_queueObserver = [SGRQueueObserver new];
         [(id<SPTPlayer>)player addPlayerObserver:sg_queueObserver];
-        if ([player respondsToSelector:@selector(state)]) {
-            ingestFullQueueState([(id<SPTPlayer>)player state], YES);
+        if ([player respondsToSelector:@selector(addPlayerQueueObserver:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(player, @selector(addPlayerQueueObserver:), sg_queueObserver);
         }
+        pullExpandedQueueFromPlayers();
     });
 }
 %end
