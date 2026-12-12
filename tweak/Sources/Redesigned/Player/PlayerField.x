@@ -76,6 +76,7 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     if (field) {
         field.hidden = NO;
         if (field.superview != plane) [plane addSubview:field];
+        showArtwork(field, NO);
     }
 }
 

@@ -10,16 +10,16 @@
 NSNotificationName const SGRFluidArtworkSettingsDidChangeNotification = @"spotifyglass.redesign.fluid.settingsDidChange";
 
 enum {
-    kArtworkTexSize = 128,
+    kArtworkTexSize = 32,
 };
 static const CFTimeInterval kCrossfadeDuration = 0.6;
 static const NSInteger kThrottledFPS = 15;
 static const NSInteger kDefaultFPS = 30;
 static NSString *const kFluidTuningVersionKey = @"spotifyglass.redesign.fluid.tuningVersion";
-static const NSInteger kFluidTuningVersion = 3;
+static const NSInteger kFluidTuningVersion = 4;
 
 typedef struct {
-    simd_float4 colors[5];
+    simd_float4 colors[4];
 } SGRFluidPaletteColors;
 
 typedef struct {
@@ -35,8 +35,8 @@ typedef struct {
     float padding0;
     float padding1;
     float padding2;
-    simd_float4 prevColors[5];
-    simd_float4 currColors[5];
+    simd_float4 prevColors[4];
+    simd_float4 currColors[4];
 } SGRFluidUniforms;
 
 #pragma mark - Presets & Persistence
@@ -61,40 +61,40 @@ SGRFluidParams SGRFluidPresetParams(SGRFluidPreset preset) {
     switch (preset) {
         case SGRFluidPresetAppleMusic:
             return (SGRFluidParams){
-                .speed = 0.85f,
-                .warp = 0.65f,
+                .speed = 0.35f,
+                .warp = 0.60f,
                 .grain = 0.25f,
-                .blur = 11.0f,
-                .saturation = 1.45f,
-                .brightness = 1.00f,
+                .blur = 10.0f,
+                .saturation = 1.00f,
+                .brightness = 0.70f,
             };
         case SGRFluidPresetSoft:
             return (SGRFluidParams){
-                .speed = 0.65f,
-                .warp = 0.50f,
-                .grain = 0.35f,
-                .blur = 19.0f,
-                .saturation = 0.90f,
-                .brightness = 1.08f,
+                .speed = 0.25f,
+                .warp = 0.45f,
+                .grain = 0.30f,
+                .blur = 17.0f,
+                .saturation = 0.85f,
+                .brightness = 0.65f,
             };
         case SGRFluidPresetVivid:
             return (SGRFluidParams){
-                .speed = 2.20f,
-                .warp = 1.55f,
-                .grain = 0.60f,
-                .blur = 2.0f,
-                .saturation = 2.45f,
-                .brightness = 1.25f,
+                .speed = 0.60f,
+                .warp = 1.00f,
+                .grain = 0.45f,
+                .blur = 3.0f,
+                .saturation = 1.25f,
+                .brightness = 0.90f,
             };
         case SGRFluidPresetDefault:
         default:
             return (SGRFluidParams){
-                .speed = 1.55f,
-                .warp = 1.15f,
-                .grain = 0.45f,
-                .blur = 4.0f,
-                .saturation = 1.80f,
-                .brightness = 1.15f,
+                .speed = 0.40f,
+                .warp = 0.75f,
+                .grain = 0.35f,
+                .blur = 5.0f,
+                .saturation = 1.05f,
+                .brightness = 0.75f,
             };
     }
 }
@@ -123,7 +123,7 @@ SGRFluidParams SGRCurrentFluidParams(void) {
     migrateFluidTuningIfNeeded();
     SGRFluidParams base = SGRFluidPresetParams(SGRCurrentFluidPreset());
     return (SGRFluidParams){
-        .speed      = readFloat(SGRKeyFluidSpeed,      base.speed,      0.25f, 3.00f),
+        .speed      = readFloat(SGRKeyFluidSpeed,      base.speed,      0.15f, 3.00f),
         .warp       = readFloat(SGRKeyFluidWarp,       base.warp,       0.00f, 2.00f),
         .grain      = readFloat(SGRKeyFluidGrain,      base.grain,      0.00f, 2.00f),
         .blur       = readFloat(SGRKeyFluidBlur,       base.blur,       0.00f, 25.00f),
@@ -186,15 +186,14 @@ NSString *SGRFluidSummary(void) {
     return SGRFluidParamsAreCustomized() ? [name stringByAppendingString:@" · Custom"] : name;
 }
 
-#pragma mark - 5-Color Vibrant Palette Extraction
+#pragma mark - 4-Color Area-Weighted Palette Extraction
 
 static SGRFluidPaletteColors SGRFluidFallbackPalette(void) {
     SGRFluidPaletteColors p;
-    p.colors[0] = simd_make_float4(0.95f, 0.22f, 0.62f, 1.0f); // Electric magenta
-    p.colors[1] = simd_make_float4(0.10f, 0.78f, 0.96f, 1.0f); // Vivid cyan
-    p.colors[2] = simd_make_float4(0.48f, 0.20f, 0.98f, 1.0f); // Royal violet
-    p.colors[3] = simd_make_float4(0.98f, 0.72f, 0.12f, 1.0f); // Warm solar gold
-    p.colors[4] = simd_make_float4(0.14f, 0.88f, 0.48f, 1.0f); // Emerald green
+    p.colors[0] = simd_make_float4(0.020f, 0.027f, 0.039f, 1.0f); // #05070A
+    p.colors[1] = simd_make_float4(0.027f, 0.039f, 0.055f, 1.0f); // #070A0E
+    p.colors[2] = simd_make_float4(0.035f, 0.051f, 0.071f, 1.0f); // #090D12
+    p.colors[3] = simd_make_float4(0.047f, 0.067f, 0.094f, 1.0f); // #0C1118
     return p;
 }
 
@@ -237,179 +236,356 @@ static simd_float4 hsvToRgb(float h, float s, float v) {
                             1.0f);
 }
 
-static BOOL colorDistinctFrom(simd_float4 cand, const simd_float4 *picked, int pickedCount, float minHueDist, float minDistSq) {
-    float ch = 0, cs = 0, cv = 0;
-    rgbToHsv(cand.x, cand.y, cand.z, &ch, &cs, &cv);
-    for (int i = 0; i < pickedCount; i++) {
-        float dx = cand.x - picked[i].x;
-        float dy = cand.y - picked[i].y;
-        float dz = cand.z - picked[i].z;
-        float distSq = dx * dx + dy * dy + dz * dz;
-        float ph = 0, ps = 0, pv = 0;
-        rgbToHsv(picked[i].x, picked[i].y, picked[i].z, &ph, &ps, &pv);
-        float dh = fabsf(ch - ph);
-        if (dh > 0.5f) dh = 1.0f - dh;
-        if (distSq < minDistSq || (cs >= 0.18f && ps >= 0.18f && dh < minHueDist)) {
-            return NO;
-        }
-    }
-    return YES;
+typedef struct {
+    float r, g, b;
+    int count;
+} SGRAreaCluster;
+
+static float rgbDistSq(float r0, float g0, float b0, float r1, float g1, float b1) {
+    float dr = r0 - r1, dg = g0 - g1, db = b0 - b1;
+    return dr * dr + dg * dg + db * db;
 }
 
-typedef struct {
-    simd_float4 rgb;
-    double score;
-} SGRColorCandidate;
-
-static void sortCandidatesDescending(SGRColorCandidate *cands, int count) {
+static void sortClustersDescending(SGRAreaCluster *clusters, int count) {
     for (int i = 0; i < count - 1; i++) {
         for (int j = i + 1; j < count; j++) {
-            if (cands[j].score > cands[i].score) {
-                SGRColorCandidate tmp = cands[i];
-                cands[i] = cands[j];
-                cands[j] = tmp;
+            if (clusters[j].count > clusters[i].count) {
+                SGRAreaCluster tmp = clusters[i];
+                clusters[i] = clusters[j];
+                clusters[j] = tmp;
             }
         }
     }
 }
 
-static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger size) {
+static void mergeIntoCluster(SGRAreaCluster *dst, const SGRAreaCluster *src) {
+    int tot = dst->count + src->count;
+    if (tot <= 0) return;
+    dst->r = (dst->r * (float)dst->count + src->r * (float)src->count) / (float)tot;
+    dst->g = (dst->g * (float)dst->count + src->g * (float)src->count) / (float)tot;
+    dst->b = (dst->b * (float)dst->count + src->b * (float)src->count) / (float)tot;
+    dst->count = tot;
+}
+
+static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger size) {
     if (!px || size < 4) return SGRFluidFallbackPalette();
 
-    // 24 hue buckets prioritize genuinely chromatic artwork colors and filter out muddy greys/browns/blacks.
-    enum { kHueBins = 24, kFallbackBins = 512 };
-    double hueR[kHueBins] = {0}, hueG[kHueBins] = {0}, hueB[kHueBins] = {0}, hueW[kHueBins] = {0}, hueScore[kHueBins] = {0};
-    double fbR[kFallbackBins] = {0}, fbG[kFallbackBins] = {0}, fbB[kFallbackBins] = {0}, fbW[kFallbackBins] = {0}, fbScore[kFallbackBins] = {0};
+    // Sample all pixels on the 32x32 grid with equal spatial area weight (never discard dark pixels).
+    enum { kMaxPx = 32 * 32, kBins = 512, kMaxSeeds = 12 };
+    float pixR[kMaxPx], pixG[kMaxPx], pixB[kMaxPx];
+    int pixCount = 0;
 
-    for (NSUInteger y = 0; y < size; y += 2) {
-        for (NSUInteger x = 0; x < size; x += 2) {
+    double binR[kBins] = {0}, binG[kBins] = {0}, binB[kBins] = {0};
+    int binCnt[kBins] = {0};
+
+    for (NSUInteger y = 0; y < size && pixCount < kMaxPx; y++) {
+        for (NSUInteger x = 0; x < size && pixCount < kMaxPx; x++) {
             const uint8_t *p = px + (y * size + x) * 4;
-            if (p[3] < 64) continue;
-            float a = (float)p[3] / 255.0f;
-            float r = fminf(1.0f, ((float)p[0] / 255.0f) / a);
-            float g = fminf(1.0f, ((float)p[1] / 255.0f) / a);
-            float b = fminf(1.0f, ((float)p[2] / 255.0f) / a);
-
-            float hi = fmaxf(r, fmaxf(g, b));
-            float lo = fminf(r, fminf(g, b));
-            float chroma = hi - lo;
-            float sat = (hi > 0.005f) ? chroma / hi : 0.0f;
-
-            if (hi >= 0.14f && lo <= 0.86f && sat >= 0.22f && chroma >= 0.10f) {
-                float h = 0, s = 0, v = 0;
-                rgbToHsv(r, g, b, &h, &s, &v);
-                int hb = ((int)(h * (float)kHueBins)) % kHueBins;
-                if (hb < 0) hb += kHueBins;
-                float w = powf(sat, 2.0f) * powf(chroma, 1.3f) * (0.45f + 0.55f * v);
-                hueR[hb] += r * w;
-                hueG[hb] += g * w;
-                hueB[hb] += b * w;
-                hueW[hb] += w;
-                hueScore[hb] += w;
+            float r = 0, g = 0, b = 0;
+            if (p[3] >= 16) {
+                float a = (float)p[3] / 255.0f;
+                r = fminf(1.0f, ((float)p[0] / 255.0f) / a);
+                g = fminf(1.0f, ((float)p[1] / 255.0f) / a);
+                b = fminf(1.0f, ((float)p[2] / 255.0f) / a);
             }
+            pixR[pixCount] = r;
+            pixG[pixCount] = g;
+            pixB[pixCount] = b;
+            pixCount++;
 
-            if (hi >= 0.10f && lo <= 0.92f) {
-                float fw = 0.05f + powf(sat, 1.4f) * 2.5f;
-                int br = MIN(7, MAX(0, (int)(r * 7.99f)));
-                int bg = MIN(7, MAX(0, (int)(g * 7.99f)));
-                int bb = MIN(7, MAX(0, (int)(b * 7.99f)));
-                int bin = (br << 6) | (bg << 3) | bb;
-                fbR[bin] += r * fw;
-                fbG[bin] += g * fw;
-                fbB[bin] += b * fw;
-                fbW[bin] += fw;
-                fbScore[bin] += fw;
+            int br = MIN(7, MAX(0, (int)(r * 7.99f)));
+            int bg = MIN(7, MAX(0, (int)(g * 7.99f)));
+            int bb = MIN(7, MAX(0, (int)(b * 7.99f)));
+            int bin = (br << 6) | (bg << 3) | bb;
+            binR[bin] += r;
+            binG[bin] += g;
+            binB[bin] += b;
+            binCnt[bin]++;
+        }
+    }
+    if (pixCount == 0) return SGRFluidFallbackPalette();
+
+    SGRAreaCluster dense[kBins];
+    int denseCount = 0;
+    for (int i = 0; i < kBins; i++) {
+        if (binCnt[i] >= 3) {
+            dense[denseCount++] = (SGRAreaCluster){
+                (float)(binR[i] / binCnt[i]),
+                (float)(binG[i] / binCnt[i]),
+                (float)(binB[i] / binCnt[i]),
+                binCnt[i],
+            };
+        }
+    }
+    if (denseCount == 0) {
+        for (int i = 0; i < kBins; i++) {
+            if (binCnt[i] > 0) {
+                dense[denseCount++] = (SGRAreaCluster){
+                    (float)(binR[i] / binCnt[i]),
+                    (float)(binG[i] / binCnt[i]),
+                    (float)(binB[i] / binCnt[i]),
+                    binCnt[i],
+                };
+            }
+        }
+    }
+    if (denseCount == 0) return SGRFluidFallbackPalette();
+    sortClustersDescending(dense, denseCount);
+
+    // Deterministic farthest-first density-weighted seed selection so tiny edge artifacts cannot steal a centroid.
+    float seedR[kMaxSeeds], seedG[kMaxSeeds], seedB[kMaxSeeds];
+    int seedCount = 1;
+    seedR[0] = dense[0].r;
+    seedG[0] = dense[0].g;
+    seedB[0] = dense[0].b;
+    int maxSeeds = MIN(kMaxSeeds, denseCount);
+    while (seedCount < maxSeeds) {
+        int bestIdx = -1;
+        float bestScore = -1.0f;
+        for (int i = 0; i < denseCount; i++) {
+            float minD2 = 1e9f;
+            for (int s = 0; s < seedCount; s++) {
+                float d2 = rgbDistSq(dense[i].r, dense[i].g, dense[i].b, seedR[s], seedG[s], seedB[s]);
+                if (d2 < minD2) minD2 = d2;
+            }
+            float sc = minD2 * sqrtf((float)dense[i].count);
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx < 0) break;
+        seedR[seedCount] = dense[bestIdx].r;
+        seedG[seedCount] = dense[bestIdx].g;
+        seedB[seedCount] = dense[bestIdx].b;
+        seedCount++;
+    }
+
+    // 8 k-means iterations over all 1024 pixels.
+    for (int iter = 0; iter < 8; iter++) {
+        double sumR[kMaxSeeds] = {0}, sumG[kMaxSeeds] = {0}, sumB[kMaxSeeds] = {0};
+        int cnt[kMaxSeeds] = {0};
+        for (int p = 0; p < pixCount; p++) {
+            int best = 0;
+            float bestD2 = rgbDistSq(pixR[p], pixG[p], pixB[p], seedR[0], seedG[0], seedB[0]);
+            for (int s = 1; s < seedCount; s++) {
+                float d2 = rgbDistSq(pixR[p], pixG[p], pixB[p], seedR[s], seedG[s], seedB[s]);
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    best = s;
+                }
+            }
+            sumR[best] += pixR[p];
+            sumG[best] += pixG[p];
+            sumB[best] += pixB[p];
+            cnt[best]++;
+        }
+        for (int s = 0; s < seedCount; s++) {
+            if (cnt[s] > 0) {
+                seedR[s] = (float)(sumR[s] / cnt[s]);
+                seedG[s] = (float)(sumG[s] / cnt[s]);
+                seedB[s] = (float)(sumB[s] / cnt[s]);
             }
         }
     }
 
-    SGRColorCandidate hueCands[kHueBins];
-    int hueCount = 0;
-    for (int i = 0; i < kHueBins; i++) {
-        if (hueW[i] <= 0.0) continue;
-        hueCands[hueCount++] = (SGRColorCandidate){
-            .rgb = simd_make_float4((float)(hueR[i] / hueW[i]),
-                                    (float)(hueG[i] / hueW[i]),
-                                    (float)(hueB[i] / hueW[i]),
-                                    1.0f),
-            .score = hueScore[i],
-        };
-    }
-    sortCandidatesDescending(hueCands, hueCount);
-
-    enum { kMaxFb = 16 };
-    SGRColorCandidate fbCands[kMaxFb];
-    int fbCount = 0;
-    BOOL usedFb[kFallbackBins] = {0};
-    for (int k = 0; k < kMaxFb; k++) {
-        int best = -1;
-        for (int i = 0; i < kFallbackBins; i++) {
-            if (!usedFb[i] && fbW[i] > 0.0 && (best < 0 || fbScore[i] > fbScore[best])) best = i;
+    double finR[kMaxSeeds] = {0}, finG[kMaxSeeds] = {0}, finB[kMaxSeeds] = {0};
+    int finCnt[kMaxSeeds] = {0};
+    for (int p = 0; p < pixCount; p++) {
+        int best = 0;
+        float bestD2 = rgbDistSq(pixR[p], pixG[p], pixB[p], seedR[0], seedG[0], seedB[0]);
+        for (int s = 1; s < seedCount; s++) {
+            float d2 = rgbDistSq(pixR[p], pixG[p], pixB[p], seedR[s], seedG[s], seedB[s]);
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = s;
+            }
         }
-        if (best < 0) break;
-        usedFb[best] = YES;
-        fbCands[fbCount++] = (SGRColorCandidate){
-            .rgb = simd_make_float4((float)(fbR[best] / fbW[best]),
-                                    (float)(fbG[best] / fbW[best]),
-                                    (float)(fbB[best] / fbW[best]),
-                                    1.0f),
-            .score = fbScore[best],
-        };
+        finR[best] += pixR[p];
+        finG[best] += pixG[p];
+        finB[best] += pixB[p];
+        finCnt[best]++;
     }
 
-    if (hueCount == 0 && fbCount == 0) return SGRFluidFallbackPalette();
-
-    simd_float4 raw[5] = {0};
-    int picked = 0;
-
-    // Pass 1: strictly distinct vibrant hues (~40 deg separation).
-    for (int i = 0; i < hueCount && picked < 5; i++) {
-        if (colorDistinctFrom(hueCands[i].rgb, raw, picked, 0.11f, 0.06f)) {
-            raw[picked++] = hueCands[i].rgb;
+    SGRAreaCluster clusters[kMaxSeeds];
+    int clusterCount = 0;
+    for (int s = 0; s < seedCount; s++) {
+        if (finCnt[s] > 0) {
+            clusters[clusterCount++] = (SGRAreaCluster){
+                (float)(finR[s] / finCnt[s]),
+                (float)(finG[s] / finCnt[s]),
+                (float)(finB[s] / finCnt[s]),
+                finCnt[s],
+            };
         }
     }
-    // Pass 2: relaxed hue/luminance diversity if cover has fewer than 5 distinct hues.
-    for (int i = 0; i < hueCount && picked < 5; i++) {
-        if (colorDistinctFrom(hueCands[i].rgb, raw, picked, 0.055f, 0.03f)) {
-            raw[picked++] = hueCands[i].rgb;
-        }
-    }
-    for (int i = 0; i < fbCount && picked < 5; i++) {
-        if (colorDistinctFrom(fbCands[i].rgb, raw, picked, 0.06f, 0.04f)) {
-            raw[picked++] = fbCands[i].rgb;
-        }
-    }
-    // Pass 3: synthesize harmonious analogous/complementary shifts for monochrome or two-tone covers.
-    if (picked == 0) {
-        raw[picked++] = fbCands[0].rgb;
-    }
-    simd_float4 anchor = raw[0];
-    float ah = 0, as = 0, av = 0;
-    rgbToHsv(anchor.x, anchor.y, anchor.z, &ah, &as, &av);
-    static const float hueShifts[5] = {0.0f, 0.10f, -0.09f, 0.22f, 0.50f};
-    static const float valTargets[5] = {0.72f, 0.84f, 0.58f, 0.78f, 0.66f};
-    while (picked < 5) {
-        int idx = picked;
-        float h = (as <= 0.08f) ? (0.62f + hueShifts[idx] * 0.45f) : (ah + hueShifts[idx]);
-        float s = (as <= 0.08f) ? 0.24f : fmaxf(as, 0.65f);
-        raw[picked++] = hsvToRgb(h, s, valTargets[idx]);
-    }
+    if (clusterCount == 0) return SGRFluidFallbackPalette();
+    sortClustersDescending(clusters, clusterCount);
 
-    // Boost chroma and luminance so every blob pops cleanly against deep color valleys.
-    SGRFluidPaletteColors out;
-    for (int i = 0; i < 5; i++) {
-        float h = 0, s = 0, v = 0;
-        rgbToHsv(raw[i].x, raw[i].y, raw[i].z, &h, &s, &v);
-        if (s > 0.08f) {
-            s = fminf(0.98f, fmaxf(s * 1.28f, 0.70f));
-            v = fminf(0.96f, fmaxf(0.54f, 0.48f + 0.48f * fminf(1.0f, fmaxf(0.0f, v))));
+    // Consolidate near-black clusters, tight RGB duplicates, and same-hue gradient bands.
+    SGRAreaCluster merged[kMaxSeeds];
+    int mergedCount = 0;
+    for (int c = 0; c < clusterCount; c++) {
+        float cLuma = 0.2126f * clusters[c].r + 0.7152f * clusters[c].g + 0.0722f * clusters[c].b;
+        float ch = 0, cs = 0, cv = 0;
+        rgbToHsv(clusters[c].r, clusters[c].g, clusters[c].b, &ch, &cs, &cv);
+        int target = -1;
+        for (int m = 0; m < mergedCount; m++) {
+            float mLuma = 0.2126f * merged[m].r + 0.7152f * merged[m].g + 0.0722f * merged[m].b;
+            float mh = 0, ms = 0, mv = 0;
+            rgbToHsv(merged[m].r, merged[m].g, merged[m].b, &mh, &ms, &mv);
+            float dh = fabsf(ch - mh);
+            if (dh > 0.5f) dh = 1.0f - dh;
+            float d2 = rgbDistSq(clusters[c].r, clusters[c].g, clusters[c].b, merged[m].r, merged[m].g, merged[m].b);
+            BOOL sameDark = (cLuma < 0.055f && mLuma < 0.055f);
+            BOOL sameHue = (cs > 0.25f && ms > 0.25f && cLuma > 0.055f && mLuma > 0.055f && dh < 0.085f && d2 < (0.45f * 0.45f));
+            if (sameDark || d2 < (0.14f * 0.14f) || sameHue) {
+                target = m;
+                break;
+            }
+        }
+        if (target >= 0) {
+            mergeIntoCluster(&merged[target], &clusters[c]);
         } else {
-            static const float monoV[5] = {0.28f, 0.42f, 0.56f, 0.70f, 0.82f};
-            h = 0.62f + (float)i * 0.035f;
-            s = 0.24f;
-            v = monoV[i];
+            merged[mergedCount++] = clusters[c];
         }
-        out.colors[i] = hsvToRgb(h, s, v);
+    }
+
+    // Absorb tiny edge-noise clusters (< 3.5% of grid area) into their nearest major cluster.
+    int minAreaCount = MAX(1, (int)lroundf((float)pixCount * 0.035f));
+    sortClustersDescending(merged, mergedCount);
+    while (mergedCount > 1 && merged[mergedCount - 1].count < minAreaCount) {
+        SGRAreaCluster small = merged[--mergedCount];
+        int best = 0;
+        float bestD2 = rgbDistSq(small.r, small.g, small.b, merged[0].r, merged[0].g, merged[0].b);
+        for (int m = 1; m < mergedCount; m++) {
+            float d2 = rgbDistSq(small.r, small.g, small.b, merged[m].r, merged[m].g, merged[m].b);
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = m;
+            }
+        }
+        mergeIntoCluster(&merged[best], &small);
+        sortClustersDescending(merged, mergedCount);
+    }
+
+    if (mergedCount > 4) {
+        for (int extra = 4; extra < mergedCount; extra++) {
+            int best = 0;
+            float bestD2 = rgbDistSq(merged[extra].r, merged[extra].g, merged[extra].b, merged[0].r, merged[0].g, merged[0].b);
+            for (int m = 1; m < 4; m++) {
+                float d2 = rgbDistSq(merged[extra].r, merged[extra].g, merged[extra].b, merged[m].r, merged[m].g, merged[m].b);
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    best = m;
+                }
+            }
+            mergeIntoCluster(&merged[best], &merged[extra]);
+        }
+        mergedCount = 4;
+        sortClustersDescending(merged, mergedCount);
+    }
+
+    int totalCount = 0;
+    for (int i = 0; i < mergedCount; i++) totalCount += merged[i].count;
+
+    float quotas[4] = {0};
+    int slots[4] = {0};
+    int assigned = 0;
+    for (int i = 0; i < mergedCount; i++) {
+        quotas[i] = ((float)merged[i].count / (float)totalCount) * 4.0f;
+        slots[i] = (int)floorf(quotas[i]);
+        assigned += slots[i];
+    }
+    for (int i = 0; i < mergedCount && assigned < 4; i++) {
+        if (slots[i] == 0 && ((float)merged[i].count / (float)totalCount) >= 0.11f) {
+            slots[i] = 1;
+            assigned++;
+        }
+    }
+    while (assigned < 4) {
+        int best = 0;
+        float bestRem = -1e9f;
+        for (int i = 0; i < mergedCount; i++) {
+            float rem = quotas[i] - (float)slots[i];
+            if (rem > bestRem) {
+                bestRem = rem;
+                best = i;
+            }
+        }
+        slots[best]++;
+        assigned++;
+    }
+    while (assigned > 4) {
+        int worst = -1;
+        float worstScore = 1e9f;
+        for (int i = 0; i < mergedCount; i++) {
+            if (slots[i] <= 0) continue;
+            float sc = quotas[i] - (float)(slots[i] - 1);
+            if (sc < worstScore) {
+                worstScore = sc;
+                worst = i;
+            }
+        }
+        if (worst < 0) break;
+        slots[worst]--;
+        assigned--;
+    }
+
+    // Fold any 0-slot same-hue clusters into their matching winning slot so gradient accents keep true hue.
+    for (int i = 0; i < mergedCount; i++) {
+        if (slots[i] != 0) continue;
+        float cLuma = 0.2126f * merged[i].r + 0.7152f * merged[i].g + 0.0722f * merged[i].b;
+        if (cLuma < 0.055f) continue;
+        float ch = 0, cs = 0, cv = 0;
+        rgbToHsv(merged[i].r, merged[i].g, merged[i].b, &ch, &cs, &cv);
+        for (int j = 0; j < mergedCount; j++) {
+            if (slots[j] == 0) continue;
+            float mh = 0, ms = 0, mv = 0;
+            rgbToHsv(merged[j].r, merged[j].g, merged[j].b, &mh, &ms, &mv);
+            float dh = fabsf(ch - mh);
+            if (dh > 0.5f) dh = 1.0f - dh;
+            if (cs > 0.20f && ms > 0.20f && dh < 0.10f) {
+                mergeIntoCluster(&merged[j], &merged[i]);
+                break;
+            }
+        }
+    }
+
+    // Subtle accent hue only to give pure-black obsidian slots (#05070A - #0D131A) cohesive depth.
+    int accentIdx = 0;
+    for (int i = 0; i < mergedCount; i++) {
+        float luma = 0.2126f * merged[i].r + 0.7152f * merged[i].g + 0.0722f * merged[i].b;
+        float hi = fmaxf(merged[i].r, fmaxf(merged[i].g, merged[i].b));
+        float lo = fminf(merged[i].r, fminf(merged[i].g, merged[i].b));
+        if (luma > 0.055f && (hi - lo) > 0.06f) {
+            accentIdx = i;
+            break;
+        }
+    }
+    float ah = 0, as = 0, av = 0;
+    rgbToHsv(merged[accentIdx].r, merged[accentIdx].g, merged[accentIdx].b, &ah, &as, &av);
+    if (as <= 0.06f) {
+        ah = 0.58f;
+        as = 0.25f;
+    }
+
+    SGRFluidPaletteColors out;
+    int outIdx = 0;
+    for (int i = 0; i < mergedCount && outIdx < 4; i++) {
+        float luma = 0.2126f * merged[i].r + 0.7152f * merged[i].g + 0.0722f * merged[i].b;
+        for (int k = 0; k < slots[i] && outIdx < 4; k++) {
+            if (luma < 0.055f) {
+                float v = 0.035f + 0.025f * ((float)k / (float)MAX(1, slots[i]));
+                out.colors[outIdx++] = hsvToRgb(ah, fminf(0.45f, fmaxf(0.18f, as * 0.50f)), v);
+            } else {
+                out.colors[outIdx++] = simd_make_float4(merged[i].r, merged[i].g, merged[i].b, 1.0f);
+            }
+        }
+    }
+    while (outIdx < 4) {
+        out.colors[outIdx] = out.colors[0];
+        outIdx++;
     }
     return out;
 }
@@ -509,35 +685,41 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
     }
 
     CGImageRef cg = image.CGImage;
-    if (!cg) {
+    CIImage *ci = !cg ? image.CIImage : nil;
+    if (!cg && !ci) {
         completion(nil);
         return;
     }
-    CGImageRetain(cg);
+    if (cg) CGImageRetain(cg);
     dispatch_async(_textureQueue, ^{
+        CGImageRef ownedCG = cg;
+        if (!ownedCG && ci) {
+            CIContext *ciCtx = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+            ownedCG = [ciCtx createCGImage:ci fromRect:ci.extent];
+        }
         CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef ctx = CGBitmapContextCreate(NULL, kArtworkTexSize, kArtworkTexSize, 8, kArtworkTexSize * 4,
                                                  srgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
         CGColorSpaceRelease(srgb);
 
         SGRFluidArtworkAsset *asset = nil;
-        if (ctx) {
-            CGFloat iw = CGImageGetWidth(cg), ih = CGImageGetHeight(cg);
+        if (ctx && ownedCG) {
+            CGFloat iw = CGImageGetWidth(ownedCG), ih = CGImageGetHeight(ownedCG);
             if (iw > 0 && ih > 0) {
                 CGFloat scale = MAX((CGFloat)kArtworkTexSize / iw, (CGFloat)kArtworkTexSize / ih);
                 CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
                 CGContextDrawImage(ctx, CGRectMake((kArtworkTexSize - iw * scale) / 2.0,
                                                    (kArtworkTexSize - ih * scale) / 2.0,
-                                                   iw * scale, ih * scale), cg);
+                                                   iw * scale, ih * scale), ownedCG);
                 const uint8_t *px = CGBitmapContextGetData(ctx);
                 if (px) {
                     asset = [SGRFluidArtworkAsset new];
-                    asset.palette = extractVibrantPalette(px, kArtworkTexSize);
+                    asset.palette = extractAreaPalette(px, kArtworkTexSize);
                 }
             }
-            CGContextRelease(ctx);
         }
-        CGImageRelease(cg);
+        if (ctx) CGContextRelease(ctx);
+        if (ownedCG) CGImageRelease(ownedCG);
 
         if (asset && identity.length) [self.assetCache setObject:asset forKey:identity];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -578,7 +760,7 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
     if (!(self = [super initWithFrame:frame])) return nil;
     self.userInteractionEnabled = NO;
     self.accessibilityElementsHidden = YES;
-    self.backgroundColor = [UIColor colorWithRed:0.06 green:0.06 blue:0.12 alpha:1.0];
+    self.backgroundColor = [UIColor colorWithRed:0.03 green:0.04 blue:0.06 alpha:1.0];
 
     _usesStoredParams = YES;
     _params = SGRCurrentFluidParams();
@@ -593,7 +775,7 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
         _mtkView = [[MTKView alloc] initWithFrame:self.bounds device:_ctx.device];
         _mtkView.delegate = self;
         _mtkView.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
-        _mtkView.clearColor = MTLClearColorMake(0.06, 0.05, 0.12, 1.0);
+        _mtkView.clearColor = MTLClearColorMake(0.03, 0.04, 0.06, 1.0);
         _mtkView.framebufferOnly = YES;
         _mtkView.opaque = YES;
         _mtkView.userInteractionEnabled = NO;
@@ -786,7 +968,7 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
 
 - (void)applyPalette:(SGRFluidPaletteColors)palette animated:(BOOL)animated {
     BOOL same = YES;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         if (simd_distance_squared(_currPalette.colors[i], palette.colors[i]) > 1e-4f) {
             same = NO;
             break;
@@ -858,7 +1040,7 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
         .crossfade = cf,
         .aspect = aspect,
     };
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         u.prevColors[i] = _prevPalette.colors[i];
         u.currColors[i] = _currPalette.colors[i];
     }

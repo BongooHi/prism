@@ -14,8 +14,8 @@ struct SGRFluidUniforms {
     float padding0;
     float padding1;
     float padding2;
-    float4 prevColors[5];
-    float4 currColors[5];
+    float4 prevColors[4];
+    float4 currColors[4];
 };
 
 struct SGRFluidVertexOut {
@@ -90,8 +90,8 @@ static inline float sgrBlobDistance(
     float ca = cos(a);
     float sa = sin(a);
     float2 rd = float2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
-    rd.x *= 0.76f + 0.18f * sin(t * 0.62f + angleOffset);
-    rd.y *= 1.18f + 0.18f * cos(t * 0.54f + angleOffset);
+    rd.x *= 0.78f + 0.16f * sin(t * 0.62f + angleOffset);
+    rd.y *= 1.16f + 0.16f * cos(t * 0.54f + angleOffset);
     return length(rd);
 }
 
@@ -100,8 +100,8 @@ fragment float4 sgr_fluid_fragment(
     constant SGRFluidUniforms &u [[buffer(0)]]
 ) {
     float cf = clamp(u.crossfade, 0.0f, 1.0f);
-    float3 cols[5];
-    for (int i = 0; i < 5; i++) {
+    float3 cols[4];
+    for (int i = 0; i < 4; i++) {
         cols[i] = mix(u.prevColors[i].rgb, u.currColors[i].rgb, cf);
     }
 
@@ -114,62 +114,61 @@ fragment float4 sgr_fluid_fragment(
     float t = u.time * 0.65f;
     float warpAmt = clamp(u.warp, 0.0f, 2.0f);
 
-    // Rotational fluid swirl + two-stage domain warp for Chroma / Spicy Lyrics lava-lamp flow.
+    // Rotational fluid swirl + two-stage domain warp for calm Apple Music / Chroma lava-lamp flow.
     float r2 = dot(p, p);
-    float swirlAngle = sin(t * 0.45f + r2 * 2.2f) * 0.68f * warpAmt;
+    float swirlAngle = sin(t * 0.45f + r2 * 2.1f) * 0.62f * warpAmt;
     float cs = cos(swirlAngle);
     float sn = sin(swirlAngle);
     float2 sp = float2(cs * p.x - sn * p.y, sn * p.x + cs * p.y);
 
     float2 q = float2(
-        sgrFbm(sp * 1.55f + float2(t * 0.34f, -t * 0.26f)),
-        sgrFbm(sp * 1.55f + float2(-t * 0.29f, t * 0.37f) + float2(5.2f, 1.3f))
+        sgrFbm(sp * 1.45f + float2(t * 0.34f, -t * 0.26f)),
+        sgrFbm(sp * 1.45f + float2(-t * 0.29f, t * 0.37f) + float2(5.2f, 1.3f))
     ) - 0.5f;
 
     float2 r = float2(
-        sgrFbm(sp * 1.85f + 1.80f * q + float2(1.7f, 9.2f) + float2(t * 0.25f, t * 0.20f)),
-        sgrFbm(sp * 1.85f + 1.80f * q + float2(8.3f, 2.8f) + float2(-t * 0.22f, t * 0.29f))
+        sgrFbm(sp * 1.75f + 1.80f * q + float2(1.7f, 9.2f) + float2(t * 0.25f, t * 0.20f)),
+        sgrFbm(sp * 1.75f + 1.80f * q + float2(8.3f, 2.8f) + float2(-t * 0.22f, t * 0.29f))
     ) - 0.5f;
 
     float2 harmonic = float2(
-        sin(sp.y * 2.4f + t * 0.78f) * 0.12f,
-        cos(sp.x * 2.3f - t * 0.68f) * 0.12f
+        sin(sp.y * 2.4f + t * 0.78f) * 0.11f,
+        cos(sp.x * 2.3f - t * 0.68f) * 0.11f
     );
 
-    float2 flow = q * 0.48f + r * 0.88f + harmonic;
-    float2 domain = sp + flow * (0.36f * warpAmt);
+    float2 flow = q * 0.48f + r * 0.85f + harmonic;
+    float2 domain = sp + flow * (0.34f * warpAmt);
 
-    // 5 large orbiting organic color pockets with non-harmonic periods.
-    float2 centers[5] = {
-        float2(0.36f * cos(t * 0.43f + 0.3f), 0.38f * sin(t * 0.37f + 1.1f)),
-        float2(0.38f * sin(t * 0.51f + 2.1f), 0.35f * cos(t * 0.41f + 0.7f)),
-        float2(0.35f * cos(t * 0.39f + 3.8f), 0.37f * sin(t * 0.49f + 2.9f)),
-        float2(0.34f * sin(t * 0.47f + 5.1f), 0.36f * cos(t * 0.53f + 4.3f)),
-        float2(0.28f * cos(t * 0.57f + 1.5f), 0.30f * sin(t * 0.44f + 3.6f))
+    // 4 large orbiting organic color pockets with non-harmonic periods.
+    float2 centers[4] = {
+        float2(0.32f * cos(t * 0.43f + 0.3f), 0.34f * sin(t * 0.37f + 1.1f)),
+        float2(0.33f * sin(t * 0.51f + 2.1f), 0.32f * cos(t * 0.41f + 0.7f)),
+        float2(0.31f * cos(t * 0.39f + 3.8f), 0.33f * sin(t * 0.49f + 2.9f)),
+        float2(0.28f * sin(t * 0.47f + 5.1f), 0.30f * cos(t * 0.53f + 4.3f))
     };
-    float baseRadii[5] = {0.38f, 0.40f, 0.37f, 0.36f, 0.34f};
-    float angleOffsets[5] = {0.3f, 1.9f, 3.4f, 4.7f, 2.5f};
-    float stretchRates[5] = {0.34f, -0.29f, 0.26f, -0.37f, 0.31f};
+    float baseRadii[4] = {0.42f, 0.44f, 0.40f, 0.38f};
+    float angleOffsets[4] = {0.3f, 1.9f, 3.4f, 4.7f};
+    float stretchRates[4] = {0.34f, -0.29f, 0.26f, -0.37f};
 
     // Calibrated Blur: 0..10 keeps crisp, distinct lava-lamp pockets; 11..25 softens into dreamy clouds.
     float blurNorm = clamp(u.blur / 25.0f, 0.0f, 1.0f);
-    float edge = mix(0.055f, 0.42f, pow(blurNorm, 0.85f));
+    float edge = mix(0.06f, 0.44f, pow(blurNorm, 0.85f));
 
-    float m[5];
-    float pWeights[5];
+    float m[4];
+    float pWeights[4];
     float pSum = 0.0f;
     float mSum = 0.0f;
     float invField = 1.0f;
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         float dist = sgrBlobDistance(domain, centers[i], t, angleOffsets[i], stretchRates[i]);
-        float R = baseRadii[i] * (1.0f + 0.12f * sin(t * 0.70f + float(i) * 1.3f));
+        float R = baseRadii[i] * (1.0f + 0.11f * sin(t * 0.65f + float(i) * 1.5f));
         float core = smoothstep(R + edge, max(0.01f, R - edge * 0.75f), dist);
-        float haloSigma = R * 0.72f + edge * 0.55f;
+        float haloSigma = R * 0.75f + edge * 0.55f;
         float halo = exp(-(dist * dist) / (2.0f * haloSigma * haloSigma));
         float mi = clamp(core * 0.88f + halo * 0.32f, 0.0f, 1.0f);
         m[i] = mi;
-        float pw = pow(mi + 1e-4f, 2.4f);
+        float pw = pow(mi + 1e-4f, 2.3f);
         pWeights[i] = pw;
         pSum += pw;
         mSum += mi;
@@ -178,31 +177,31 @@ fragment float4 sgr_fluid_fragment(
 
     float3 blobColor = float3(0.0f);
     float3 valleyColor = float3(0.0f);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         blobColor += cols[i] * pWeights[i];
         valleyColor += cols[i] * m[i];
     }
     blobColor /= max(pSum, 1e-4f);
-    valleyColor = (valleyColor / (mSum + 0.25f)) * 0.26f;
+    valleyColor = (valleyColor / (mSum + 0.25f)) * 0.30f;
 
     float field = clamp(1.0f - invField, 0.0f, 1.0f);
     float3 rgb = mix(valleyColor, blobColor, smoothstep(0.05f, 0.92f, field));
 
-    // Subtle bloom where blobs collide.
+    // Subtle bloom where blobs overlap (proportional to blob color so dark covers stay dark).
     float overlap = clamp(mSum - 1.15f, 0.0f, 0.8f);
-    rgb += blobColor * (overlap * 0.10f);
+    rgb += blobColor * (overlap * 0.08f);
 
     // Saturation & brightness uniforms.
     float luma = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
     rgb = max(mix(float3(luma), rgb, u.saturation), float3(0.0f));
     rgb *= u.brightness;
 
-    // Gentle highlight shoulder above 0.72 preserves midtone punch while keeping bright blobs glowing.
-    float3 over = max(rgb - 0.72f, float3(0.0f));
-    rgb = min(rgb, float3(0.72f)) + over / (1.0f + over * 1.15f);
+    // Gentle highlight shoulder above 0.74 preserves midtone punch while keeping bright blobs smooth.
+    float3 over = max(rgb - 0.74f, float3(0.0f));
+    rgb = min(rgb, float3(0.74f)) + over / (1.0f + over * 1.15f);
 
     // Subtle bottom readability shade.
-    float shade = mix(1.0f, 0.84f, smoothstep(0.55f, 1.0f, uv.y));
+    float shade = mix(1.0f, 0.86f, smoothstep(0.55f, 1.0f, uv.y));
     rgb *= shade;
 
     // Fine film grain + subtle 8-bit anti-banding dither.

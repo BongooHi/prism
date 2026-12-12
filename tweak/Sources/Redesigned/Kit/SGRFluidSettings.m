@@ -469,7 +469,7 @@ static void refreshEnclosingModPage(UIView *view) {
     };
 
     _sliders = @[
-        makeSlider(@"Speed",      SGRKeyFluidSpeed,      0.25, 3.00, 0.05, NO),
+        makeSlider(@"Speed",      SGRKeyFluidSpeed,      0.15, 3.00, 0.05, NO),
         makeSlider(@"Warp",       SGRKeyFluidWarp,       0.00, 2.00, 0.05, NO),
         makeSlider(@"Grain",      SGRKeyFluidGrain,      0.00, 2.00, 0.05, NO),
         makeSlider(@"Blur",       SGRKeyFluidBlur,       0.00, 25.0, 1.00, YES),
@@ -485,6 +485,11 @@ static void refreshEnclosingModPage(UIView *view) {
         [_hairlines addObject:line];
     }
 
+    [self syncSlidersAnimated:NO];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
     [self syncSlidersAnimated:NO];
 }
 
