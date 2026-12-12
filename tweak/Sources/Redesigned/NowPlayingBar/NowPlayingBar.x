@@ -300,7 +300,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
             CGAffineTransform inTx = CGAffineTransformMakeTranslation(-dir * slide, 0);
             strong->_artworkView.transform = inTx;
             strong->_textWrap.transform = inTx;
-            [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.86 initialVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
                 __strong typeof(weakSelf) inner = weakSelf;
                 if (!inner) return;
                 inner->_artworkView.transform = CGAffineTransformIdentity;
@@ -311,7 +311,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
         }];
         return;
     }
-    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.82 initialVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
         __strong typeof(weakSelf) strong = weakSelf;
         if (!strong) return;
         strong->_artworkView.transform = CGAffineTransformIdentity;
