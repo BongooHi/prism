@@ -60,17 +60,18 @@ NSString *SGRFluidSummary(void);
 // When YES, seeds from SGRNowPlayingArtwork and updates automatically on track/artwork changes.
 @property (nonatomic) BOOL tracksNowPlayingArtwork;
 
-// Preferred FPS while active and unthrottled (default 60; preview cards use 30).
+// Preferred FPS while active and unthrottled (default 30).
 @property (nonatomic) NSInteger activePreferredFPS;
 
-// Crossfades (~0.6s) to the new artwork when `animated` is YES and the view is in a window.
+// When YES, ignores power/thermal throttling so Settings preview cards and the Fine-tune banner stay live.
+@property (nonatomic) BOOL ignoresPowerThrottle;
+
+// Crossfades (~0.6s) to the new artwork (or resets to the fallback palette when nil) when `animated` is YES.
 - (void)setArtwork:(UIImage *)image identity:(NSString *)identity animated:(BOOL)animated;
 @end
 
 @class SGModSection;
 // Builds the "Motion" section (optional Moving background switch + 4 live-preview cards + Fine-tune >).
 SGModSection *SGRFluidMotionSection(BOOL includeToggle);
-// Dedicated "Motion" settings page linked from Appearance.
-UIViewController *SGRFluidMotionSettingsPage(void);
 // Presents the "Fluid artwork" bottom sheet with Reset, checkmark, and 6 live sliders.
 void SGRPresentFluidFineTuneSheet(UIViewController *presenter, void (^onDismiss)(void));

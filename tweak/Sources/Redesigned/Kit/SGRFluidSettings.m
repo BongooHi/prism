@@ -36,13 +36,14 @@ static void refreshEnclosingModPage(UIView *view) {
 @interface SGRFluidPresetCard : UIControl
 @property (nonatomic, readonly) SGRFluidPreset preset;
 @property (nonatomic) BOOL chosen;
-- (void)updateArtwork:(UIImage *)image;
+- (void)updateArtwork:(UIImage *)image identity:(NSString *)identity;
 @end
 
 @implementation SGRFluidPresetCard {
     UIView *_previewBox;
     SGRFluidArtworkView *_fluid;
     UIImageView *_miniCover;
+    UIImageView *_miniPlaceholder;
     UIView *_titleBar;
     UIView *_artistBar;
     UIView *_badge;
@@ -67,6 +68,7 @@ static void refreshEnclosingModPage(UIView *view) {
     _fluid.usesStoredParams = NO;
     _fluid.params = SGRFluidPresetParams(preset);
     _fluid.tracksNowPlayingArtwork = YES;
+    _fluid.ignoresPowerThrottle = YES;
     _fluid.activePreferredFPS = 30;
     [_previewBox addSubview:_fluid];
 
@@ -74,20 +76,26 @@ static void refreshEnclosingModPage(UIView *view) {
     _miniCover = [UIImageView new];
     _miniCover.contentMode = UIViewContentModeScaleAspectFill;
     _miniCover.clipsToBounds = YES;
-    _miniCover.backgroundColor = [UIColor colorWithWhite:1 alpha:0.20];
+    _miniCover.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18];
     _miniCover.layer.cornerRadius = 5;
     _miniCover.layer.cornerCurve = kCACornerCurveContinuous;
     _miniCover.layer.borderWidth = 0.5;
-    _miniCover.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.24].CGColor;
+    _miniCover.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.28].CGColor;
     [_previewBox addSubview:_miniCover];
 
+    UIImageSymbolConfiguration *noteCfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
+    _miniPlaceholder = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note" withConfiguration:noteCfg]];
+    _miniPlaceholder.contentMode = UIViewContentModeCenter;
+    _miniPlaceholder.tintColor = [UIColor colorWithWhite:1 alpha:0.75];
+    [_miniCover addSubview:_miniPlaceholder];
+
     _titleBar = [UIView new];
-    _titleBar.backgroundColor = [UIColor colorWithWhite:1 alpha:0.65];
+    _titleBar.backgroundColor = [UIColor colorWithWhite:1 alpha:0.72];
     _titleBar.layer.cornerRadius = 1.5;
     [_previewBox addSubview:_titleBar];
 
     _artistBar = [UIView new];
-    _artistBar.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
+    _artistBar.backgroundColor = [UIColor colorWithWhite:1 alpha:0.42];
     _artistBar.layer.cornerRadius = 1.5;
     [_previewBox addSubview:_artistBar];
 
@@ -111,12 +119,16 @@ static void refreshEnclosingModPage(UIView *view) {
     _nameLabel.userInteractionEnabled = NO;
     [self addSubview:_nameLabel];
 
-    [self updateArtwork:SGRNowPlayingArtwork(NULL, NULL)];
+    NSString *identity = nil;
+    UIImage *art = SGRNowPlayingArtwork(NULL, &identity);
+    [self updateArtwork:art identity:identity];
     return self;
 }
 
-- (void)updateArtwork:(UIImage *)image {
+- (void)updateArtwork:(UIImage *)image identity:(NSString *)identity {
     _miniCover.image = image;
+    _miniPlaceholder.hidden = (image != nil);
+    [_fluid setArtwork:image identity:identity animated:NO];
 }
 
 - (void)setChosen:(BOOL)chosen {
@@ -152,6 +164,7 @@ static void refreshEnclosingModPage(UIView *view) {
     CGFloat coverSide = round(MIN(w * 0.48, boxH * 0.36));
     CGFloat coverY = round(boxH * 0.24);
     _miniCover.frame = CGRectMake(round((w - coverSide) / 2.0), coverY, coverSide, coverSide);
+    _miniPlaceholder.frame = _miniCover.bounds;
 
     CGFloat barW = round(w * 0.56);
     _titleBar.frame = CGRectMake(round((w - barW) / 2.0), CGRectGetMaxY(_miniCover.frame) + 9, barW, 3);
@@ -216,9 +229,10 @@ static void refreshEnclosingModPage(UIView *view) {
 }
 
 - (void)artworkChanged {
-    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+    NSString *identity = nil;
+    UIImage *art = SGRNowPlayingArtwork(NULL, &identity);
     for (SGRFluidPresetCard *card in _cards) {
-        [card updateArtwork:art];
+        [card updateArtwork:art identity:identity];
     }
 }
 
@@ -417,13 +431,22 @@ static void refreshEnclosingModPage(UIView *view) {
     _previewFluid = [[SGRFluidArtworkView alloc] initWithFrame:CGRectZero];
     _previewFluid.usesStoredParams = YES;
     _previewFluid.tracksNowPlayingArtwork = YES;
-    _previewFluid.activePreferredFPS = 60;
+    _previewFluid.ignoresPowerThrottle = YES;
+    _previewFluid.activePreferredFPS = 30;
     [_previewWrap addSubview:_previewFluid];
+
+    NSString *identity = nil;
+    UIImage *art = SGRNowPlayingArtwork(NULL, &identity);
+    [_previewFluid setArtwork:art identity:identity animated:NO];
 
     _previewTag = [UILabel new];
     _previewTag.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
-    _previewTag.textColor = [UIColor colorWithWhite:1 alpha:0.86];
+    _previewTag.textColor = [UIColor colorWithWhite:1 alpha:0.92];
     _previewTag.textAlignment = NSTextAlignmentCenter;
+    _previewTag.layer.shadowColor = UIColor.blackColor.CGColor;
+    _previewTag.layer.shadowOffset = CGSizeMake(0, 1);
+    _previewTag.layer.shadowRadius = 4;
+    _previewTag.layer.shadowOpacity = 0.75;
     [_previewWrap addSubview:_previewTag];
 
     _card = [UIView new];
@@ -584,39 +607,10 @@ SGModSection *SGRFluidMotionSection(BOOL includeToggle) {
     }), @"slider.horizontal.3");
     fineTune.disclosure = YES;
     fineTune.value = ^NSString *{
-        return SGRFluidParamsAreCustomized() ? @"Custom" : SGRFluidPresetName(SGRCurrentFluidPreset());
+        NSString *name = SGRFluidPresetName(SGRCurrentFluidPreset());
+        return SGRFluidParamsAreCustomized() ? [name stringByAppendingString:@" · Custom"] : name;
     };
     [rows addObject:fineTune];
 
-    return SGSection(@"Motion", rows);
-}
-
-@interface SGRFluidMotionPage : SGModPage
-@end
-
-@implementation SGRFluidMotionPage
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(fluidSettingsChanged)
-                                               name:SGRFluidArtworkSettingsDidChangeNotification
-                                             object:nil];
-}
-
-- (void)dealloc {
-    [NSNotificationCenter.defaultCenter removeObserver:self];
-}
-
-- (void)fluidSettingsChanged {
-    [self.tableView reloadData];
-}
-
-@end
-
-UIViewController *SGRFluidMotionSettingsPage(void) {
-    return [[SGRFluidMotionPage alloc] initWithTitle:@"Motion"
-                                               intro:@"Fluid artwork renders a real-time domain-warped Metal gradient driven by the active album cover. Changes apply immediately."
-                                            sections:@[SGRFluidMotionSection(YES)]
-                                              footer:@"Automatically throttles frame rate and freezes drift in Low Power Mode or under thermal load."];
+    return SGNotedSection(@"Motion", rows, @"Automatically throttles frame rate in Low Power Mode or under thermal load.");
 }

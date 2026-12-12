@@ -74,10 +74,6 @@ SGModSection *SGAppearanceSection(void) {
         SGModRow *layout = SGWithSymbol(SGPageRow(@"Artwork & Album CD", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");
         layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
         [rows addObject:layout];
-
-        SGModRow *motion = SGWithSymbol(SGPageRow(@"Motion", ^UIViewController *{ return SGRFluidMotionSettingsPage(); }), @"sparkles");
-        motion.value = ^NSString *{ return SGRFluidSummary(); };
-        [rows addObject:motion];
     }
     SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
     artistHeaders.value = ^NSString *{

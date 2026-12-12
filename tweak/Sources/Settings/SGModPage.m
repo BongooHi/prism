@@ -649,10 +649,14 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.accessoryView = nil;
         cell.separatorInset = UIEdgeInsetsMake(0, 16, 0, 0);
-        for (UIView *sub in [cell.contentView.subviews copy]) [sub removeFromSuperview];
-        row.customView.frame = cell.contentView.bounds;
-        row.customView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [cell.contentView addSubview:row.customView];
+        if (row.customView.superview != cell.contentView) {
+            for (UIView *sub in [cell.contentView.subviews copy]) [sub removeFromSuperview];
+            row.customView.frame = cell.contentView.bounds;
+            row.customView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [cell.contentView addSubview:row.customView];
+        } else if (!CGRectEqualToRect(row.customView.frame, cell.contentView.bounds)) {
+            row.customView.frame = cell.contentView.bounds;
+        }
         return cell;
     }
     if (row.number) {
