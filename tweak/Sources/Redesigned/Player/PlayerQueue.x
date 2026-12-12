@@ -343,6 +343,8 @@ static NSArray<SPTPlayerTrack *> *extractTracksFromCollection(id raw) {
 
 static BOOL ingestExpandedTracks(NSString *curURI, NSArray<SPTPlayerTrack *> *tracks, BOOL notify) {
     if (!curURI.length || !tracks.count) return NO;
+    NSString *liveURI = SGURIString(SGPlayerState().track.URI);
+    if (liveURI.length && ![curURI isEqualToString:liveURI]) return NO;
     BOOL trackChanged = ![curURI isEqualToString:sg_bestFutureTrackURI];
     if (trackChanged || tracks.count > sg_bestFutureTracks.count) {
         sg_bestFutureTrackURI = [curURI copy];
@@ -355,12 +357,15 @@ static BOOL ingestExpandedTracks(NSString *curURI, NSArray<SPTPlayerTrack *> *tr
 
 static void pullExpandedQueueFromPlayers(void);
 
-static BOOL ingestFullQueueState(id rawState, BOOL notify) {
+static BOOL ingestFullQueueState(id rawState, BOOL notify, BOOL allowPull) {
     if (!rawState || ![rawState isKindOfClass:objc_getClass("SPTPlayerState")]) return NO;
     SPTPlayerState *state = (SPTPlayerState *)rawState;
     SPTPlayerTrack *track = [state respondsToSelector:@selector(track)] ? state.track : nil;
-    NSString *curURI = track ? SGURIString(track.URI) : nil;
+    NSString *curURI = (track && [track respondsToSelector:@selector(URI)]) ? SGURIString(track.URI) : nil;
     if (!curURI.length) return NO;
+
+    NSString *liveURI = SGURIString(SGPlayerState().track.URI);
+    if (liveURI.length && ![curURI isEqualToString:liveURI]) return NO;
 
     NSArray<SPTPlayerTrack *> *future = [state respondsToSelector:@selector(future)]
         ? extractTracksFromCollection(state.future) : @[];
@@ -369,7 +374,7 @@ static BOOL ingestFullQueueState(id rawState, BOOL notify) {
         sg_bestFutureTrackURI = [curURI copy];
         sg_bestFutureTracks = [future copy];
         if (notify) [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
-        if (future.count <= 2) pullExpandedQueueFromPlayers();
+        if (allowPull && future.count <= 2) pullExpandedQueueFromPlayers();
         return YES;
     }
     if (future.count > sg_bestFutureTracks.count) {
@@ -381,6 +386,10 @@ static BOOL ingestFullQueueState(id rawState, BOOL notify) {
 }
 
 static void pullExpandedQueueFromPlayers(void) {
+    static BOOL sg_isPulling = NO;
+    if (sg_isPulling) return;
+    sg_isPulling = YES;
+
     NSMutableArray *players = [NSMutableArray array];
     if (sg_allPlayers) [players addObjectsFromArray:sg_allPlayers.allObjects];
     id primary = SGPlayer();
@@ -391,12 +400,13 @@ static void pullExpandedQueueFromPlayers(void) {
 
     for (id player in players) {
         if ([player respondsToSelector:@selector(state)]) {
-            ingestFullQueueState([(id<SPTPlayer>)player state], NO);
+            ingestFullQueueState([(id<SPTPlayer>)player state], NO, NO);
         }
         // Request the full upcoming track window (futureCap=200) instead of Now Playing's 2-track cap.
+        // Callback signature verified in SPTEsperantoPlayer: void (^)(NSError *error, SPTPlayerState *state).
         if ([player respondsToSelector:fetchStateCapSel]) {
-            void (^onState)(id) = ^(id rawState) {
-                if (ingestFullQueueState(rawState, NO)) {
+            void (^onState)(NSError *, id) = ^(__unused NSError *error, id rawState) {
+                if (ingestFullQueueState(rawState, NO, NO)) {
                     [NSNotificationCenter.defaultCenter postNotificationName:kFullQueueUpdatedNotification object:nil];
                 }
             };
@@ -409,7 +419,8 @@ static void pullExpandedQueueFromPlayers(void) {
                 if (!queueObj || ![queueObj respondsToSelector:@selector(nextTracks)]) return;
                 id qTrack = [queueObj respondsToSelector:@selector(track)]
                     ? ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(track)) : nil;
-                NSString *curURI = qTrack ? SGURIString([qTrack URI]) : SGURIString(SGPlayerState().track.URI);
+                NSString *curURI = ([qTrack respondsToSelector:@selector(URI)] ? SGURIString([qTrack URI]) : nil)
+                    ?: SGURIString(SGPlayerState().track.URI);
                 id rawNext = ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(nextTracks));
                 NSArray<SPTPlayerTrack *> *next = extractTracksFromCollection(rawNext);
                 if (ingestExpandedTracks(curURI, next, NO)) {
@@ -420,6 +431,7 @@ static void pullExpandedQueueFromPlayers(void) {
                 player, fetchQueueSel, onQueue, dispatch_get_main_queue());
         }
     }
+    sg_isPulling = NO;
 }
 
 @interface SGRQueueObserver : NSObject
@@ -429,7 +441,7 @@ static void pullExpandedQueueFromPlayers(void) {
 - (void)player:(id)player stateDidChange:(id)state {
     if (!state) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        ingestFullQueueState(state, YES);
+        ingestFullQueueState(state, YES, YES);
     });
 }
 
@@ -438,7 +450,8 @@ static void pullExpandedQueueFromPlayers(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         id qTrack = [queueObj respondsToSelector:@selector(track)]
             ? ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(track)) : nil;
-        NSString *curURI = qTrack ? SGURIString([qTrack URI]) : SGURIString(SGPlayerState().track.URI);
+        NSString *curURI = ([qTrack respondsToSelector:@selector(URI)] ? SGURIString([qTrack URI]) : nil)
+            ?: SGURIString(SGPlayerState().track.URI);
         id rawNext = ((id (*)(id, SEL))objc_msgSend)(queueObj, @selector(nextTracks));
         NSArray<SPTPlayerTrack *> *next = extractTracksFromCollection(rawNext);
         ingestExpandedTracks(curURI, next, YES);
@@ -540,7 +553,7 @@ static SGRQueueObserver *sg_queueObserver;
     SGAddPlayerStateObserver(self);
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(refreshPills) name:kSleepChangedNotification object:nil];
-    [nc addObserver:self selector:@selector(refreshNow) name:kFullQueueUpdatedNotification object:nil];
+    [nc addObserver:self selector:@selector(handleFullQueueUpdated) name:kFullQueueUpdatedNotification object:nil];
     [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationWillEnterForegroundNotification object:nil];
     [self refreshNow];
@@ -606,11 +619,19 @@ static SGRQueueObserver *sg_queueObserver;
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     dispatch_block_t run = ^{
-        ingestFullQueueState(state, NO);
+        ingestFullQueueState(state, NO, YES);
         [self syncFromState:state];
     };
     if (NSThread.isMainThread) run();
     else dispatch_async(dispatch_get_main_queue(), run);
+}
+
+- (void)handleFullQueueUpdated {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self handleFullQueueUpdated]; });
+        return;
+    }
+    [self syncFromState:SGPlayerState()];
 }
 
 - (void)refreshNow {

@@ -274,7 +274,7 @@ static char kQualityPillKey;
 static __weak UIView *sg_durationUnitView;
 static __weak UIView *sg_playerHostView;
 
-static void placeQualityPill(UIView *host) {
+static void placeQualityPill(UIView *host, BOOL relayoutStack) {
     if (!host) return;
     SGRAudioQualityPill *pill = objc_getAssociatedObject(host, &kQualityPillKey);
     BOOL enabled = SGFlag(SGRKeyAudioQualityPill, YES);
@@ -288,10 +288,12 @@ static void placeQualityPill(UIView *host) {
 
     // Ensure the enclosing vertical stack (npv.bottomStackView) has laid out DurationElementUnit
     // before reading its frame; otherwise initial open reads duration at y=0 above the scrubber.
-    for (UIView *v = duration.superview; v && v != host; v = v.superview) {
-        if ([v isKindOfClass:UIStackView.class]) {
-            [v layoutIfNeeded];
-            break;
+    if (relayoutStack) {
+        for (UIView *v = duration.superview; v && v != host; v = v.superview) {
+            if ([v isKindOfClass:UIStackView.class]) {
+                [v layoutIfNeeded];
+                break;
+            }
         }
     }
 
@@ -318,9 +320,9 @@ static void placeQualityPill(UIView *host) {
 }
 
 static void scheduleQualityPillRelayout(void) {
-    if (sg_playerHostView) placeQualityPill(sg_playerHostView);
+    if (sg_playerHostView) placeQualityPill(sg_playerHostView, YES);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_playerHostView) placeQualityPill(sg_playerHostView);
+        if (sg_playerHostView) placeQualityPill(sg_playerHostView, YES);
     });
 }
 
@@ -340,7 +342,7 @@ static void scheduleQualityPillRelayout(void) {
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_durationUnitView = ((UIViewController *)self).viewIfLoaded;
-    if (sg_playerHostView) placeQualityPill(sg_playerHostView);
+    if (sg_playerHostView) placeQualityPill(sg_playerHostView, YES);
 }
 %end
 
@@ -368,7 +370,7 @@ static void scheduleQualityPillRelayout(void) {
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (host && host.bounds.size.height > 200) {
         sg_playerHostView = host;
-        placeQualityPill(host);
+        placeQualityPill(host, YES);
     }
 }
 %end
@@ -379,7 +381,7 @@ static void scheduleQualityPillRelayout(void) {
     UIView *host = sg_playerHostView;
     UIView *duration = sg_durationUnitView;
     if (host && duration && (UIView *)self != duration && [duration isDescendantOfView:(UIView *)self]) {
-        placeQualityPill(host);
+        placeQualityPill(host, NO);
     }
 }
 %end
