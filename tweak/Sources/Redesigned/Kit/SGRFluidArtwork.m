@@ -8,8 +8,10 @@
 
 NSNotificationName const SGRFluidArtworkSettingsDidChangeNotification = @"spotifyglass.redesign.fluid.settingsDidChange";
 
-static const NSUInteger kArtworkTexSize = 128;
-static const NSUInteger kFallbackTexSize = 64;
+enum {
+    kArtworkTexSize = 128,
+    kFallbackTexSize = 64,
+};
 static const CFTimeInterval kCrossfadeDuration = 0.6;
 static const NSInteger kThrottledFPS = 15;
 static const NSInteger kDefaultFPS = 60;
