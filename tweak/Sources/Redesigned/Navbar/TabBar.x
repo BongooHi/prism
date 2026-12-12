@@ -515,7 +515,9 @@ static UIView *findPlatterIn(UIView *view) {
     if (_scrollCollapsed) {
         BOOL inLeft = _compactLeftCircle.userInteractionEnabled && !_compactLeftCircle.hidden && CGRectContainsPoint(_compactLeftCircle.frame, point);
         BOOL inRight = _rightCircle.userInteractionEnabled && !_rightCircle.hidden && CGRectContainsPoint(_rightCircle.frame, point);
-        if (!inLeft && !inRight) return nil;
+        if (!inLeft && !inRight) {
+            return SGRNowPlayingBarHitTest(self, point, event);
+        }
     }
     UIView *hit = [super hitTest:point withEvent:event];
     if (!hit || hit == self || hit == _bottomBlur || hit == _bottomScrim) return nil;
@@ -1159,6 +1161,16 @@ static UIView *tabBarOf(UIView *item) {
     holdHome((UIView *)self);
     syncBar((UIView *)self);
     SGRLogTabBarRow((UIView *)self);
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (%orig) return YES;
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (SGRUsesAppleMusicBars() && apple && !apple.hidden && apple.scrollCollapsed && [apple isDescendantOfView:(UIView *)self]) {
+        CGPoint p = [apple convertPoint:point fromView:(UIView *)self];
+        if (SGRNowPlayingBarHitTest(apple, p, event) != nil) return YES;
+    }
+    return NO;
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {

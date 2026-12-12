@@ -83,6 +83,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
     UILabel *_artistLabel;
     UIButton *_playButton;
     UIButton *_nextButton;
+    UITapGestureRecognizer *_openTap;
+    UIPanGestureRecognizer *_swipePan;
     NSString *_lastTrackURI;
 }
 
@@ -95,13 +97,22 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _glassView.userInteractionEnabled = YES;
+    _glassView.contentView.clipsToBounds = YES;
     SGShapeGlass(_glassView, kCardRadius, YES);
     [self addSubview:_glassView];
 
-    UITapGestureRecognizer *openTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openFullPlayer)];
-    openTap.cancelsTouchesInView = NO;
-    openTap.delegate = self;
-    [_glassView addGestureRecognizer:openTap];
+    _openTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openFullPlayer)];
+    _openTap.cancelsTouchesInView = NO;
+    _openTap.delegate = self;
+    [_glassView addGestureRecognizer:_openTap];
+
+    _swipePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleCapsuleSwipe:)];
+    _swipePan.maximumNumberOfTouches = 1;
+    _swipePan.cancelsTouchesInView = YES;
+    _swipePan.delaysTouchesBegan = NO;
+    _swipePan.delegate = self;
+    [_glassView addGestureRecognizer:_swipePan];
+    [_openTap requireGestureRecognizerToFail:_swipePan];
 
     _artworkView = [UIImageView new];
     _artworkView.contentMode = UIViewContentModeScaleAspectFill;
@@ -154,14 +165,35 @@ static void triggerSpotifyBarOpen(UIView *root) {
     return self;
 }
 
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer == _swipePan) {
+        CGPoint v = [_swipePan velocityInView:self];
+        CGPoint t = [_swipePan translationInView:self];
+        CGFloat ax = fabs(v.x) > 1.0 ? fabs(v.x) : fabs(t.x);
+        CGFloat ay = fabs(v.y) > 1.0 ? fabs(v.y) : fabs(t.y);
+        return ax > ay * 1.15 && ax > 0.0;
+    }
+    return YES;
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    UIView *v = touch.view;
-    if ([v isDescendantOfView:_playButton] || [v isDescendantOfView:_nextButton]) return NO;
+    if (gestureRecognizer == _openTap) {
+        UIView *v = touch.view;
+        if ([v isDescendantOfView:_playButton] || [v isDescendantOfView:_nextButton]) return NO;
+    }
     return YES;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    if (gestureRecognizer == _swipePan || other == _swipePan) return NO;
     return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
+    if (gestureRecognizer == _swipePan && other != _openTap && [other isKindOfClass:UIPanGestureRecognizer.class]) {
+        return YES;
+    }
+    return NO;
 }
 
 - (void)dealloc {
@@ -244,6 +276,85 @@ static void triggerSpotifyBarOpen(UIView *root) {
     SGPlayFeedback(SGFeedbackSkip);
 }
 
+- (void)tapPrevious {
+    id<SPTPlayer> player = SGPlayer();
+    if ([player respondsToSelector:@selector(skipToPreviousTrackWithOptions:)]) [player skipToPreviousTrackWithOptions:nil];
+    SGPlayFeedback(SGFeedbackSkip);
+}
+
+- (void)animateTrackContentResetWithDirection:(NSInteger)dir {
+    __weak typeof(self) weakSelf = self;
+    if (dir != 0) {
+        CGFloat slide = _compact ? 14.0 : 20.0;
+        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+            __strong typeof(weakSelf) strong = weakSelf;
+            if (!strong) return;
+            CGAffineTransform outTx = CGAffineTransformMakeTranslation(dir * slide, 0);
+            strong->_artworkView.transform = outTx;
+            strong->_textWrap.transform = outTx;
+            strong->_artworkView.alpha = 0.0;
+            strong->_textWrap.alpha = 0.0;
+        } completion:^(__unused BOOL finished) {
+            __strong typeof(weakSelf) strong = weakSelf;
+            if (!strong) return;
+            CGAffineTransform inTx = CGAffineTransformMakeTranslation(-dir * slide, 0);
+            strong->_artworkView.transform = inTx;
+            strong->_textWrap.transform = inTx;
+            [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.86 initialVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                __strong typeof(weakSelf) inner = weakSelf;
+                if (!inner) return;
+                inner->_artworkView.transform = CGAffineTransformIdentity;
+                inner->_textWrap.transform = CGAffineTransformIdentity;
+                inner->_artworkView.alpha = 1.0;
+                inner->_textWrap.alpha = 1.0;
+            } completion:nil];
+        }];
+        return;
+    }
+    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.82 initialVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        __strong typeof(weakSelf) strong = weakSelf;
+        if (!strong) return;
+        strong->_artworkView.transform = CGAffineTransformIdentity;
+        strong->_textWrap.transform = CGAffineTransformIdentity;
+        strong->_artworkView.alpha = 1.0;
+        strong->_textWrap.alpha = 1.0;
+    } completion:nil];
+}
+
+- (void)handleCapsuleSwipe:(UIPanGestureRecognizer *)pan {
+    CGPoint t = [pan translationInView:self];
+    CGPoint v = [pan velocityInView:self];
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        CGFloat maxShift = _compact ? 22.0 : 30.0;
+        CGFloat dx = t.x * 0.45;
+        if (dx > maxShift) dx = maxShift + (dx - maxShift) * 0.2;
+        else if (dx < -maxShift) dx = -maxShift + (dx + maxShift) * 0.2;
+        CGFloat fade = 1.0 - MIN(0.45, fabs(dx) / (maxShift * 1.6));
+        CGAffineTransform tx = CGAffineTransformMakeTranslation(dx, 0);
+        _artworkView.transform = tx;
+        _textWrap.transform = tx;
+        _artworkView.alpha = fade;
+        _textWrap.alpha = fade;
+        return;
+    }
+
+    if (pan.state == UIGestureRecognizerStateEnded) {
+        CGFloat throwX = t.x + v.x * 0.14;
+        CGFloat threshold = _compact ? 24.0 : 32.0;
+        if (throwX <= -threshold) {
+            [self tapNext];
+            [self animateTrackContentResetWithDirection:-1];
+            return;
+        }
+        if (throwX >= threshold) {
+            [self tapPrevious];
+            [self animateTrackContentResetWithDirection:1];
+            return;
+        }
+    }
+    [self animateTrackContentResetWithDirection:0];
+}
+
 - (void)openFullPlayer {
     triggerSpotifyBarOpen(self.spotifyBarView);
 }
@@ -259,18 +370,22 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
     CGFloat artSide = _compact ? 32.0 : 38.0;
     CGFloat artX = _compact ? 8.0 : 7.0;
-    _artworkView.frame = CGRectMake(artX, round((b.size.height - artSide) / 2.0), artSide, artSide);
+    CGFloat artMidY = round((b.size.height - artSide) / 2.0) + artSide / 2.0;
+    _artworkView.bounds = CGRectMake(0, 0, artSide, artSide);
+    _artworkView.center = CGPointMake(artX + artSide / 2.0, artMidY);
     _artworkView.layer.cornerRadius = artSide / 2.0;
 
-    CGFloat btnW = _compact ? 28.0 : 34.0;
+    CGFloat btnW = _compact ? 30.0 : 34.0;
+    CGFloat btnH = _compact ? 44.0 : 40.0;
     CGFloat rightPad = _compact ? 8.0 : 14.0;
-    CGFloat btnGap = _compact ? 1.0 : 2.0;
-    _nextButton.frame = CGRectMake(b.size.width - rightPad - btnW, round((b.size.height - 36.0) / 2.0), btnW, 36.0);
-    _playButton.frame = CGRectMake(CGRectGetMinX(_nextButton.frame) - btnGap - btnW, round((b.size.height - 36.0) / 2.0), btnW, 36.0);
+    CGFloat btnGap = _compact ? 2.0 : 2.0;
+    _nextButton.frame = CGRectMake(b.size.width - rightPad - btnW, round((b.size.height - btnH) / 2.0), btnW, btnH);
+    _playButton.frame = CGRectMake(CGRectGetMinX(_nextButton.frame) - btnGap - btnW, round((b.size.height - btnH) / 2.0), btnW, btnH);
 
-    CGFloat tx = CGRectGetMaxX(_artworkView.frame) + (_compact ? 8.0 : 11.0);
+    CGFloat tx = artX + artSide + (_compact ? 8.0 : 11.0);
     CGFloat tw = MAX(20.0, CGRectGetMinX(_playButton.frame) - tx - 6.0);
-    _textWrap.frame = CGRectMake(tx, 0, tw, b.size.height);
+    _textWrap.bounds = CGRectMake(0, 0, tw, b.size.height);
+    _textWrap.center = CGPointMake(tx + tw / 2.0, b.size.height / 2.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _textFadeMask.frame = _textWrap.bounds;
@@ -529,26 +644,32 @@ static void styleNowPlayingBar(UIViewController *container) {
 }
 %end
 
-// Ensure taps reach the contracted miniplayer pill even when it drops slightly below container bounds.
+UIView *SGRNowPlayingBarHitTest(UIView *fromView, CGPoint point, UIEvent *event) {
+    SGRAppleMiniBar *mini = (SGRAppleMiniBar *)sg_appleMiniBar;
+    UIView *container = sg_barContainerView;
+    if (!fromView || !mini || !mini.window || mini.hidden || mini.alpha <= 0.01 || !mini.userInteractionEnabled) return nil;
+    for (UIView *v = container; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
+        if (v.hidden || v.alpha <= 0.01) return nil;
+    }
+    CGPoint pt = [mini convertPoint:point fromView:fromView];
+    if (![mini pointInside:pt withEvent:event]) return nil;
+    return [mini hitTest:pt withEvent:event];
+}
+
+// Ensure taps reach the contracted miniplayer pill even when it drops below container bounds.
 %hook UIView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (%orig) return YES;
+    if (sg_barCollapsed && self == sg_barContainerView && SGRNowPlayingBarHitTest(self, point, event) != nil) {
+        return YES;
+    }
+    return NO;
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (sg_barCollapsed && sg_appleMiniBar && !sg_appleMiniBar.hidden) {
-        if (self == sg_barContainerView) {
-            CGPoint pt = [sg_appleMiniBar convertPoint:point fromView:self];
-            if ([sg_appleMiniBar pointInside:pt withEvent:event]) {
-                UIView *hit = [sg_appleMiniBar hitTest:pt withEvent:event];
-                if (hit) return hit;
-            }
-        } else if (sg_barContainerView && self == sg_barContainerView.superview) {
-            UIView *hit = %orig;
-            if (hit) return hit;
-            CGPoint pt = [sg_appleMiniBar convertPoint:point fromView:self];
-            if ([sg_appleMiniBar pointInside:pt withEvent:event]) {
-                UIView *miniHit = [sg_appleMiniBar hitTest:pt withEvent:event];
-                if (miniHit) return miniHit;
-            }
-            return nil;
-        }
+    if (sg_barCollapsed && self == sg_barContainerView) {
+        UIView *hit = SGRNowPlayingBarHitTest(self, point, event);
+        if (hit) return hit;
     }
     return %orig;
 }

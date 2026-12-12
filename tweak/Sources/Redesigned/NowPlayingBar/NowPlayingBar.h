@@ -13,6 +13,8 @@
 
 BOOL SGRUsesAppleMusicBars(void);
 void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated);
+// Forwards a hit-test in `fromView`'s coordinates to the live Apple Music miniplayer pill if visible.
+UIView *SGRNowPlayingBarHitTest(UIView *fromView, CGPoint point, UIEvent *event);
 
 UIViewController *SGRNowPlayingBarSettingsPage(void);
 
