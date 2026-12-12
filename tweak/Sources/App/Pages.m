@@ -20,7 +20,6 @@
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Redesigned/Player/PlayerLayout.h"
 #import "Redesigned/Kit/SGRAccent.h"
-#import "Redesigned/Kit/SGRFluidArtwork.h"
 
 NSString *const SGRedesignedUIInfo = @"Prism's Liquid Glass interface, inspired by Apple Music. Turning this off reverts to stock/legacy Spotify UI without wiping your saved settings.\n\nThe legacy look keeps Spotify's own screens while letting you customize them.";
 
@@ -123,7 +122,6 @@ UIViewController *SGPlayerSettingsPage(void) {
     }
     [pages addObject:SGWithSymbol(SGPageRow(@"Lock screen widget", ^UIViewController *{ return SGLockScreenWidgetPage(); }), @"lock.fill")];
     [sections addObject:SGSection(nil, pages)];
-    if (!native) [sections addObject:SGRFluidMotionSection(YES)];
     if (native) [sections addObjectsFromArray:SGNativePlayerScreenSections()];
     // Vibrations hook Spotify's own controls and its audio, so they answer under either look.
     [sections addObjectsFromArray:SGVibrationsSections()];

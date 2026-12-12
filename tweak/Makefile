@@ -48,8 +48,9 @@ $(SG_METAL_HDR): $(SG_METAL_FILES)
 	@mkdir -p $(SG_METAL_GEN)
 	@rm -f $(SG_METAL_GEN)/SGRFluidArtwork.air $(SG_METAL_GEN)/SGRFluidArtwork.metallib
 	@if command -v xcrun >/dev/null 2>&1 && xcrun -sdk iphoneos --find metal >/dev/null 2>&1; then \
-		xcrun -sdk iphoneos metal -c $(SG_METAL_SRC) -mios-version-min=16.0 -o $(SG_METAL_GEN)/SGRFluidArtwork.air 2>/dev/null && \
-		xcrun -sdk iphoneos metallib $(SG_METAL_GEN)/SGRFluidArtwork.air -o $(SG_METAL_GEN)/SGRFluidArtwork.metallib 2>/dev/null || true; \
+		xcrun -sdk iphoneos metal -c $(SG_METAL_SRC) -mios-version-min=16.0 -o $(SG_METAL_GEN)/SGRFluidArtwork.air && \
+		xcrun -sdk iphoneos metallib $(SG_METAL_GEN)/SGRFluidArtwork.air -o $(SG_METAL_GEN)/SGRFluidArtwork.metallib || \
+		echo "warning: xcrun metal failed; runtime MSL source compilation will be used" >&2; \
 	fi
 	@python3 -c 'import pathlib, sys; \
 		src = pathlib.Path(sys.argv[1]).read_bytes(); \

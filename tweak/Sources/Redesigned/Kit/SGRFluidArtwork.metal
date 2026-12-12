@@ -14,8 +14,8 @@ struct SGRFluidUniforms {
     float padding0;
     float padding1;
     float padding2;
-    float4 prevColors[4];
-    float4 currColors[4];
+    float4 prevColors[5];
+    float4 currColors[5];
 };
 
 struct SGRFluidVertexOut {
@@ -25,67 +25,57 @@ struct SGRFluidVertexOut {
 
 vertex SGRFluidVertexOut sgr_fluid_vertex(uint vid [[vertex_id]]) {
     constexpr float2 positions[4] = {
-        float2(-1.0, -1.0),
-        float2( 1.0, -1.0),
-        float2(-1.0,  1.0),
-        float2( 1.0,  1.0)
+        float2(-1.0f, -1.0f),
+        float2( 1.0f, -1.0f),
+        float2(-1.0f,  1.0f),
+        float2( 1.0f,  1.0f)
     };
     constexpr float2 uvs[4] = {
-        float2(0.0, 1.0),
-        float2(1.0, 1.0),
-        float2(0.0, 0.0),
-        float2(1.0, 0.0)
+        float2(0.0f, 1.0f),
+        float2(1.0f, 1.0f),
+        float2(0.0f, 0.0f),
+        float2(1.0f, 0.0f)
     };
     SGRFluidVertexOut out;
-    out.position = float4(positions[vid], 0.0, 1.0);
+    out.position = float4(positions[vid], 0.0f, 1.0f);
     out.uv = uvs[vid];
     return out;
 }
 
 static inline float sgrHash12(float2 p) {
-    float3 p3 = fract(float3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
+    float3 p3 = fract(float3(p.xyx) * 0.1031f);
+    p3 += dot(p3, p3.yzx + 33.33f);
     return fract((p3.x + p3.y) * p3.z);
 }
 
 static inline float sgrNoise(float2 p) {
     float2 i = floor(p);
     float2 f = fract(p);
-    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
 
-    float a = sgrHash12(i + float2(0.0, 0.0));
-    float b = sgrHash12(i + float2(1.0, 0.0));
-    float c = sgrHash12(i + float2(0.0, 1.0));
-    float d = sgrHash12(i + float2(1.0, 1.0));
+    float a = sgrHash12(i + float2(0.0f, 0.0f));
+    float b = sgrHash12(i + float2(1.0f, 0.0f));
+    float c = sgrHash12(i + float2(0.0f, 1.0f));
+    float d = sgrHash12(i + float2(1.0f, 1.0f));
 
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-static inline float sgrFbm(float2 p) {
-    float value = 0.0;
-    float amp = 0.55;
-    // Slight rotation between octaves removes axis-aligned grid artifacts.
-    constexpr float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
-    value += amp * sgrNoise(p);
-    p = rot * p * 1.92 + float2(1.7, 9.2);
-    amp *= 0.5;
-    value += amp * sgrNoise(p);
-    return value;
+static inline float2 sgrRotate2D(float2 p) {
+    return float2(0.80f * p.x - 0.60f * p.y, 0.60f * p.x + 0.80f * p.y);
 }
 
-static inline float3 sgrSampleArtwork(
-    texture2d<float> texPrev,
-    texture2d<float> texCurr,
-    sampler samp,
-    float2 uv,
-    float lod,
-    float crossfade
-) {
-    float3 curr = texCurr.sample(samp, uv, level(lod)).rgb;
-    if (crossfade >= 0.999) return curr;
-    if (crossfade <= 0.001) return texPrev.sample(samp, uv, level(lod)).rgb;
-    float3 prev = texPrev.sample(samp, uv, level(lod)).rgb;
-    return mix(prev, curr, crossfade);
+static inline float sgrFbm(float2 p) {
+    float value = 0.0f;
+    float amp = 0.55f;
+    value += amp * sgrNoise(p);
+    p = sgrRotate2D(p) * 1.95f + float2(1.7f, 9.2f);
+    amp *= 0.5f;
+    value += amp * sgrNoise(p);
+    p = sgrRotate2D(p) * 1.95f + float2(4.3f, 2.1f);
+    amp *= 0.5f;
+    value += amp * sgrNoise(p);
+    return value;
 }
 
 static inline float sgrBlobDistance(
@@ -100,111 +90,125 @@ static inline float sgrBlobDistance(
     float ca = cos(a);
     float sa = sin(a);
     float2 rd = float2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
-    rd.x *= 0.76 + 0.16 * sin(t * 0.62 + angleOffset);
-    rd.y *= 1.18 + 0.16 * cos(t * 0.54 + angleOffset);
+    rd.x *= 0.76f + 0.18f * sin(t * 0.62f + angleOffset);
+    rd.y *= 1.18f + 0.18f * cos(t * 0.54f + angleOffset);
     return length(rd);
 }
 
 fragment float4 sgr_fluid_fragment(
     SGRFluidVertexOut in [[stage_in]],
-    texture2d<float> texPrev [[texture(0)]],
-    texture2d<float> texCurr [[texture(1)]],
     constant SGRFluidUniforms &u [[buffer(0)]]
 ) {
-    constexpr sampler sgrSampler(
-        coord::normalized,
-        address::clamp_to_edge,
-        filter::linear,
-        mip_filter::linear
-    );
+    float cf = clamp(u.crossfade, 0.0f, 1.0f);
+    float3 cols[5];
+    for (int i = 0; i < 5; i++) {
+        cols[i] = mix(u.prevColors[i].rgb, u.currColors[i].rgb, cf);
+    }
 
-    float cf = clamp(u.crossfade, 0.0, 1.0);
-    float3 col0 = mix(u.prevColors[0].rgb, u.currColors[0].rgb, cf);
-    float3 col1 = mix(u.prevColors[1].rgb, u.currColors[1].rgb, cf);
-    float3 col2 = mix(u.prevColors[2].rgb, u.currColors[2].rgb, cf);
-    float3 col3 = mix(u.prevColors[3].rgb, u.currColors[3].rgb, cf);
-
-    float aspect = max(u.aspect, 0.25);
+    float aspect = max(u.aspect, 0.25f);
     float2 uv = in.uv;
-    // Clamp aspect scaling so both tall players and wide preview banners spread all 4 blobs cleanly.
-    float2 aspectScale = float2(clamp(aspect, 0.65, 1.55), 1.0);
-    float2 p = (uv - 0.5) * aspectScale;
+    float2 aspectScale = float2(clamp(aspect, 0.70f, 1.45f), 1.0f);
+    float2 p = (uv - 0.5f) * aspectScale;
 
     // u.time increments every frame scaled by speed on the CPU so live speed changes never jump.
-    float t = u.time * 0.58;
-    float warpAmt = clamp(u.warp, 0.0, 2.0);
+    float t = u.time * 0.65f;
+    float warpAmt = clamp(u.warp, 0.0f, 2.0f);
 
-    // Fluid rotational swirl + two-stage FBM domain warp for Apple Music / Chroma lava-lamp flow.
+    // Rotational fluid swirl + two-stage domain warp for Chroma / Spicy Lyrics lava-lamp flow.
     float r2 = dot(p, p);
-    float swirlAngle = sin(t * 0.42 + r2 * 2.1) * 0.62 * warpAmt;
+    float swirlAngle = sin(t * 0.45f + r2 * 2.2f) * 0.68f * warpAmt;
     float cs = cos(swirlAngle);
     float sn = sin(swirlAngle);
     float2 sp = float2(cs * p.x - sn * p.y, sn * p.x + cs * p.y);
 
     float2 q = float2(
-        sgrFbm(sp * 1.45 + float2(t * 0.36, -t * 0.27)),
-        sgrFbm(sp * 1.45 + float2(-t * 0.31, t * 0.39) + float2(5.2, 1.3))
-    ) - 0.5;
+        sgrFbm(sp * 1.55f + float2(t * 0.34f, -t * 0.26f)),
+        sgrFbm(sp * 1.55f + float2(-t * 0.29f, t * 0.37f) + float2(5.2f, 1.3f))
+    ) - 0.5f;
 
     float2 r = float2(
-        sgrFbm(sp * 1.70 + 1.90 * q + float2(1.7, 9.2) + float2(t * 0.28, t * 0.22)),
-        sgrFbm(sp * 1.70 + 1.90 * q + float2(8.3, 2.8) + float2(-t * 0.24, t * 0.31))
-    ) - 0.5;
+        sgrFbm(sp * 1.85f + 1.80f * q + float2(1.7f, 9.2f) + float2(t * 0.25f, t * 0.20f)),
+        sgrFbm(sp * 1.85f + 1.80f * q + float2(8.3f, 2.8f) + float2(-t * 0.22f, t * 0.29f))
+    ) - 0.5f;
 
     float2 harmonic = float2(
-        sin(sp.y * 2.6 + t * 0.85) * 0.16,
-        cos(sp.x * 2.5 - t * 0.72) * 0.16
+        sin(sp.y * 2.4f + t * 0.78f) * 0.12f,
+        cos(sp.x * 2.3f - t * 0.68f) * 0.12f
     );
 
-    float2 flow = q * 0.50 + r * 0.85 + harmonic;
-    float2 domain = sp + flow * (0.42 * warpAmt);
+    float2 flow = q * 0.48f + r * 0.88f + harmonic;
+    float2 domain = sp + flow * (0.36f * warpAmt);
 
-    // 4 large orbiting organic color blobs with non-harmonic periods.
-    float2 c0 = float2(0.34 * cos(t * 0.43 + 0.4), 0.35 * sin(t * 0.37 + 1.1));
-    float2 c1 = float2(0.36 * sin(t * 0.51 + 2.2), 0.33 * cos(t * 0.41 + 0.7));
-    float2 c2 = float2(0.35 * cos(t * 0.39 + 3.8), 0.36 * sin(t * 0.49 + 2.9));
-    float2 c3 = float2(0.33 * sin(t * 0.47 + 5.1), 0.34 * cos(t * 0.53 + 4.3));
+    // 5 large orbiting organic color pockets with non-harmonic periods.
+    float2 centers[5] = {
+        float2(0.36f * cos(t * 0.43f + 0.3f), 0.38f * sin(t * 0.37f + 1.1f)),
+        float2(0.38f * sin(t * 0.51f + 2.1f), 0.35f * cos(t * 0.41f + 0.7f)),
+        float2(0.35f * cos(t * 0.39f + 3.8f), 0.37f * sin(t * 0.49f + 2.9f)),
+        float2(0.34f * sin(t * 0.47f + 5.1f), 0.36f * cos(t * 0.53f + 4.3f)),
+        float2(0.28f * cos(t * 0.57f + 1.5f), 0.30f * sin(t * 0.44f + 3.6f))
+    };
+    float baseRadii[5] = {0.38f, 0.40f, 0.37f, 0.36f, 0.34f};
+    float angleOffsets[5] = {0.3f, 1.9f, 3.4f, 4.7f, 2.5f};
+    float stretchRates[5] = {0.34f, -0.29f, 0.26f, -0.37f, 0.31f};
 
-    float d0 = sgrBlobDistance(domain, c0, t, 0.3,  0.34);
-    float d1 = sgrBlobDistance(domain, c1, t, 1.9, -0.29);
-    float d2 = sgrBlobDistance(domain, c2, t, 3.4,  0.26);
-    float d3 = sgrBlobDistance(domain, c3, t, 4.7, -0.37);
+    // Calibrated Blur: 0..10 keeps crisp, distinct lava-lamp pockets; 11..25 softens into dreamy clouds.
+    float blurNorm = clamp(u.blur / 25.0f, 0.0f, 1.0f);
+    float edge = mix(0.055f, 0.42f, pow(blurNorm, 0.85f));
 
-    float sigma = 0.34 + clamp(u.blur, 2.0, 25.0) * 0.022;
-    float inv2s2 = 1.0 / (2.0 * sigma * sigma);
+    float m[5];
+    float pWeights[5];
+    float pSum = 0.0f;
+    float mSum = 0.0f;
+    float invField = 1.0f;
 
-    float w0 = exp(-d0 * d0 * inv2s2) * (1.0 + 0.22 * sin(t * 0.62 + 0.0));
-    float w1 = exp(-d1 * d1 * inv2s2) * (1.0 + 0.22 * sin(t * 0.75 + 1.8));
-    float w2 = exp(-d2 * d2 * inv2s2) * (1.0 + 0.22 * sin(t * 0.54 + 3.3));
-    float w3 = exp(-d3 * d3 * inv2s2) * (1.0 + 0.22 * sin(t * 0.69 + 4.9));
+    for (int i = 0; i < 5; i++) {
+        float dist = sgrBlobDistance(domain, centers[i], t, angleOffsets[i], stretchRates[i]);
+        float R = baseRadii[i] * (1.0f + 0.12f * sin(t * 0.70f + float(i) * 1.3f));
+        float core = smoothstep(R + edge, max(0.01f, R - edge * 0.75f), dist);
+        float haloSigma = R * 0.72f + edge * 0.55f;
+        float halo = exp(-(dist * dist) / (2.0f * haloSigma * haloSigma));
+        float mi = clamp(core * 0.88f + halo * 0.32f, 0.0f, 1.0f);
+        m[i] = mi;
+        float pw = pow(mi + 1e-4f, 2.4f);
+        pWeights[i] = pw;
+        pSum += pw;
+        mSum += mi;
+        invField *= (1.0f - mi);
+    }
 
-    float wSum = w0 + w1 + w2 + w3 + 0.06;
-    float3 baseMix = (col0 + col1 + col2 + col3) * 0.22;
-    float3 blobRGB = (col0 * w0 + col1 * w1 + col2 * w2 + col3 * w3 + baseMix * 0.06) / wSum;
+    float3 blobColor = float3(0.0f);
+    float3 valleyColor = float3(0.0f);
+    for (int i = 0; i < 5; i++) {
+        blobColor += cols[i] * pWeights[i];
+        valleyColor += cols[i] * m[i];
+    }
+    blobColor /= max(pSum, 1e-4f);
+    valleyColor = (valleyColor / (mSum + 0.25f)) * 0.26f;
 
-    // Subtle warped artwork texture sheen (never darkens the vibrant blob field).
-    float2 baseUV = (uv - 0.5) * 0.78 + 0.5;
-    float2 warpedUV = clamp(baseUV + flow * (0.28 * warpAmt), float2(0.03), float2(0.97));
-    float lod = clamp(2.5 + u.blur * 0.20, 1.5, 6.0);
-    float3 artSample = sgrSampleArtwork(texPrev, texCurr, sgrSampler, warpedUV, lod, cf);
-    float3 rgb = mix(blobRGB, max(blobRGB, artSample * 1.15), 0.16);
+    float field = clamp(1.0f - invField, 0.0f, 1.0f);
+    float3 rgb = mix(valleyColor, blobColor, smoothstep(0.05f, 0.92f, field));
+
+    // Subtle bloom where blobs collide.
+    float overlap = clamp(mSum - 1.15f, 0.0f, 0.8f);
+    rgb += blobColor * (overlap * 0.10f);
 
     // Saturation & brightness uniforms.
-    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-    rgb = mix(float3(luma), rgb, u.saturation);
-    rgb = max(rgb * u.brightness, float3(0.0));
+    float luma = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+    rgb = max(mix(float3(luma), rgb, u.saturation), float3(0.0f));
+    rgb *= u.brightness;
 
-    // Soft filmic shoulder keeps saturated highlights vivid without blowing out white text.
-    rgb = (rgb * 1.12) / (1.0 + rgb * 0.22);
+    // Gentle highlight shoulder above 0.72 preserves midtone punch while keeping bright blobs glowing.
+    float3 over = max(rgb - 0.72f, float3(0.0f));
+    rgb = min(rgb, float3(0.72f)) + over / (1.0f + over * 1.15f);
 
-    // Subtle bottom readability shade (keeps thumbnails punchy and player controls legible).
-    float shade = mix(0.98, 0.76, smoothstep(0.45, 1.0, uv.y));
+    // Subtle bottom readability shade.
+    float shade = mix(1.0f, 0.84f, smoothstep(0.55f, 1.0f, uv.y));
     rgb *= shade;
 
     // Fine film grain + subtle 8-bit anti-banding dither.
-    float grainNoise = sgrHash12(in.position.xy + float2(fract(u.time * 2.5) * 31.0, 0.0)) - 0.5;
-    float grainStrength = max(u.grain, 0.0) * 0.038 + (1.0 / 255.0);
+    float grainNoise = sgrHash12(in.position.xy + float2(fract(u.time * 2.5f) * 31.0f, 0.0f)) - 0.5f;
+    float grainStrength = max(u.grain, 0.0f) * 0.032f + (1.0f / 255.0f);
     rgb += grainNoise * grainStrength;
 
-    return float4(clamp(rgb, 0.0, 1.0), 1.0);
+    return float4(clamp(rgb, 0.0f, 1.0f), 1.0f);
 }

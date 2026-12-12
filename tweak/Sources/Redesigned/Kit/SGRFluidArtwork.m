@@ -11,16 +11,15 @@ NSNotificationName const SGRFluidArtworkSettingsDidChangeNotification = @"spotif
 
 enum {
     kArtworkTexSize = 128,
-    kFallbackTexSize = 64,
 };
 static const CFTimeInterval kCrossfadeDuration = 0.6;
 static const NSInteger kThrottledFPS = 15;
 static const NSInteger kDefaultFPS = 30;
 static NSString *const kFluidTuningVersionKey = @"spotifyglass.redesign.fluid.tuningVersion";
-static const NSInteger kFluidTuningVersion = 2;
+static const NSInteger kFluidTuningVersion = 3;
 
 typedef struct {
-    simd_float4 colors[4];
+    simd_float4 colors[5];
 } SGRFluidPaletteColors;
 
 typedef struct {
@@ -36,8 +35,8 @@ typedef struct {
     float padding0;
     float padding1;
     float padding2;
-    simd_float4 prevColors[4];
-    simd_float4 currColors[4];
+    simd_float4 prevColors[5];
+    simd_float4 currColors[5];
 } SGRFluidUniforms;
 
 #pragma mark - Presets & Persistence
@@ -62,40 +61,40 @@ SGRFluidParams SGRFluidPresetParams(SGRFluidPreset preset) {
     switch (preset) {
         case SGRFluidPresetAppleMusic:
             return (SGRFluidParams){
-                .speed = 1.05f,
-                .warp = 0.70f,
-                .grain = 0.35f,
-                .blur = 12.0f,
-                .saturation = 1.65f,
+                .speed = 0.85f,
+                .warp = 0.65f,
+                .grain = 0.25f,
+                .blur = 11.0f,
+                .saturation = 1.45f,
                 .brightness = 1.00f,
             };
         case SGRFluidPresetSoft:
             return (SGRFluidParams){
-                .speed = 0.75f,
-                .warp = 0.55f,
-                .grain = 0.40f,
-                .blur = 17.0f,
-                .saturation = 1.35f,
-                .brightness = 0.95f,
+                .speed = 0.65f,
+                .warp = 0.50f,
+                .grain = 0.35f,
+                .blur = 19.0f,
+                .saturation = 0.90f,
+                .brightness = 1.08f,
             };
         case SGRFluidPresetVivid:
             return (SGRFluidParams){
-                .speed = 1.85f,
-                .warp = 1.25f,
-                .grain = 0.75f,
-                .blur = 6.0f,
-                .saturation = 2.35f,
-                .brightness = 1.15f,
+                .speed = 2.20f,
+                .warp = 1.55f,
+                .grain = 0.60f,
+                .blur = 2.0f,
+                .saturation = 2.45f,
+                .brightness = 1.25f,
             };
         case SGRFluidPresetDefault:
         default:
             return (SGRFluidParams){
-                .speed = 1.40f,
-                .warp = 0.85f,
-                .grain = 0.55f,
-                .blur = 8.0f,
-                .saturation = 1.85f,
-                .brightness = 1.05f,
+                .speed = 1.55f,
+                .warp = 1.15f,
+                .grain = 0.45f,
+                .blur = 4.0f,
+                .saturation = 1.80f,
+                .brightness = 1.15f,
             };
     }
 }
@@ -127,7 +126,7 @@ SGRFluidParams SGRCurrentFluidParams(void) {
         .speed      = readFloat(SGRKeyFluidSpeed,      base.speed,      0.25f, 3.00f),
         .warp       = readFloat(SGRKeyFluidWarp,       base.warp,       0.00f, 2.00f),
         .grain      = readFloat(SGRKeyFluidGrain,      base.grain,      0.00f, 2.00f),
-        .blur       = readFloat(SGRKeyFluidBlur,       base.blur,       2.00f, 25.00f),
+        .blur       = readFloat(SGRKeyFluidBlur,       base.blur,       0.00f, 25.00f),
         .saturation = readFloat(SGRKeyFluidSaturation, base.saturation, 0.50f, 3.00f),
         .brightness = readFloat(SGRKeyFluidBrightness, base.brightness, 0.50f, 1.50f),
     };
@@ -187,14 +186,15 @@ NSString *SGRFluidSummary(void) {
     return SGRFluidParamsAreCustomized() ? [name stringByAppendingString:@" · Custom"] : name;
 }
 
-#pragma mark - 4-Color Vibrant Palette Extraction
+#pragma mark - 5-Color Vibrant Palette Extraction
 
 static SGRFluidPaletteColors SGRFluidFallbackPalette(void) {
     SGRFluidPaletteColors p;
-    p.colors[0] = simd_make_float4(0.08f, 0.74f, 0.94f, 1.0f); // Electric cyan
-    p.colors[1] = simd_make_float4(0.92f, 0.18f, 0.58f, 1.0f); // Vivid magenta
-    p.colors[2] = simd_make_float4(0.45f, 0.20f, 0.95f, 1.0f); // Deep royal violet
-    p.colors[3] = simd_make_float4(0.14f, 0.42f, 0.95f, 1.0f); // Luminous cobalt blue
+    p.colors[0] = simd_make_float4(0.95f, 0.22f, 0.62f, 1.0f); // Electric magenta
+    p.colors[1] = simd_make_float4(0.10f, 0.78f, 0.96f, 1.0f); // Vivid cyan
+    p.colors[2] = simd_make_float4(0.48f, 0.20f, 0.98f, 1.0f); // Royal violet
+    p.colors[3] = simd_make_float4(0.98f, 0.72f, 0.12f, 1.0f); // Warm solar gold
+    p.colors[4] = simd_make_float4(0.14f, 0.88f, 0.48f, 1.0f); // Emerald green
     return p;
 }
 
@@ -237,7 +237,7 @@ static simd_float4 hsvToRgb(float h, float s, float v) {
                             1.0f);
 }
 
-static BOOL colorDistinctFrom(simd_float4 cand, const simd_float4 *picked, int pickedCount) {
+static BOOL colorDistinctFrom(simd_float4 cand, const simd_float4 *picked, int pickedCount, float minHueDist, float minDistSq) {
     float ch = 0, cs = 0, cv = 0;
     rgbToHsv(cand.x, cand.y, cand.z, &ch, &cs, &cv);
     for (int i = 0; i < pickedCount; i++) {
@@ -249,7 +249,7 @@ static BOOL colorDistinctFrom(simd_float4 cand, const simd_float4 *picked, int p
         rgbToHsv(picked[i].x, picked[i].y, picked[i].z, &ph, &ps, &pv);
         float dh = fabsf(ch - ph);
         if (dh > 0.5f) dh = 1.0f - dh;
-        if (distSq < 0.035f && (cs < 0.25f || ps < 0.25f || dh < 0.09f)) {
+        if (distSq < minDistSq || (cs >= 0.18f && ps >= 0.18f && dh < minHueDist)) {
             return NO;
         }
     }
@@ -261,12 +261,28 @@ typedef struct {
     double score;
 } SGRColorCandidate;
 
-static int collectQuadrantCandidates(const uint8_t *px, NSUInteger size, NSUInteger x0, NSUInteger y0, NSUInteger x1, NSUInteger y1,
-                                     SGRColorCandidate *outTop, int maxTop) {
-    enum { kBins = 512 };
-    double sumR[kBins] = {0}, sumG[kBins] = {0}, sumB[kBins] = {0}, sumW[kBins] = {0}, scores[kBins] = {0};
-    for (NSUInteger y = y0; y < y1; y += 2) {
-        for (NSUInteger x = x0; x < x1; x += 2) {
+static void sortCandidatesDescending(SGRColorCandidate *cands, int count) {
+    for (int i = 0; i < count - 1; i++) {
+        for (int j = i + 1; j < count; j++) {
+            if (cands[j].score > cands[i].score) {
+                SGRColorCandidate tmp = cands[i];
+                cands[i] = cands[j];
+                cands[j] = tmp;
+            }
+        }
+    }
+}
+
+static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger size) {
+    if (!px || size < 4) return SGRFluidFallbackPalette();
+
+    // 24 hue buckets prioritize genuinely chromatic artwork colors and filter out muddy greys/browns/blacks.
+    enum { kHueBins = 24, kFallbackBins = 512 };
+    double hueR[kHueBins] = {0}, hueG[kHueBins] = {0}, hueB[kHueBins] = {0}, hueW[kHueBins] = {0}, hueScore[kHueBins] = {0};
+    double fbR[kFallbackBins] = {0}, fbG[kFallbackBins] = {0}, fbB[kFallbackBins] = {0}, fbW[kFallbackBins] = {0}, fbScore[kFallbackBins] = {0};
+
+    for (NSUInteger y = 0; y < size; y += 2) {
+        for (NSUInteger x = 0; x < size; x += 2) {
             const uint8_t *p = px + (y * size + x) * 4;
             if (p[3] < 64) continue;
             float a = (float)p[3] / 255.0f;
@@ -276,134 +292,121 @@ static int collectQuadrantCandidates(const uint8_t *px, NSUInteger size, NSUInte
 
             float hi = fmaxf(r, fmaxf(g, b));
             float lo = fminf(r, fminf(g, b));
-            float sat = (hi > 0.005f) ? (hi - lo) / hi : 0.0f;
+            float chroma = hi - lo;
+            float sat = (hi > 0.005f) ? chroma / hi : 0.0f;
 
-            // Strongly prefer saturated midtones; suppress crushed black and blown white.
-            float darkPenalty = (hi < 0.14f) ? 0.12f : (hi < 0.24f ? 0.45f : 1.0f);
-            float whitePenalty = (lo > 0.90f) ? 0.20f : 1.0f;
-            float w = (0.08f + powf(sat, 1.35f) * 3.5f) * darkPenalty * whitePenalty;
+            if (hi >= 0.14f && lo <= 0.86f && sat >= 0.22f && chroma >= 0.10f) {
+                float h = 0, s = 0, v = 0;
+                rgbToHsv(r, g, b, &h, &s, &v);
+                int hb = ((int)(h * (float)kHueBins)) % kHueBins;
+                if (hb < 0) hb += kHueBins;
+                float w = powf(sat, 2.0f) * powf(chroma, 1.3f) * (0.45f + 0.55f * v);
+                hueR[hb] += r * w;
+                hueG[hb] += g * w;
+                hueB[hb] += b * w;
+                hueW[hb] += w;
+                hueScore[hb] += w;
+            }
 
-            int br = MIN(7, MAX(0, (int)(r * 7.99f)));
-            int bg = MIN(7, MAX(0, (int)(g * 7.99f)));
-            int bb = MIN(7, MAX(0, (int)(b * 7.99f)));
-            int bin = (br << 6) | (bg << 3) | bb;
-            sumR[bin] += r * w;
-            sumG[bin] += g * w;
-            sumB[bin] += b * w;
-            sumW[bin] += w;
-            scores[bin] += w;
+            if (hi >= 0.10f && lo <= 0.92f) {
+                float fw = 0.05f + powf(sat, 1.4f) * 2.5f;
+                int br = MIN(7, MAX(0, (int)(r * 7.99f)));
+                int bg = MIN(7, MAX(0, (int)(g * 7.99f)));
+                int bb = MIN(7, MAX(0, (int)(b * 7.99f)));
+                int bin = (br << 6) | (bg << 3) | bb;
+                fbR[bin] += r * fw;
+                fbG[bin] += g * fw;
+                fbB[bin] += b * fw;
+                fbW[bin] += fw;
+                fbScore[bin] += fw;
+            }
         }
     }
 
-    int count = 0;
-    BOOL used[kBins] = {0};
-    for (int k = 0; k < maxTop; k++) {
-        int best = -1;
-        for (int i = 0; i < kBins; i++) {
-            if (used[i] || sumW[i] <= 0.0) continue;
-            if (best < 0 || scores[i] > scores[best]) best = i;
-        }
-        if (best < 0) break;
-        used[best] = YES;
-        outTop[count++] = (SGRColorCandidate){
-            .rgb = simd_make_float4((float)(sumR[best] / sumW[best]),
-                                    (float)(sumG[best] / sumW[best]),
-                                    (float)(sumB[best] / sumW[best]),
+    SGRColorCandidate hueCands[kHueBins];
+    int hueCount = 0;
+    for (int i = 0; i < kHueBins; i++) {
+        if (hueW[i] <= 0.0) continue;
+        hueCands[hueCount++] = (SGRColorCandidate){
+            .rgb = simd_make_float4((float)(hueR[i] / hueW[i]),
+                                    (float)(hueG[i] / hueW[i]),
+                                    (float)(hueB[i] / hueW[i]),
                                     1.0f),
-            .score = scores[best],
+            .score = hueScore[i],
         };
     }
-    return count;
-}
+    sortCandidatesDescending(hueCands, hueCount);
 
-static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger size) {
-    if (!px || size < 4) return SGRFluidFallbackPalette();
-
-    NSUInteger half = size / 2;
-    NSUInteger regions[4][4] = {
-        {0,    0,    half, half},
-        {half, 0,    size, half},
-        {0,    half, half, size},
-        {half, half, size, size},
-    };
-
-    enum { kPerQuad = 8 };
-    SGRColorCandidate quadCands[4][kPerQuad];
-    int quadCounts[4] = {0};
-    SGRColorCandidate globalCands[4 * kPerQuad];
-    int globalCount = 0;
-
-    for (int q = 0; q < 4; q++) {
-        quadCounts[q] = collectQuadrantCandidates(px, size, regions[q][0], regions[q][1], regions[q][2], regions[q][3], quadCands[q], kPerQuad);
-        for (int i = 0; i < quadCounts[q]; i++) {
-            globalCands[globalCount++] = quadCands[q][i];
+    enum { kMaxFb = 16 };
+    SGRColorCandidate fbCands[kMaxFb];
+    int fbCount = 0;
+    BOOL usedFb[kFallbackBins] = {0};
+    for (int k = 0; k < kMaxFb; k++) {
+        int best = -1;
+        for (int i = 0; i < kFallbackBins; i++) {
+            if (!usedFb[i] && fbW[i] > 0.0 && (best < 0 || fbScore[i] > fbScore[best])) best = i;
         }
+        if (best < 0) break;
+        usedFb[best] = YES;
+        fbCands[fbCount++] = (SGRColorCandidate){
+            .rgb = simd_make_float4((float)(fbR[best] / fbW[best]),
+                                    (float)(fbG[best] / fbW[best]),
+                                    (float)(fbB[best] / fbW[best]),
+                                    1.0f),
+            .score = fbScore[best],
+        };
     }
 
-    if (globalCount == 0) return SGRFluidFallbackPalette();
+    if (hueCount == 0 && fbCount == 0) return SGRFluidFallbackPalette();
 
-    // Sort global candidates descending by score for fallback diversity picks.
-    for (int i = 0; i < globalCount - 1; i++) {
-        for (int j = i + 1; j < globalCount; j++) {
-            if (globalCands[j].score > globalCands[i].score) {
-                SGRColorCandidate tmp = globalCands[i];
-                globalCands[i] = globalCands[j];
-                globalCands[j] = tmp;
-            }
-        }
-    }
-
-    simd_float4 raw[4] = {0};
+    simd_float4 raw[5] = {0};
     int picked = 0;
-    for (int q = 0; q < 4; q++) {
-        BOOL found = NO;
-        for (int i = 0; i < quadCounts[q]; i++) {
-            if (colorDistinctFrom(quadCands[q][i].rgb, raw, picked)) {
-                raw[picked++] = quadCands[q][i].rgb;
-                found = YES;
-                break;
-            }
-        }
-        if (!found) {
-            for (int i = 0; i < globalCount; i++) {
-                if (colorDistinctFrom(globalCands[i].rgb, raw, picked)) {
-                    raw[picked++] = globalCands[i].rgb;
-                    found = YES;
-                    break;
-                }
-            }
-        }
-        if (!found) {
-            // Cover is genuinely monochromatic/two-tone: derive an analogous hue + luminance shift.
-            simd_float4 base = (quadCounts[q] > 0) ? quadCands[q][0].rgb : globalCands[0].rgb;
-            float h = 0, s = 0, v = 0;
-            rgbToHsv(base.x, base.y, base.z, &h, &s, &v);
-            static const float hueShifts[4] = {0.0f, 0.08f, -0.07f, 0.14f};
-            static const float valTarget[4] = {0.58f, 0.72f, 0.44f, 0.66f};
-            if (s <= 0.06f) {
-                // Monochrome cover: obsidian/indigo/slate depth.
-                h = 0.62f + hueShifts[q] * 0.5f;
-                s = 0.22f;
-            } else {
-                h = h + hueShifts[q];
-            }
-            raw[picked++] = hsvToRgb(h, fmaxf(s, 0.52f), valTarget[q]);
+
+    // Pass 1: strictly distinct vibrant hues (~40 deg separation).
+    for (int i = 0; i < hueCount && picked < 5; i++) {
+        if (colorDistinctFrom(hueCands[i].rgb, raw, picked, 0.11f, 0.06f)) {
+            raw[picked++] = hueCands[i].rgb;
         }
     }
+    // Pass 2: relaxed hue/luminance diversity if cover has fewer than 5 distinct hues.
+    for (int i = 0; i < hueCount && picked < 5; i++) {
+        if (colorDistinctFrom(hueCands[i].rgb, raw, picked, 0.055f, 0.03f)) {
+            raw[picked++] = hueCands[i].rgb;
+        }
+    }
+    for (int i = 0; i < fbCount && picked < 5; i++) {
+        if (colorDistinctFrom(fbCands[i].rgb, raw, picked, 0.06f, 0.04f)) {
+            raw[picked++] = fbCands[i].rgb;
+        }
+    }
+    // Pass 3: synthesize harmonious analogous/complementary shifts for monochrome or two-tone covers.
+    if (picked == 0) {
+        raw[picked++] = fbCands[0].rgb;
+    }
+    simd_float4 anchor = raw[0];
+    float ah = 0, as = 0, av = 0;
+    rgbToHsv(anchor.x, anchor.y, anchor.z, &ah, &as, &av);
+    static const float hueShifts[5] = {0.0f, 0.10f, -0.09f, 0.22f, 0.50f};
+    static const float valTargets[5] = {0.72f, 0.84f, 0.58f, 0.78f, 0.66f};
+    while (picked < 5) {
+        int idx = picked;
+        float h = (as <= 0.08f) ? (0.62f + hueShifts[idx] * 0.45f) : (ah + hueShifts[idx]);
+        float s = (as <= 0.08f) ? 0.24f : fmaxf(as, 0.65f);
+        raw[picked++] = hsvToRgb(h, s, valTargets[idx]);
+    }
 
-    // Boost chroma and prevent muddy grey-black collapse across all 4 blobs.
+    // Boost chroma and luminance so every blob pops cleanly against deep color valleys.
     SGRFluidPaletteColors out;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         float h = 0, s = 0, v = 0;
         rgbToHsv(raw[i].x, raw[i].y, raw[i].z, &h, &s, &v);
-        if (s > 0.06f) {
-            s = fminf(0.96f, fmaxf(s * 1.32f, 0.56f));
-            v = 0.38f + 0.48f * fminf(1.0f, fmaxf(0.0f, v));
+        if (s > 0.08f) {
+            s = fminf(0.98f, fmaxf(s * 1.28f, 0.70f));
+            v = fminf(0.96f, fmaxf(0.54f, 0.48f + 0.48f * fminf(1.0f, fmaxf(0.0f, v))));
         } else {
-            // Achromatic pixel fallback: sleek slate/indigo tonal spread.
-            static const float monoV[4] = {0.24f, 0.40f, 0.56f, 0.72f};
-            h = 0.62f + (float)i * 0.04f;
-            s = 0.20f;
+            static const float monoV[5] = {0.28f, 0.42f, 0.56f, 0.70f, 0.82f};
+            h = 0.62f + (float)i * 0.035f;
+            s = 0.24f;
             v = monoV[i];
         }
         out.colors[i] = hsvToRgb(h, s, v);
@@ -411,10 +414,9 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
     return out;
 }
 
-#pragma mark - Shared Metal Pipeline & Texture Upload
+#pragma mark - Shared Metal Pipeline & Palette Cache
 
 @interface SGRFluidArtworkAsset : NSObject
-@property (nonatomic, strong) id<MTLTexture> texture;
 @property (nonatomic) SGRFluidPaletteColors palette;
 @end
 
@@ -425,7 +427,6 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
 @property (nonatomic, readonly) id<MTLDevice> device;
 @property (nonatomic, readonly) id<MTLCommandQueue> commandQueue;
 @property (nonatomic, readonly) id<MTLRenderPipelineState> pipeline;
-@property (nonatomic, readonly) id<MTLTexture> fallbackTexture;
 @property (nonatomic, readonly) dispatch_queue_t textureQueue;
 @property (nonatomic, readonly) NSCache<NSString *, SGRFluidArtworkAsset *> *assetCache;
 + (instancetype)shared;
@@ -493,50 +494,8 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
     _textureQueue = dispatch_queue_create("spotifyglass.redesign.fluidTexture",
                                           dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     _assetCache = [NSCache new];
-    _assetCache.countLimit = 12;
-    _fallbackTexture = [self makeFallbackTexture];
+    _assetCache.countLimit = 16;
     return self;
-}
-
-- (id<MTLTexture>)makeFallbackTexture {
-    SGRFluidPaletteColors p = SGRFluidFallbackPalette();
-    uint8_t pixels[kFallbackTexSize * kFallbackTexSize * 4];
-    for (NSUInteger y = 0; y < kFallbackTexSize; y++) {
-        float ny = (float)y / (float)(kFallbackTexSize - 1);
-        for (NSUInteger x = 0; x < kFallbackTexSize; x++) {
-            float nx = (float)x / (float)(kFallbackTexSize - 1);
-            simd_float4 top = simd_mix(p.colors[0], p.colors[1], nx);
-            simd_float4 bot = simd_mix(p.colors[2], p.colors[3], nx);
-            simd_float4 c = simd_mix(top, bot, ny);
-            NSUInteger idx = (y * kFallbackTexSize + x) * 4;
-            pixels[idx + 0] = (uint8_t)fminf(255.0f, fmaxf(0.0f, c.x * 255.0f));
-            pixels[idx + 1] = (uint8_t)fminf(255.0f, fmaxf(0.0f, c.y * 255.0f));
-            pixels[idx + 2] = (uint8_t)fminf(255.0f, fmaxf(0.0f, c.z * 255.0f));
-            pixels[idx + 3] = 255;
-        }
-    }
-    return [self uploadRGBABytes:pixels size:kFallbackTexSize waitForMipmaps:YES];
-}
-
-- (id<MTLTexture>)uploadRGBABytes:(const uint8_t *)bytes size:(NSUInteger)size waitForMipmaps:(BOOL)wait {
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                    width:size
-                                                                                   height:size
-                                                                                mipmapped:YES];
-    desc.usage = MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [_device newTextureWithDescriptor:desc];
-    if (!tex) return nil;
-
-    [tex replaceRegion:MTLRegionMake2D(0, 0, size, size) mipmapLevel:0 withBytes:bytes bytesPerRow:size * 4];
-
-    id<MTLCommandBuffer> cb = [_commandQueue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    [blit generateMipmapsForTexture:tex];
-    [blit endEncoding];
-    [cb commit];
-    if (wait) [cb waitUntilCompleted];
-    return tex;
 }
 
 - (void)assetForImage:(UIImage *)image identity:(NSString *)identity completion:(void (^)(SGRFluidArtworkAsset *asset))completion {
@@ -572,12 +531,8 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
                                                    iw * scale, ih * scale), cg);
                 const uint8_t *px = CGBitmapContextGetData(ctx);
                 if (px) {
-                    id<MTLTexture> tex = [self uploadRGBABytes:px size:kArtworkTexSize waitForMipmaps:YES];
-                    if (tex) {
-                        asset = [SGRFluidArtworkAsset new];
-                        asset.texture = tex;
-                        asset.palette = extractVibrantPalette(px, kArtworkTexSize);
-                    }
+                    asset = [SGRFluidArtworkAsset new];
+                    asset.palette = extractVibrantPalette(px, kArtworkTexSize);
                 }
             }
             CGContextRelease(ctx);
@@ -602,8 +557,6 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
 @implementation SGRFluidArtworkView {
     SGRFluidMetalContext *_ctx;
     MTKView *_mtkView;
-    id<MTLTexture> _prevTexture;
-    id<MTLTexture> _currTexture;
     SGRFluidPaletteColors _prevPalette;
     SGRFluidPaletteColors _currPalette;
     UIImage *_image;
@@ -631,15 +584,12 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
     _params = SGRCurrentFluidParams();
     _activePreferredFPS = kDefaultFPS;
     _crossfadeProgress = 1.0f;
-    _driftTime = 1.7;
+    _driftTime = 2.4;
     _prevPalette = SGRFluidFallbackPalette();
     _currPalette = SGRFluidFallbackPalette();
 
     _ctx = [SGRFluidMetalContext shared];
     if (_ctx) {
-        _prevTexture = _ctx.fallbackTexture;
-        _currTexture = _ctx.fallbackTexture;
-
         _mtkView = [[MTKView alloc] initWithFrame:self.bounds device:_ctx.device];
         _mtkView.delegate = self;
         _mtkView.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -760,12 +710,14 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     _lastFrameTime = 0;
+    if (_mtkView) _mtkView.contentScaleFactor = 1.0;
     if (self.window && _tracksNowPlayingArtwork) {
         [self syncFromNowPlayingAnimated:NO];
     }
     [self updateRenderState];
-    if (self.window && _mtkView.paused) {
-        [self requestSingleFrame];
+    if (self.window) {
+        [self setNeedsLayout];
+        if (_mtkView.paused) [self requestSingleFrame];
     }
 }
 
@@ -816,7 +768,7 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
         _image = nil;
         _identity = nil;
         _generation++;
-        [self applyTexture:_ctx.fallbackTexture palette:SGRFluidFallbackPalette() animated:animated];
+        [self applyPalette:SGRFluidFallbackPalette() animated:animated];
         return;
     }
     if (image == _image || (identity.length && [identity isEqualToString:_identity])) return;
@@ -828,23 +780,26 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
     [_ctx assetForImage:image identity:identity completion:^(SGRFluidArtworkAsset *asset) {
         SGRFluidArtworkView *strongSelf = weakSelf;
         if (!strongSelf || !asset || generation != strongSelf->_generation) return;
-        [strongSelf applyTexture:asset.texture palette:asset.palette animated:animated];
+        [strongSelf applyPalette:asset.palette animated:animated];
     }];
 }
 
-- (void)applyTexture:(id<MTLTexture>)tex palette:(SGRFluidPaletteColors)palette animated:(BOOL)animated {
-    BOOL shouldFade = animated && self.window != nil && !SGRReduceMotion() && _currTexture != nil && _currTexture != tex;
+- (void)applyPalette:(SGRFluidPaletteColors)palette animated:(BOOL)animated {
+    BOOL same = YES;
+    for (int i = 0; i < 5; i++) {
+        if (simd_distance_squared(_currPalette.colors[i], palette.colors[i]) > 1e-4f) {
+            same = NO;
+            break;
+        }
+    }
+    BOOL shouldFade = animated && !same && self.window != nil && !SGRReduceMotion();
     if (shouldFade) {
-        _prevTexture = _currTexture;
-        _currTexture = tex;
         _prevPalette = _currPalette;
         _currPalette = palette;
         _crossfadeProgress = 0.0f;
         _crossfading = YES;
         _lastFrameTime = 0;
     } else {
-        _prevTexture = tex;
-        _currTexture = tex;
         _prevPalette = palette;
         _currPalette = palette;
         _crossfadeProgress = 1.0f;
@@ -879,7 +834,6 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
         if (_crossfadeProgress >= 1.0f) {
             _crossfadeProgress = 1.0f;
             _crossfading = NO;
-            _prevTexture = _currTexture;
             _prevPalette = _currPalette;
             [self updateRenderState];
         }
@@ -904,7 +858,7 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
         .crossfade = cf,
         .aspect = aspect,
     };
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         u.prevColors[i] = _prevPalette.colors[i];
         u.currColors[i] = _currPalette.colors[i];
     }
@@ -912,8 +866,6 @@ static SGRFluidPaletteColors extractVibrantPalette(const uint8_t *px, NSUInteger
     id<MTLCommandBuffer> cb = [_ctx.commandQueue commandBuffer];
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
     [enc setRenderPipelineState:_ctx.pipeline];
-    [enc setFragmentTexture:(_prevTexture ?: _ctx.fallbackTexture) atIndex:0];
-    [enc setFragmentTexture:(_currTexture ?: _ctx.fallbackTexture) atIndex:1];
     [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];

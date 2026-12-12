@@ -157,9 +157,9 @@ static void refreshEnclosingModPage(UIView *view) {
     CGFloat labelH = 18;
     CGFloat boxH = MAX(40, h - labelH - 6);
 
-    _previewBox.bounds = CGRectMake(0, 0, w, boxH);
-    _previewBox.center = CGPointMake(w / 2.0, boxH / 2.0);
+    _previewBox.frame = CGRectMake(0, 0, w, boxH);
     _fluid.frame = _previewBox.bounds;
+    [_fluid setNeedsLayout];
 
     CGFloat coverSide = round(MIN(w * 0.48, boxH * 0.36));
     CGFloat coverY = round(boxH * 0.24);
@@ -472,7 +472,7 @@ static void refreshEnclosingModPage(UIView *view) {
         makeSlider(@"Speed",      SGRKeyFluidSpeed,      0.25, 3.00, 0.05, NO),
         makeSlider(@"Warp",       SGRKeyFluidWarp,       0.00, 2.00, 0.05, NO),
         makeSlider(@"Grain",      SGRKeyFluidGrain,      0.00, 2.00, 0.05, NO),
-        makeSlider(@"Blur",       SGRKeyFluidBlur,       2.00, 25.0, 1.00, YES),
+        makeSlider(@"Blur",       SGRKeyFluidBlur,       0.00, 25.0, 1.00, YES),
         makeSlider(@"Saturation", SGRKeyFluidSaturation, 0.50, 3.00, 0.05, NO),
         makeSlider(@"Brightness", SGRKeyFluidBrightness, 0.50, 1.50, 0.05, NO),
     ];
