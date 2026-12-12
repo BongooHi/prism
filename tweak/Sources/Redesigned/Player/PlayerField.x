@@ -206,6 +206,9 @@ static SGRPlayerCoverWatcher *sg_coverWatcher;
     [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         showArtwork(sg_field, YES);
     }];
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRFluidArtworkSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        sg_field.flows = SGEnabled(SGRKeyPlayerMotion);
+    }];
     SGRequireClasses(@[
         @"_TtC21NowPlaying_ScrollImpl27NPVBackgroundViewController",
         @"_TtC35NowPlaying_ContentLayerPlatformImpl24AccessibleCollectionView",

@@ -24,6 +24,7 @@
 #import "SGRPalette.h"
 #import "SGRField.h"
 #import "SGRFlow.h"
+#import "SGRFluidArtwork.h"
 #import "SGRGlass.h"
 #import "SGRGlyph.h"
 #import "SGRActionRow.h"

@@ -12,9 +12,21 @@
 // FullscreenView is asked not to keep it at all instead. The pane goes inside FullscreenView, in
 // front of whatever that view still fills itself with, rather than behind the whole page.
 #import "Core/SGCore.h"
-#import "Redesigned/Kit/SGRRepaint.h"
+#import "Redesigned/Kit/SGRKit.h"
 
-static char kPageGlassKey;
+static char kPageGlassKey, kPageFluidKey;
+static __weak SGRFluidArtworkView *sg_lyricsFluid;
+
+@interface SGRLyricsFluidWatcher : NSObject <SGPlayerStateObserver>
+@end
+
+@implementation SGRLyricsFluidWatcher
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    sg_lyricsFluid.motionHeld = state.isPaused;
+}
+@end
+
+static SGRLyricsFluidWatcher *sg_lyricsWatcher;
 
 // Up to the presentation: the template views in between paint themselves opaque once, at setup.
 // Only the chain is cleared, not the subtree -- nothing else on the page is painted.
@@ -52,11 +64,34 @@ static UIView *clearAncestors(UIView *view) {
     glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     // Full bleed, so the shape is spelled out: a fresh pane does not promise square corners.
     SGShapeGlass(glass, 0, NO);
+
+    SGRFluidArtworkView *fluid = objc_getAssociatedObject(page, &kPageFluidKey);
+    if (SGEnabled(SGRKeyPlayerMotion) && [SGRFluidArtworkView isSupported]) {
+        if (!fluid) {
+            fluid = [[SGRFluidArtworkView alloc] initWithFrame:page.bounds];
+            fluid.tracksNowPlayingArtwork = YES;
+            fluid.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            fluid.layer.zPosition = -2;
+            objc_setAssociatedObject(page, &kPageFluidKey, fluid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        fluid.hidden = NO;
+        fluid.motionHeld = SGPlayerState().isPaused;
+        fluid.frame = page.bounds;
+        if (fluid.superview != page) [page insertSubview:fluid atIndex:0];
+        sg_lyricsFluid = fluid;
+    } else {
+        fluid.hidden = YES;
+    }
 }
 %end
 
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    sg_lyricsWatcher = [SGRLyricsFluidWatcher new];
+    SGAddPlayerStateObserver(sg_lyricsWatcher);
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRFluidArtworkSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        if (sg_lyricsFluid) sg_lyricsFluid.hidden = !SGEnabled(SGRKeyPlayerMotion);
+    }];
     SGRequireClasses(@[@"_TtC32Lyrics_FullscreenElementPageImpl14FullscreenView"]);
 }

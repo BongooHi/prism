@@ -3,6 +3,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "NowPlayingBar.h"
+#import "Redesigned/Kit/SGRFluidArtwork.h"
 #import "Redesigned/Player/Player.h"
 #import "Redesigned/Player/PlayerLayout.h"
 #import "Redesigned/Player/PlayerMenu.h"
@@ -15,8 +16,8 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Now playing" intro:SGRestartNote sections:@[
         SGSection(@"Design & Layout", @[
             layout,
-            SGWithSymbol(SGSwitchRow(@"Moving background", @"Animated artwork color field behind Now Playing", SGRKeyPlayerMotion), @"sparkles"),
         ]),
+        SGRFluidMotionSection(YES),
         SGSection(@"Now Playing Controls", @[
             SGWithSymbol(SGSwitchRow(@"Prism ⋯ glass menu", @"Smooth Liquid Glass quick-settings popover on the Now Playing ⋯ button", SGRKeyPlayerGlassMenu), @"ellipsis.circle.fill"),
             SGWithSymbol(SGSwitchRow(@"Continue Playing queue", @"Apple Music-style queue sheet with Shuffle, Repeat, and Sleep Timer", SGRKeyContinuePlayingQueue), @"music.note.list"),

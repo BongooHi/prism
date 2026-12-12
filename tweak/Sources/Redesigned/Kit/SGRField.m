@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "SGRField.h"
 #import "SGRFlow.h"
+#import "SGRFluidArtwork.h"
 #import "SGRBridges.h"
 #import "SGRPalette.h"
 #import "SGRTokens.h"
@@ -35,6 +36,7 @@ static NSDictionary *noActions(void) {
     CAGradientLayer *_black;
     CALayer *_backdrop;
     SGRFlowLayer *_flow;
+    SGRFluidArtworkView *_fluid;
     BOOL _watching;
     UIColor *_color;
     UIColor *_preferred;   // the page's own colour, made fit; wins over the artwork's
@@ -102,6 +104,7 @@ static NSDictionary *noActions(void) {
     _black.locations = @[@(MIN(1, from / total)), @(MIN(1, to / total))];
     _backdrop.frame = CGRectMake(0, 0, bounds.size.width, [self backdropHeightNow]);
     _flow.frame = CGRectMake(0, 0, bounds.size.width, [self backdropHeightNow]);
+    if (_fluid) _fluid.frame = CGRectMake(0, -bleed.top, bounds.size.width, MAX(bounds.size.height, [self backdropHeightNow]) + bleed.top);
     [CATransaction commit];
 }
 
@@ -110,15 +113,37 @@ static NSDictionary *noActions(void) {
 - (void)setFlows:(BOOL)flows {
     if (flows == _flows) return;
     _flows = flows;
-    if (flows && !_flow) {
-        _flow = [SGRFlowLayer layer];
-        _flow.hidden = YES;
-        [self.layer insertSublayer:_flow above:_solid];
+    if (flows) {
+        if ([SGRFluidArtworkView isSupported]) {
+            if (!_fluid) {
+                _fluid = [[SGRFluidArtworkView alloc] initWithFrame:self.bounds];
+                _fluid.motionHeld = _motionHeld;
+                [self addSubview:_fluid];
+            }
+            _fluid.hidden = NO;
+            _flow.hidden = YES;
+            if (_image) [_fluid setArtwork:_image identity:_identity animated:NO];
+        } else if (!_flow) {
+            _flow = [SGRFlowLayer layer];
+            _flow.hidden = YES;
+            [self.layer insertSublayer:_flow above:_solid];
+        }
     }
     // The moving field is the whole picture: no still backdrop over it, no fade to black under it.
     _black.hidden = flows;
-    if (flows) _backdrop.hidden = YES;
-    else _flow.hidden = YES;
+    if (flows) {
+        _backdrop.hidden = YES;
+    } else {
+        _flow.hidden = YES;
+        _fluid.hidden = YES;
+        if (_image && _showsBackdrop) {
+            UIImage *img = _image;
+            NSString *ident = _identity;
+            _image = nil;
+            _identity = nil;
+            [self setArtwork:img identity:ident animated:NO];
+        }
+    }
     [self watch];
     [self updateMotion];
     [self setNeedsLayout];
@@ -127,6 +152,7 @@ static NSDictionary *noActions(void) {
 - (void)setMotionHeld:(BOOL)held {
     if (held == _motionHeld) return;
     _motionHeld = held;
+    _fluid.motionHeld = held;
     [self updateMotion];
 }
 
@@ -218,8 +244,11 @@ static NSDictionary *noActions(void) {
     if (!image || image == _image || (identity && [identity isEqualToString:_identity])) return;
     _image = image;
     _identity = [identity copy];
+    if (_flows && _fluid) {
+        [_fluid setArtwork:image identity:identity animated:animated && self.window != nil];
+    }
     NSUInteger generation = ++_generation;
-    SGRPaletteRequest request = {CGSizeZero, NO, YES, _flows};
+    SGRPaletteRequest request = {CGSizeZero, NO, YES, _flows && !_fluid};
     if (_showsBackdrop && !_flows) request.backdropSize = CGSizeMake(self.bounds.size.width > 0 ? self.bounds.size.width : 402, [self backdropHeightNow]);
     __weak SGRArtworkField *weakSelf = self;
     [SGRPalette paletteForImage:image identity:identity request:request completion:^(SGRPalette *palette) {
@@ -231,6 +260,10 @@ static NSDictionary *noActions(void) {
 
 - (void)applyPalette:(SGRPalette *)palette animated:(BOOL)animated {
     _read = YES;
+    if (_flows && _fluid) {
+        [self applyColor:_preferred ?: palette.fieldColor animated:animated];
+        return;
+    }
     if (_flows && palette.flowColors) {
         [_flow setColors:palette.flowColors animated:animated && !_flow.hidden];
         _flow.hidden = NO;

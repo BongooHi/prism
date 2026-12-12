@@ -433,7 +433,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     _footer = footer ? SGNote(footer) : nil;
     // A page row reads its value out when the page appears rather than on the ticker, so only the
     // rows whose numbers climb on their own keep one running.
-    for (SGModSection *s in sections) for (SGModRow *row in s.rows) _live |= row.value && !row.page;
+    for (SGModSection *s in sections) for (SGModRow *row in s.rows) _live |= row.value && !row.page && !row.disclosure;
     return self;
 }
 
@@ -589,8 +589,14 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 - (void)readValues {
     for (UITableViewCell *cell in self.tableView.visibleCells) {
         SGModRow *row = [self rowAt:[self.tableView indexPathForCell:cell]];
+        if (!row.value || row.page) continue;
+        if (row.disclosure) {
+            cell.accessoryView = valueAndChevron(row.value());
+            [cell setNeedsLayout];
+            continue;
+        }
         UILabel *label = (UILabel *)cell.accessoryView;
-        if (!row.value || row.page || ![label isKindOfClass:UILabel.class]) continue;
+        if (![label isKindOfClass:UILabel.class]) continue;
         label.text = row.value();
         [label sizeToFit];
         [cell setNeedsLayout];
@@ -609,9 +615,10 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     return (NSInteger)_shown[(NSUInteger)section].count;
 }
 
-// A slider row is laid out by hand; every other row sizes itself.
+// A slider or custom row is laid out by hand; every other row sizes itself.
 - (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)path {
     SGModRow *row = [self rowAt:path];
+    if (row.customView) return row.customHeight > 0 ? row.customHeight : 44;
     return row.number ? [SGModSliderCell heightFor:row] : UITableViewAutomaticDimension;
 }
 
@@ -636,6 +643,18 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     SGModRow *row = [self rowAt:path];
+    if (row.customView) {
+        UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"custom"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"custom"];
+        cell.backgroundColor = SGCardBackground();
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.accessoryView = nil;
+        cell.separatorInset = UIEdgeInsetsMake(0, 16, 0, 0);
+        for (UIView *sub in [cell.contentView.subviews copy]) [sub removeFromSuperview];
+        row.customView.frame = cell.contentView.bounds;
+        row.customView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [cell.contentView addSubview:row.customView];
+        return cell;
+    }
     if (row.number) {
         SGModSliderCell *cell = [table dequeueReusableCellWithIdentifier:@"slider"] ?: [[SGModSliderCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"slider"];
         cell.backgroundColor = SGCardBackground();
@@ -676,7 +695,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = row.info ? [self infoButtonBeside:toggle] : toggle;
         cell.selectionStyle = locked ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
-    } else if (row.page) {
+    } else if (row.page || row.disclosure) {
         cell.accessoryView = row.value ? valueAndChevron(row.value()) : SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (row.value) {

@@ -40,6 +40,11 @@
 @property (nonatomic, copy) double (^number)(void);
 @property (nonatomic, copy) void (^setNumber)(double value);
 @property (nonatomic, copy) NSString *(^format)(double value);
+// An action row that renders a trailing disclosure chevron (and optional value) like a page row,
+// and an embedded custom view row with a fixed height.
+@property (nonatomic) BOOL disclosure;
+@property (nonatomic, strong) UIView *customView;
+@property (nonatomic) CGFloat customHeight;
 @end
 
 @interface SGModSection : NSObject
