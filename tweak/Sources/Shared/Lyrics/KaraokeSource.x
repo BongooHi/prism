@@ -313,7 +313,7 @@ void SGKaraokeRefreshIfNeeded(void) {
         if (track) {
             sg_lastSeen = track;
             sg_lastSeenID = trackID;
-            remember(track, trackID);
+            SGKaraokeRememberTrack(track);
         }
         if (sg_lyrics[trackID].count > 0 || [sg_asking containsObject:trackID]) return;
         [sg_requested removeObject:trackID];
