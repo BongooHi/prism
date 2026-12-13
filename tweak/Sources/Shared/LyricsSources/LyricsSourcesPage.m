@@ -99,10 +99,10 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
         UITableViewCell *cell = SGDequeueCell(table, @"opt");
         if (path.row == 0) {
             NSString *key = SGSpicyDeveloperAPIKey();
-            NSString *detail = key.length ? @"Configured (developers.spicylyrics.org)" : @"Optional — uses public Apple Music syllables when unset";
+            NSString *detail = key.length ? @"Configured (developers.spicylyrics.org)" : @"Optional — unlocks community lyrics; uses Apple Music syllables when unset";
             SGFillCell(cell, @"Spicy Developer API Key", detail, nil, @"key.fill");
         } else {
-            SGFillCell(cell, @"Reset Default Waterfall", @"Local TTML -> Unison -> AMLL -> Spicy -> Bini -> MXM -> NetEase -> LRCLIB", nil, @"arrow.counterclockwise");
+            SGFillCell(cell, @"Reset Default Waterfall", @"Disables all custom sources (None — stock Spotify lyrics)", nil, @"arrow.counterclockwise");
         }
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         return cell;
@@ -170,10 +170,10 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
         if (path.row == 0) {
             [self promptSpicyAPIKey];
         } else {
-            NSMutableArray<NSString *> *defaults = [NSMutableArray array];
-            for (SGLyricsProvider *p in SGLyricsAllProviders()) [defaults addObject:p.key];
-            _on = defaults;
-            [_off removeAllObjects];
+            [_on removeAllObjects];
+            NSMutableArray<NSString *> *off = [NSMutableArray array];
+            for (SGLyricsProvider *p in SGLyricsAllProviders()) [off addObject:p.key];
+            _off = off;
             [self save];
             [table reloadData];
         }

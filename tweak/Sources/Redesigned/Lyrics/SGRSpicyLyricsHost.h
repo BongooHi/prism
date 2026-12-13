@@ -10,6 +10,7 @@
 @property (nonatomic, weak) id<SGRSpicyLyricsHostDelegate> hostDelegate;
 - (void)syncSiblings;
 - (void)reloadCurrentTrack;
+- (void)refreshLyricsIfNeeded;
 @end
 
 // Creates a dark-mode SGRSpicyLyricsView wired to the shared host coordinator.

@@ -28,6 +28,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Lyrics/SGRSpicyLyricsHost.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Lyrics/SGSpicyBridge.h"
 #import "Player.h"
 #import "PlayerQueue.h"
@@ -274,7 +275,10 @@ static void placeTitleRow(SGRLyricsLayout l) {
 
 BOOL SGRPlayerLyricsAvailable(void) {
     NSString *track = SGKaraokePlayingTrack();
-    return track != nil && SGKaraokeLinesForTrack(track) != nil;
+    if (!track.length) return NO;
+    return SGKaraokeLinesForTrack(track) != nil ||
+           SGLyricsIsFetchingForTrack(track) ||
+           (sg_mode == SGRPlayerOverlayLyrics && SGLyricsDidExhaustForTrack(track));
 }
 
 BOOL SGRPlayerLyricsOpen(void) {
@@ -484,6 +488,16 @@ static void replace(void) {
     replace();
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    SGKaraokeRefreshIfNeeded();
+    SGRPlayerLyricsChanged();
+    if (sg_mode == SGRPlayerOverlayLyrics) {
+        SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(((UIViewController *)self).viewIfLoaded, &kOverlayKey);
+        [overlay.lyrics refreshLyricsIfNeeded];
+    }
+}
+
 // The bar morphs back out of a full size cover as the player closes, so the thumbnail is put away first.
 - (void)viewWillDisappear:(BOOL)animated {
     if (isAnyOverlayOpen()) setOverlayMode(SGRPlayerOverlayNone, NO);
@@ -574,6 +588,17 @@ static SGRPlayerLyricsWatcher *sg_watcher;
     %init;
     sg_watcher = [SGRPlayerLyricsWatcher new];
     SGAddPlayerStateObserver(sg_watcher);
+    [NSNotificationCenter.defaultCenter addObserverForName:SGLyricsStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        SGRPlayerLyricsChanged();
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        SGKaraokeRefreshIfNeeded();
+        SGRPlayerLyricsChanged();
+        if (sg_mode == SGRPlayerOverlayLyrics && sg_host) {
+            SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
+            [overlay.lyrics refreshLyricsIfNeeded];
+        }
+    }];
     [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         if (!isAnyOverlayOpen()) return;
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);

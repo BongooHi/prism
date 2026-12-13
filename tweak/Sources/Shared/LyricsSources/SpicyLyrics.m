@@ -66,11 +66,10 @@ static NSString *bestAppleMusicTrackID(id root, SGLyricsQuery *query) {
     for (NSDictionary *item in results) {
         if (![item isKindOfClass:NSDictionary.class]) continue;
         id trackIdObj = item[@"trackId"];
-        if (![trackIdObj respondsToSelector:@selector(stringValue)]) continue;
-        NSString *candID = [trackIdObj stringValue];
+        NSString *candID = SGLyricsString(trackIdObj);
         if (!candID.length) continue;
 
-        NSInteger lengthSec = [item[@"trackTimeMillis"] integerValue] / 1000;
+        NSInteger lengthSec = SGLyricsInteger(item[@"trackTimeMillis"]) / 1000;
         NSInteger diff = (query.seconds > 0 && lengthSec > 0) ? labs(lengthSec - query.seconds) : 0;
         if (query.seconds > 0 && lengthSec > 0 && diff > kSpicyLengthSlack) continue;
 
@@ -134,8 +133,8 @@ static void fetchPublicAppleMusicSyllables(SGLyricsQuery *query, void (^done)(SG
                 if (rawData.length) {
                     doc = [SGSpicyLyricsParser parseJSON:rawData
                                                 trackURI:trackURI
-                                                sourceId:@"spicy"
-                                              sourceName:@"Spicy Lyrics"
+                                                sourceId:@"apple_music"
+                                              sourceName:@"Apple Music"
                                 preferredTranslationLang:lang];
                 }
             }
@@ -155,8 +154,8 @@ static void fetchPublicAppleMusicSyllables(SGLyricsQuery *query, void (^done)(SG
                     if (rawData.length) {
                         fallbackDoc = [SGSpicyLyricsParser parseJSON:rawData
                                                             trackURI:trackURI
-                                                            sourceId:@"spicy"
-                                                          sourceName:@"Spicy Lyrics"
+                                                            sourceId:@"apple_music"
+                                                          sourceName:@"Apple Music"
                                             preferredTranslationLang:lang];
                     }
                 }
@@ -192,8 +191,13 @@ SGLyricsAsk SGSpicyLyricsAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResu
             if ([root isKindOfClass:NSDictionary.class]) {
                 NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
                 NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:query.trackID];
+                NSString *rawSource = SGLyricsString(root[@"source"]) ?: SGLyricsString(root[@"Type"]);
+                BOOL hasMapper = SGLyricsString(root[@"mapper"]).length > 0 || SGLyricsString(root[@"contributor"]).length > 0;
+                BOOL isAppleCatalog = !hasMapper && rawSource.length > 0 && [rawSource.lowercaseString containsString:@"apple"];
+                NSString *srcId = isAppleCatalog ? @"apple_music" : @"spicy";
+                NSString *srcName = isAppleCatalog ? @"Apple Music" : @"Spicy Lyrics";
                 SGSpicyLyricDocument *doc = data.length
-                    ? [SGSpicyLyricsParser parseJSON:data trackURI:trackURI sourceId:@"spicy" sourceName:@"Spicy Lyrics" preferredTranslationLang:SGLyricsTranslationLanguage()]
+                    ? [SGSpicyLyricsParser parseJSON:data trackURI:trackURI sourceId:srcId sourceName:srcName preferredTranslationLang:SGLyricsTranslationLanguage()]
                     : nil;
                 SGLyricsResult *res = SGLyricsResultFromSpicyDocument(doc);
                 if (res) {

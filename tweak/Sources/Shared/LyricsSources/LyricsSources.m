@@ -97,8 +97,57 @@ static void send(NSURLRequest *request, void (^done)(NSData *body)) {
     }] resume];
 }
 
+static id sanitizeJSON(id obj) {
+    if (!obj || obj == NSNull.null) return nil;
+    if ([obj isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = (NSDictionary *)obj;
+        NSMutableDictionary *clean = [NSMutableDictionary dictionaryWithCapacity:dict.count];
+        for (id key in dict) {
+            id cleanVal = sanitizeJSON(dict[key]);
+            if (cleanVal) clean[key] = cleanVal;
+        }
+        return clean;
+    }
+    if ([obj isKindOfClass:NSArray.class]) {
+        NSArray *arr = (NSArray *)obj;
+        NSMutableArray *clean = [NSMutableArray arrayWithCapacity:arr.count];
+        for (id item in arr) {
+            id cleanItem = sanitizeJSON(item);
+            if (cleanItem) [clean addObject:cleanItem];
+        }
+        return clean;
+    }
+    return obj;
+}
+
+double SGLyricsDouble(id value) {
+    if ([value isKindOfClass:NSNumber.class]) return [(NSNumber *)value doubleValue];
+    if ([value isKindOfClass:NSString.class]) return [(NSString *)value doubleValue];
+    return 0.0;
+}
+
+NSInteger SGLyricsInteger(id value) {
+    if ([value isKindOfClass:NSNumber.class]) return [(NSNumber *)value integerValue];
+    if ([value isKindOfClass:NSString.class]) return [(NSString *)value integerValue];
+    return 0;
+}
+
+BOOL SGLyricsBool(id value) {
+    if ([value isKindOfClass:NSNumber.class]) return [(NSNumber *)value boolValue];
+    if ([value isKindOfClass:NSString.class]) return [(NSString *)value boolValue];
+    return NO;
+}
+
+NSString *SGLyricsString(id value) {
+    if ([value isKindOfClass:NSString.class]) return (NSString *)value;
+    if ([value isKindOfClass:NSNumber.class]) return [(NSNumber *)value stringValue];
+    return nil;
+}
+
 static id jsonIn(NSData *body) {
-    return body.length ? [NSJSONSerialization JSONObjectWithData:body options:0 error:nil] : nil;
+    if (!body.length) return nil;
+    id raw = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+    return sanitizeJSON(raw);
 }
 
 void SGLyricsGetJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, void (^done)(id root)) {
@@ -200,14 +249,14 @@ NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void) {
             return provider;
         };
         all = @[
-            make(@"local",      @"Local Custom TTML", @"Custom .ttml / .json / .lrc in Documents/Lyrics", NO,  SGLocalTTMLAsk),
-            make(@"unison",     @"Unison",            @"Hand-timed community TTML",                       YES, SGUnisonAsk),
-            make(@"amll",       @"AMLL TTML DB",      @"Open GitHub TTML database (track, ISRC, meta)",   NO,  SGAMLLAsk),
-            make(@"spicy",      @"Spicy Lyrics",      @"Apple Music syllable timing",                     YES, SGSpicyLyricsAsk),
-            make(@"binilyrics", @"BiniLyrics",        @"Apple Music TTML mirror",                         YES, SGBiniLyricsAsk),
-            make(@"musixmatch", @"Musixmatch",        @"Spotify's licensed catalogue",                    NO,  SGMusixmatchAsk),
-            make(@"netease",    @"NetEase",           @"Syllable yrc timing, censored",                   YES, SGNetEaseAsk),
-            make(@"lrclib",     @"LRCLIB",            @"Line timing, open fallback",                      YES, SGLrcLibAsk),
+            make(@"local",      @"Local Custom TTML", @"Your .ttml, .json, or .lrc files in Documents/Lyrics",         NO,  SGLocalTTMLAsk),
+            make(@"unison",     @"Unison",            @"Hand-timed community TTML",                                    YES, SGUnisonAsk),
+            make(@"amll",       @"AMLL TTML DB",      @"Community-contributed TTML archive",                           NO,  SGAMLLAsk),
+            make(@"spicy",      @"Spicy Lyrics",      @"Community-synced & Apple Music syllable timing",               YES, SGSpicyLyricsAsk),
+            make(@"binilyrics", @"BiniLyrics",        @"Apple Music syllable & TTML mirror",                           YES, SGBiniLyricsAsk),
+            make(@"musixmatch", @"Musixmatch",        @"Spotify's licensed line & word-synced catalogue",              NO,  SGMusixmatchAsk),
+            make(@"netease",    @"NetEase",           @"Community syllable timing (censored lyrics)",                  YES, SGNetEaseAsk),
+            make(@"lrclib",     @"LRCLIB",            @"Open-source line-synced fallback",                             YES, SGLrcLibAsk),
         ];
     });
     return all;
@@ -238,10 +287,8 @@ NSArray<NSString *> *SGLyricsOrder(void) {
     if ([stored isKindOfClass:NSArray.class]) {
         keys = (NSArray *)stored;
     } else {
-        keys = fromLegacyKeys();
-        if (!keys) {
-            keys = [store boolForKey:SGKeyStock] ? @[] : defaultWaterfallKeys();
-        }
+        // Fresh installs default to None (@[]) until custom sources are enabled.
+        keys = fromLegacyKeys() ?: @[];
     }
     NSMutableArray<NSString *> *order = [NSMutableArray array];
     for (id key in keys) {
@@ -268,15 +315,13 @@ static SGLyricsQuery *queryFor(NSString *trackID) {
     query.trackID = trackID;
     SPTPlayerTrack *track = SGKaraokeTrackFor(trackID);
     if (!track) return query;
-    query.title = track.trackTitle;
-    query.artist = track.artistName;
-    NSDictionary<NSString *, NSString *> *metadata = track.metadata;
-    id album = metadata[@"album_title"];
-    id length = metadata[@"duration"];
-    id isrc = metadata[@"isrc"] ?: metadata[@"external_id_isrc"];
-    if ([album isKindOfClass:NSString.class]) query.album = album;
-    if ([isrc isKindOfClass:NSString.class]) query.isrc = isrc;
-    if ([length respondsToSelector:@selector(integerValue)]) query.seconds = [length integerValue] / 1000;
+    query.title = SGLyricsString(track.trackTitle);
+    query.artist = SGLyricsString(track.artistName);
+    NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
+    query.album = SGLyricsString(metadata[@"album_title"]);
+    query.isrc = SGLyricsString(metadata[@"isrc"]) ?: SGLyricsString(metadata[@"external_id_isrc"]);
+    NSInteger durationMs = SGLyricsInteger(metadata[@"duration"]);
+    if (durationMs > 0) query.seconds = durationMs / 1000;
     return query;
 }
 
@@ -290,9 +335,13 @@ static void learnFrom(SGLyricsQuery *query, SGLyricsResult *result) {
 
 #pragma mark - waterfall execution + SQLite caching
 
+NSString *const SGLyricsStatusDidChangeNotification = @"SGLyricsStatusDidChangeNotification";
+
 static NSCache<NSString *, id> *sg_kept;
 static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 static NSMutableSet<NSString *> *sg_missing;
+static NSMutableSet<NSString *> *sg_inFlight;
+static NSMutableSet<NSString *> *sg_exhausted;
 static NSMutableDictionary<NSString *, NSString *> *sg_credits;
 static NSMutableDictionary<NSString *, NSString *> *sg_attributions;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_spotifyHas;
@@ -305,10 +354,57 @@ static void setUp(void) {
         sg_kept.countLimit = kKeptTracks;
         sg_waiting = [NSMutableDictionary dictionary];
         sg_missing = [NSMutableSet set];
+        sg_inFlight = [NSMutableSet set];
+        sg_exhausted = [NSMutableSet set];
         sg_credits = [NSMutableDictionary dictionary];
         sg_attributions = [NSMutableDictionary dictionary];
         sg_spotifyHas = [NSMutableDictionary dictionary];
     });
+}
+
+void SGLyricsNotifyStatusChange(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsStatusDidChangeNotification object:nil];
+    });
+}
+
+BOOL SGLyricsIsFetchingForTrack(NSString *trackID) {
+    setUp();
+    if (!trackID.length) return NO;
+    BOOL inFlight = NO;
+    @synchronized (sg_inFlight) { inFlight = [sg_inFlight containsObject:trackID]; }
+    return inFlight || SGKaraokeIsFetchingSpotify(trackID);
+}
+
+BOOL SGLyricsDidExhaustForTrack(NSString *trackID) {
+    setUp();
+    if (!trackID.length) return NO;
+    if (SGKaraokeLinesForTrack(trackID).count > 0) return NO;
+    if (SGLyricsIsFetchingForTrack(trackID)) return NO;
+    BOOL customExhausted = NO;
+    @synchronized (sg_exhausted) { customExhausted = [sg_exhausted containsObject:trackID]; }
+    if (customExhausted && SGKaraokeDidExhaustSpotify(trackID)) return YES;
+    if (!SGLyricsEnabled() && SGKaraokeDidExhaustSpotify(trackID)) return YES;
+    if (customExhausted && SGLyricsSpotifyHas(trackID) == 0) return YES;
+    return NO;
+}
+
+NSString *SGLyricsCacheFormattedSize(void) {
+    return [SGSpicyLyricsCache.shared formattedDiskUsage];
+}
+
+void SGLyricsCacheClearAll(void) {
+    setUp();
+    [SGSpicyLyricsCache.shared prepareForClear];
+    [SGSpicyLyricsCache.shared clearAll];
+    [sg_kept removeAllObjects];
+    @synchronized (sg_missing) { [sg_missing removeAllObjects]; }
+    @synchronized (sg_exhausted) { [sg_exhausted removeAllObjects]; }
+    @synchronized (sg_credits) { [sg_credits removeAllObjects]; }
+    @synchronized (sg_attributions) { [sg_attributions removeAllObjects]; }
+    SGSpicyClearMemoryDocuments();
+    SGKaraokeClearMemoryCache();
+    SGLyricsNotifyStatusChange();
 }
 
 static BOOL betterLines(SGLyricsResult *merged, SGLyricsResult *fresh) {
@@ -370,8 +466,14 @@ static void finish(SGLyricsWalk *walk) {
         [sg_kept setObject:(lyrics ?: NSNull.null) forKey:trackID];
         if (!lyrics) {
             @synchronized (sg_missing) { [sg_missing addObject:trackID]; }
+            if (walk.order.count > 0 || merged.instrumental) {
+                @synchronized (sg_exhausted) { [sg_exhausted addObject:trackID]; }
+            }
+        } else {
+            @synchronized (sg_exhausted) { [sg_exhausted removeObject:trackID]; }
         }
     }
+    @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
     if (lyrics.spicyDocument) {
         SGSpicyKeepDocument(trackID, lyrics.spicyDocument);
         SGLyricsSetAttribution(trackID, lyrics.spicyDocument.attributionFooterText);
@@ -387,6 +489,7 @@ static void finish(SGLyricsWalk *walk) {
     NSArray *waiting = sg_waiting[trackID];
     [sg_waiting removeObjectForKey:trackID];
     for (void (^done)(SGLyricsResult *) in waiting) done(lyrics);
+    SGLyricsNotifyStatusChange();
 }
 
 static void acceptProviderAnswer(SGLyricsWalk *walk, SGLyricsProvider *provider, SGLyricsResult *fresh, BOOL hadNameBefore) {
@@ -411,8 +514,8 @@ static void acceptProviderAnswer(SGLyricsWalk *walk, SGLyricsProvider *provider,
     if (betterLines(merged, fresh)) {
         merged.karaokeLines = fresh.karaokeLines;
         merged.wordTimed = fresh.wordTimed;
-        merged.providerKey = provider.key;
-        merged.provider = provider.name;
+        merged.providerKey = fresh.providerKey.length ? fresh.providerKey : provider.key;
+        merged.provider = fresh.provider.length ? fresh.provider : provider.name;
         merged.mapperCredit = fresh.mapperCredit;
         merged.spicyDocument = fresh.spicyDocument;
     }
@@ -421,8 +524,8 @@ static void acceptProviderAnswer(SGLyricsWalk *walk, SGLyricsProvider *provider,
         merged.texts = fresh.texts;
         merged.synced = fresh.synced;
         if (!merged.provider) {
-            merged.providerKey = provider.key;
-            merged.provider = provider.name;
+            merged.providerKey = fresh.providerKey.length ? fresh.providerKey : provider.key;
+            merged.provider = fresh.provider.length ? fresh.provider : provider.name;
             merged.mapperCredit = fresh.mapperCredit;
         }
     }
@@ -499,7 +602,7 @@ static void step(SGLyricsWalk *walk) {
                     ? SGLocalLyricsCacheTagFor(query)
                     : (SGLyricsTranslationLanguage() ?: @"");
                 if (![provider.key isEqualToString:@"local"] || writeTag.length > 0) {
-                    [SGSpicyLyricsCache.shared save:fresh.spicyDocument sourceTag:writeTag];
+                    [SGSpicyLyricsCache.shared save:fresh.spicyDocument cacheSourceId:provider.key sourceTag:writeTag];
                 }
             }
         }
@@ -550,6 +653,9 @@ void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result)) {
             return;
         }
         sg_waiting[trackID] = [NSMutableArray arrayWithObject:[done copy]];
+        @synchronized (sg_inFlight) { [sg_inFlight addObject:trackID]; }
+        @synchronized (sg_exhausted) { [sg_exhausted removeObject:trackID]; }
+        SGLyricsNotifyStatusChange();
         whenNamed(trackID, 0);
     });
 }
@@ -688,8 +794,9 @@ void SGLyricsMigrateLegacyKeys(void) {
             for (id k in oldList) {
                 if ([k isKindOfClass:NSString.class]) [disabledOld removeObject:k];
             }
+            NSArray<NSString *> *v2Order = @[@"local", @"unison", @"amll", @"spicy", @"binilyrics", @"musixmatch", @"netease", @"lrclib"];
             NSMutableArray<NSString *> *upgraded = [NSMutableArray array];
-            for (NSString *cand in defaultWaterfallKeys()) {
+            for (NSString *cand in v2Order) {
                 if (![disabledOld containsObject:cand]) [upgraded addObject:cand];
             }
             [defaults setObject:upgraded forKey:SGKeyLyricsProviders];

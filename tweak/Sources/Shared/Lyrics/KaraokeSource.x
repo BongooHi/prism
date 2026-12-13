@@ -24,8 +24,11 @@ static NSMutableSet<NSString *> *sg_requested;
 // Of those, the ones with a request still out or waiting out its pause. A full cache spares their lines
 // and leaves them asked for, so no second request runs beside the first.
 static NSMutableSet<NSString *> *sg_asking;
+static NSMutableSet<NSString *> *sg_spotifyAsking;
+static NSMutableSet<NSString *> *sg_spotifyExhausted;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_losses;   // requests lost in a row, by track
 static NSDictionary<NSString *, NSString *> *sg_spclientHeaders;
+static NSString *sg_pendingSpotifyTrack;
 static __weak id sg_player;
 // Every track the player has reported, by id, so a source can name a track that is not the one
 // playing at the moment it is asked: a lyrics request routinely lands a beat before the player
@@ -60,7 +63,14 @@ static void rememberHeaders(NSURLSession *session, NSURLRequest *request) {
         NSString *name = kSpclientHeaders[i];
         if (all[name]) headers[name] = all[name];
     }
-    dispatch_async(dispatch_get_main_queue(), ^{ sg_spclientHeaders = headers; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sg_spclientHeaders = headers;
+        NSString *pending = sg_pendingSpotifyTrack;
+        if (pending.length) {
+            sg_pendingSpotifyTrack = nil;
+            SGKaraokeRequestLyrics(pending);
+        }
+    });
 }
 
 static SPTPlayerState *playerState(void);
@@ -92,27 +102,50 @@ static void keep(NSString *track, NSArray<SGKaraokeLine *> *lines) {
 }
 
 void SGKaraokeKeepLines(NSString *track, NSArray<SGKaraokeLine *> *lines) {
-    dispatch_async(dispatch_get_main_queue(), ^{ keep(track, lines); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        keep(track, lines);
+        @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted removeObject:track]; }
+        SGLyricsNotifyStatusChange();
+    });
 }
 
 static void received(NSURLSession *session, NSURLSessionTask *task, NSData *data) {
     rememberHeaders(session, task.currentRequest);
-    if (sg_ownSources || !trackInURL(task.currentRequest.URL)) return;
+    NSString *track = trackInURL(task.currentRequest.URL);
+    if (sg_ownSources || !track) return;
     NSMutableData *body = objc_getAssociatedObject(task, &kBodyKey);
-    if (!body) objc_setAssociatedObject(task, &kBodyKey, (body = [NSMutableData data]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!body) {
+        objc_setAssociatedObject(task, &kBodyKey, (body = [NSMutableData data]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @synchronized (sg_spotifyAsking) { [sg_spotifyAsking addObject:track]; }
+        @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted removeObject:track]; }
+        SGLyricsNotifyStatusChange();
+    }
     [body appendData:data];
 }
 
 static void completed(NSURLSessionTask *task, NSError *error) {
     NSMutableData *body = objc_getAssociatedObject(task, &kBodyKey);
+    NSString *track = trackInURL(task.currentRequest.URL);
     if (!body) {
         NSString *path = task.currentRequest.URL.path;
+        if (!sg_ownSources && track) {
+            @synchronized (sg_spotifyAsking) { [sg_spotifyAsking removeObject:track]; }
+            if (!error) {
+                @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted addObject:track]; }
+            }
+            SGLyricsNotifyStatusChange();
+        }
         if (!sg_ownSources && [path.lowercaseString containsString:@"lyrics"]) SGLog(@"karaoke: lyrics request not read: %@ (error %@)", path, error);
         return;
     }
     objc_setAssociatedObject(task, &kBodyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSString *track = trackInURL(task.currentRequest.URL);
-    if (error || !track) return;
+    if (track) {
+        @synchronized (sg_spotifyAsking) { [sg_spotifyAsking removeObject:track]; }
+    }
+    if (error || !track) {
+        SGLyricsNotifyStatusChange();
+        return;
+    }
     NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesFromBody(body);
     SGLog(@"karaoke: lyrics for %@, %lu bytes, %lu synced lines", track, (unsigned long)body.length, (unsigned long)lines.count);
     if (lines) {
@@ -123,6 +156,9 @@ static void completed(NSURLSessionTask *task, NSError *error) {
             SGLyricsSetCredit(track, @"Spotify");
             SGLyricsSetAttribution(track, doc.attributionFooterText);
         }
+    } else {
+        @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted addObject:track]; }
+        SGLyricsNotifyStatusChange();
     }
 }
 
@@ -145,9 +181,15 @@ static void askAgainLater(NSString *trackID) {
 
 static void requestFromSpotify(NSString *trackID) {
     NSDictionary<NSString *, NSString *> *headers = sg_spclientHeaders;
-    if (!headers) return;
+    if (!headers) {
+        sg_pendingSpotifyTrack = trackID;
+        return;
+    }
     [sg_requested addObject:trackID];
     [sg_asking addObject:trackID];
+    @synchronized (sg_spotifyAsking) { [sg_spotifyAsking addObject:trackID]; }
+    @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted removeObject:trackID]; }
+    SGLyricsNotifyStatusChange();
     NSString *address = [NSString stringWithFormat:@"https://spclient.wg.spotify.com/color-lyrics/v2/track/%@?format=json&vocalRemoval=false&market=from_token", trackID];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:address]];
     [headers enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
@@ -166,16 +208,26 @@ static void requestFromSpotify(NSString *trackID) {
         // spclient request brings a fresh one.
         BOOL lost = SGLyricsReplyFailed(response, error) || status == 401 || status == 403;
         dispatch_async(dispatch_get_main_queue(), ^{
+            @synchronized (sg_spotifyAsking) { [sg_spotifyAsking removeObject:trackID]; }
             if (lost) {
                 askAgainLater(trackID);
+                SGLyricsNotifyStatusChange();
                 return;
             }
             [sg_asking removeObject:trackID];
             [sg_losses removeObjectForKey:trackID];
-            if (!lines) return;
+            if (!lines) {
+                @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted addObject:trackID]; }
+                SGLyricsNotifyStatusChange();
+                return;
+            }
+            @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted removeObject:trackID]; }
             // Asked after the chain found plain text only: Spotify's replace it only when they are timed.
             NSArray<SGKaraokeLine *> *kept = sg_lyrics[trackID];
-            if (kept && SGKaraokeLinesTiming(kept) <= SGKaraokeLinesTiming(lines)) return;
+            if (kept && SGKaraokeLinesTiming(kept) <= SGKaraokeLinesTiming(lines)) {
+                SGLyricsNotifyStatusChange();
+                return;
+            }
             keep(trackID, lines);
             SGLyricsSetCredit(trackID, @"Spotify");
             SGSpicyLyricDocument *spotifyDoc = SGSpicyDocumentFromKaraokeLines(trackID, lines, @"spotify", @"Spotify", nil);
@@ -183,6 +235,7 @@ static void requestFromSpotify(NSString *trackID) {
                 SGSpicyKeepDocument(trackID, spotifyDoc);
                 SGLyricsSetAttribution(trackID, spotifyDoc.attributionFooterText);
             }
+            SGLyricsNotifyStatusChange();
         });
     }] resume];
 }
@@ -202,6 +255,7 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
     }
     [sg_requested addObject:trackID];
     [sg_asking addObject:trackID];
+    SGLyricsNotifyStatusChange();
     SGLyricsFetch(trackID, ^(SGLyricsResult *lyrics) {
         [sg_asking removeObject:trackID];
         if (lyrics.karaokeLines) {
@@ -212,12 +266,62 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
                 SGSpicyKeepDocument(trackID, doc);
                 SGLyricsSetAttribution(trackID, doc.attributionFooterText);
             }
+            SGLyricsNotifyStatusChange();
             // Plain text is shown while Spotify is asked whether it has the song timed.
             if (SGKaraokeLinesTiming(lyrics.karaokeLines) != SGKaraokeTimingNone) return;
         }
         [sg_requested removeObject:trackID];
         requestFromSpotify(trackID);
     });
+}
+
+BOOL SGKaraokeIsFetchingSpotify(NSString *trackID) {
+    if (!trackID.length || !sg_spotifyAsking) return NO;
+    @synchronized (sg_spotifyAsking) {
+        return [sg_spotifyAsking containsObject:trackID];
+    }
+}
+
+BOOL SGKaraokeDidExhaustSpotify(NSString *trackID) {
+    if (!trackID.length || !sg_spotifyExhausted) return NO;
+    @synchronized (sg_spotifyExhausted) {
+        return [sg_spotifyExhausted containsObject:trackID];
+    }
+}
+
+void SGKaraokeClearMemoryCache(void) {
+    void (^clearBlock)(void) = ^{
+        [sg_lyrics removeAllObjects];
+        [sg_requested removeAllObjects];
+        [sg_asking removeAllObjects];
+        [sg_losses removeAllObjects];
+        sg_pendingSpotifyTrack = nil;
+        @synchronized (sg_spotifyAsking) { [sg_spotifyAsking removeAllObjects]; }
+        @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted removeAllObjects]; }
+    };
+    if (NSThread.isMainThread) clearBlock();
+    else dispatch_async(dispatch_get_main_queue(), clearBlock);
+}
+
+void SGKaraokeRefreshIfNeeded(void) {
+    void (^refreshBlock)(void) = ^{
+        if (!sg_lyrics) return;
+        SPTPlayerState *state = playerState();
+        SPTPlayerTrack *track = state.track;
+        NSString *trackID = track ? idOf(track) : SGKaraokePlayingTrack();
+        if (!trackID.length) return;
+        if (track) {
+            sg_lastSeen = track;
+            sg_lastSeenID = trackID;
+            remember(track, trackID);
+        }
+        if (sg_lyrics[trackID].count > 0 || [sg_asking containsObject:trackID]) return;
+        [sg_requested removeObject:trackID];
+        @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted removeObject:trackID]; }
+        SGKaraokeRequestLyrics(trackID);
+    };
+    if (NSThread.isMainThread) refreshBlock();
+    else dispatch_async(dispatch_get_main_queue(), refreshBlock);
 }
 
 id SGKaraokePlayer(void) {
@@ -340,8 +444,13 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
     sg_lyrics = [NSMutableDictionary dictionary];
     sg_requested = [NSMutableSet set];
     sg_asking = [NSMutableSet set];
+    sg_spotifyAsking = [NSMutableSet set];
+    sg_spotifyExhausted = [NSMutableSet set];
     sg_losses = [NSMutableDictionary dictionary];
     sg_ownSources = SGLyricsEnabled();
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        SGKaraokeRefreshIfNeeded();
+    }];
     %init;
     SGLog(@"karaoke: on");
     SGRequireClasses(@[

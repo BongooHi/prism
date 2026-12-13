@@ -222,8 +222,10 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
             base = "Synced via Unison"
         case "amll":
             base = "Synced via AMLL TTML DB"
+        case "apple_music", "applemusic", "apple music":
+            base = "Synced by Apple Music"
         case "spicy":
-            base = "Synced via Spicy Lyrics (by Spikenow & contributors)"
+            base = "Synced via Spicy Lyrics"
         case "binilyrics":
             base = "Synced via BiniLyrics"
         case "musixmatch":

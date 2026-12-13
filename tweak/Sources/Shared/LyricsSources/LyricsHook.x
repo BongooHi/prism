@@ -133,7 +133,7 @@ static NSData *pageBody(SGLyricsResult *chain, NSData *colours) {
     if (chain.synced) [lyrics addObject:SGPBVarint(1, 1)];
     NSArray<NSNumber *> *starts = chain.starts;
     [chain.texts enumerateObjectsUsingBlock:^(NSString *text, NSUInteger i, BOOL *stop) {
-        NSInteger start = i < starts.count ? [starts[i] integerValue] : 0;
+        NSInteger start = i < starts.count ? SGLyricsInteger(starts[i]) : 0;
         NSData *line = SGPBSerialize(@[SGPBVarint(1, (uint64_t)MAX(start, 0)),
                                        SGPBString(2, [text isKindOfClass:NSString.class] ? text : @"")]);
         [lyrics addObject:SGPBBytes(2, line)];

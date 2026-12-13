@@ -26,6 +26,11 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     func spicyLyricsDocument(forTrackID trackID: String) -> SGSpicyLyricDocument?
     @objc(spicyLyricsAttributionForTrackID:)
     func spicyLyricsAttribution(forTrackID trackID: String) -> String?
+    @objc(spicyLyricsIsFetchingForTrackID:)
+    func spicyLyricsIsFetching(forTrackID trackID: String) -> Bool
+    @objc(spicyLyricsDidExhaustForTrackID:)
+    func spicyLyricsDidExhaust(forTrackID trackID: String) -> Bool
+    @objc func spicyLyricsRequestRefresh()
     @objc func spicyLyricsShouldShowAttribution() -> Bool
     @objc func spicyLyricsShouldSimulateWords() -> Bool
     @objc func spicyLyricsShouldShowPronunciation() -> Bool
@@ -1109,6 +1114,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let edgeFadeMask = CAGradientLayer()
     private let scrollView = UIScrollView()
     private let attributionLabel = UILabel()
+    private let loadingLabel = UILabel()
+    private let emptyStateLabel = UILabel()
     private let syncPillContainer = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
     private let syncPillButton = UIButton(type: .system)
     private var extrasButton: UIButton?
@@ -1127,6 +1134,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var focusLineIndex: Int = -1
     private var activeBreakIndex: Int = -1
     private var isShowingLyrics = false
+    private var isShowingLoading = false
+    private var isShowingEmpty = false
 
     // Smooth clock prediction & spring auto-scroll state
     private var predictedClockMs: Double = 0
@@ -1179,9 +1188,30 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         attributionLabel.isHidden = true
         scrollView.addSubview(attributionLabel)
 
+        setupStatusViews()
         setupSyncPill()
         setupGestures()
         registerNotifications()
+    }
+
+    private func setupStatusViews() {
+        loadingLabel.text = "Loading lyrics..."
+        loadingLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+        loadingLabel.textColor = UIColor(white: 1.0, alpha: 0.45)
+        loadingLabel.isHidden = true
+        loadingLabel.alpha = 0
+        loadingLabel.isUserInteractionEnabled = false
+        addSubview(loadingLabel)
+
+        emptyStateLabel.text = "No lyrics available for this track"
+        emptyStateLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
+        emptyStateLabel.textColor = UIColor(white: 1.0, alpha: 0.56)
+        emptyStateLabel.textAlignment = .center
+        emptyStateLabel.numberOfLines = 0
+        emptyStateLabel.isHidden = true
+        emptyStateLabel.alpha = 0
+        emptyStateLabel.isUserInteractionEnabled = false
+        addSubview(emptyStateLabel)
     }
 
     @available(*, unavailable)
@@ -1250,8 +1280,14 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             Notification.Name("spotifyglass.playerTransitionEnded"),
         ]
         for name in lifecycleNames {
-            nc.addObserver(self, selector: #selector(handleLifecycleNotification), name: name, object: nil)
+            nc.addObserver(self, selector: #selector(handleLifecycleNotification(_:)), name: name, object: nil)
         }
+        nc.addObserver(
+            self,
+            selector: #selector(handleLyricsStatusChanged),
+            name: Notification.Name("SGLyricsStatusDidChangeNotification"),
+            object: nil
+        )
         nc.addObserver(
             self,
             selector: #selector(handleTextSettingsChanged),
@@ -1271,7 +1307,30 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     @objc public func reloadCurrentTrack() {
         currentTrackID = nil
+        currentDocument = nil
         resetDocumentViews()
+        updateStatusOverlay(trackID: hostDelegate?.spicyLyricsCurrentTrackID())
+    }
+
+    @objc public func refreshLyricsIfNeeded() {
+        guard let delegate = hostDelegate else { return }
+        let activeTrack = delegate.spicyLyricsCurrentTrackID()
+        if activeTrack != currentTrackID {
+            currentTrackID = activeTrack
+            currentDocument = nil
+            resetDocumentViews()
+        }
+        if currentDocument == nil, let tid = activeTrack, !tid.isEmpty {
+            if let doc = delegate.spicyLyricsDocument(forTrackID: tid) {
+                currentDocument = doc
+                if bounds.width > 80 {
+                    rebuildDocumentLayout()
+                }
+            } else {
+                delegate.spicyLyricsRequestRefresh()
+            }
+        }
+        updateStatusOverlay(trackID: activeTrack)
     }
 
     private func setShowing(_ showing: Bool) {
@@ -1281,6 +1340,53 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         if let parent = superview {
             for sibling in parent.subviews where sibling !== self {
                 sibling.alpha = showing ? 0 : 1
+            }
+        }
+    }
+
+    private func updateStatusOverlay(trackID: String?) {
+        let hasLyrics = currentDocument != nil
+        let tid = trackID ?? currentTrackID
+        let fetching = !hasLyrics && (tid.flatMap { $0.isEmpty ? nil : hostDelegate?.spicyLyricsIsFetching(forTrackID: $0) } ?? false)
+        let exhausted = !hasLyrics && !fetching && (tid.flatMap { $0.isEmpty ? nil : hostDelegate?.spicyLyricsDidExhaust(forTrackID: $0) } ?? false)
+
+        setShowing(hasLyrics || fetching || exhausted)
+
+        if fetching != isShowingLoading {
+            isShowingLoading = fetching
+            if fetching {
+                loadingLabel.isHidden = false
+                setNeedsLayout()
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.loadingLabel.alpha = 1
+                }
+            } else {
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+                    self.loadingLabel.alpha = 0
+                }, completion: { _ in
+                    if !self.isShowingLoading {
+                        self.loadingLabel.isHidden = true
+                    }
+                })
+            }
+        }
+
+        if exhausted != isShowingEmpty {
+            isShowingEmpty = exhausted
+            if exhausted {
+                emptyStateLabel.isHidden = false
+                setNeedsLayout()
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.emptyStateLabel.alpha = 1
+                }
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+                    self.emptyStateLabel.alpha = 0
+                }, completion: { _ in
+                    if !self.isShowingEmpty {
+                        self.emptyStateLabel.isHidden = true
+                    }
+                })
             }
         }
     }
@@ -1306,6 +1412,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             autoResumeWorkItem?.cancel()
             setSyncPillVisible(false, animated: false)
             isUserScrolling = false
+        } else {
+            refreshLyricsIfNeeded()
         }
         scheduleDisplayLink()
     }
@@ -1316,6 +1424,26 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         CATransaction.setDisableActions(true)
         edgeFadeMask.frame = maskContainerView.bounds
         CATransaction.commit()
+
+        let topInset: CGFloat = bounds.height < 430 ? 4.0 : (safeAreaInsets.top + 10.0)
+        let loadingMaxW = max(80, bounds.width - currentMargin * 2)
+        let loadingFit = loadingLabel.sizeThatFits(CGSize(width: loadingMaxW, height: 24))
+        loadingLabel.frame = CGRect(
+            x: max(currentMargin, bounds.width - currentMargin - ceil(loadingFit.width)),
+            y: topInset,
+            width: ceil(loadingFit.width),
+            height: ceil(loadingFit.height)
+        )
+
+        let emptyMaxW = max(140, bounds.width - currentMargin * 2)
+        let emptyFit = emptyStateLabel.sizeThatFits(CGSize(width: emptyMaxW, height: max(40, bounds.height - 40)))
+        let emptyH = ceil(emptyFit.height)
+        emptyStateLabel.frame = CGRect(
+            x: currentMargin,
+            y: round((bounds.height - emptyH) * 0.5),
+            width: emptyMaxW,
+            height: emptyH
+        )
 
         let pillSize = CGSize(width: 96, height: 38)
         syncPillContainer.bounds = CGRect(origin: .zero, size: pillSize)
@@ -1338,8 +1466,27 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         return UIApplication.shared.applicationState == .active
     }
 
-    @objc private func handleLifecycleNotification() {
+    @objc private func handleLifecycleNotification(_ note: Notification) {
+        if note.name == UIApplication.didBecomeActiveNotification || note.name == UIApplication.willEnterForegroundNotification {
+            refreshLyricsIfNeeded()
+        }
         scheduleDisplayLink()
+    }
+
+    @objc private func handleLyricsStatusChanged() {
+        let tid = hostDelegate?.spicyLyricsCurrentTrackID()
+        if tid != currentTrackID {
+            currentTrackID = tid
+            currentDocument = nil
+            resetDocumentViews()
+        }
+        if currentDocument == nil, let tid, !tid.isEmpty, let doc = hostDelegate?.spicyLyricsDocument(forTrackID: tid) {
+            currentDocument = doc
+            if bounds.width > 80 {
+                rebuildDocumentLayout()
+            }
+        }
+        updateStatusOverlay(trackID: tid)
     }
 
     private func scheduleDisplayLink() {
@@ -1453,7 +1600,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             attributionLabel.isHidden = true
         }
 
-        setShowing(true)
+        updateStatusOverlay(trackID: currentTrackID)
 
         // Snap immediately to current playback position on initial layout
         if let doc = currentDocument, doc.syncType != .none {
@@ -1641,7 +1788,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             currentTrackID = trackID
             currentDocument = nil
             resetDocumentViews()
-            setShowing(false)
         }
 
         if let tid = trackID {
@@ -1654,8 +1800,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             }
         }
 
+        updateStatusOverlay(trackID: trackID)
+
         guard let doc = currentDocument, let layout = docLayout else {
-            setShowing(false)
             return
         }
 

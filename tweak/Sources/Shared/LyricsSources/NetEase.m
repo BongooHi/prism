@@ -88,7 +88,12 @@ static void tryLyrics(NSArray<NSNumber *> *songs, NSUInteger index, void (^done)
         done(nil);
         return;
     }
-    get(@"song/lyric/v1", @{@"id": songs[index].stringValue, @"lv": @"1", @"yv": @"1", @"tv": @"-1"}, ^(NSDictionary *root) {
+    NSString *songID = SGLyricsString(songs[index]);
+    if (!songID.length) {
+        tryLyrics(songs, index + 1, done);
+        return;
+    }
+    get(@"song/lyric/v1", @{@"id": songID, @"lv": @"1", @"yv": @"1", @"tv": @"-1"}, ^(NSDictionary *root) {
         id yrc = [root[@"yrc"] isKindOfClass:NSDictionary.class] ? root[@"yrc"][@"lyric"] : nil;
         NSArray<SGKaraokeLine *> *lines = [yrc isKindOfClass:NSString.class] ? linesFromYrc(yrc) : nil;
         if (lines) {
@@ -129,7 +134,7 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
         id songs = [root[@"result"] isKindOfClass:NSDictionary.class] ? root[@"result"][@"songs"] : nil;
         NSMutableArray<NSDictionary *> *fitting = [NSMutableArray array];
         for (NSDictionary *song in [songs isKindOfClass:NSArray.class] ? songs : @[]) {
-            if (![song isKindOfClass:NSDictionary.class] || labs([song[@"duration"] integerValue] / 1000 - seconds) > kLengthSlack) continue;
+            if (![song isKindOfClass:NSDictionary.class] || labs(SGLyricsInteger(song[@"duration"]) / 1000 - seconds) > kLengthSlack) continue;
             id artists = song[@"artists"];
             for (NSDictionary *credited in [artists isKindOfClass:NSArray.class] ? artists : @[]) {
                 NSString *name = [credited isKindOfClass:NSDictionary.class] && [credited[@"name"] isKindOfClass:NSString.class] ? [credited[@"name"] lowercaseString] : nil;
@@ -140,9 +145,13 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
             }
         }
         [fitting sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-            return [@(labs([a[@"duration"] integerValue] / 1000 - seconds)) compare:@(labs([b[@"duration"] integerValue] / 1000 - seconds))];
+            return [@(labs(SGLyricsInteger(a[@"duration"]) / 1000 - seconds)) compare:@(labs(SGLyricsInteger(b[@"duration"]) / 1000 - seconds))];
         }];
-        NSArray *ids = [[fitting valueForKey:@"id"] subarrayWithRange:NSMakeRange(0, MIN(fitting.count, kTriedSongs))];
+        NSMutableArray *ids = [NSMutableArray arrayWithCapacity:MIN(fitting.count, kTriedSongs)];
+        for (NSUInteger i = 0; i < fitting.count && ids.count < kTriedSongs; i++) {
+            id songIDVal = fitting[i][@"id"];
+            if (songIDVal && songIDVal != NSNull.null) [ids addObject:songIDVal];
+        }
         if (!ids.count) SGLog(@"netease: no recording of %@ by %@ within %lds of %lds", title, lead, (long)kLengthSlack, (long)seconds);
         tryLyrics(ids, 0, answer);
     });

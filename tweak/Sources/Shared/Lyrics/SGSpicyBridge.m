@@ -220,3 +220,10 @@ void SGSpicyKeepDocument(NSString *trackID, SGSpicyLyricDocument *document) {
         store[trackID] = document;
     }
 }
+
+void SGSpicyClearMemoryDocuments(void) {
+    NSMutableDictionary *store = documentStore();
+    @synchronized (store) {
+        [store removeAllObjects];
+    }
+}

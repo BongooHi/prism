@@ -68,7 +68,7 @@ static NSArray<SGKaraokeLine *> *linesFromLRC(NSString *lrc) {
 static SGLyricsResult *resultFrom(NSDictionary *record, NSString *trackID) {
     if (![record isKindOfClass:NSDictionary.class]) return nil;
     SGLyricsResult *result = [SGLyricsResult new];
-    result.instrumental = [record[@"instrumental"] boolValue];
+    result.instrumental = SGLyricsBool(record[@"instrumental"]);
     if (result.instrumental) return result;
     id synced = record[@"syncedLyrics"], plain = record[@"plainLyrics"];
     NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
@@ -111,20 +111,20 @@ static BOOL betterRecord(NSDictionary *record, NSDictionary *best, NSInteger sec
     BOOL wasSynced = [best[@"syncedLyrics"] isKindOfClass:NSString.class] && [best[@"syncedLyrics"] length];
     if (synced != wasSynced) return synced;
     if (seconds > 0) {
-        NSInteger off = labs((NSInteger)[record[@"duration"] doubleValue] - seconds);
-        NSInteger wasOff = labs((NSInteger)[best[@"duration"] doubleValue] - seconds);
+        NSInteger off = labs((NSInteger)llround(SGLyricsDouble(record[@"duration"])) - seconds);
+        NSInteger wasOff = labs((NSInteger)llround(SGLyricsDouble(best[@"duration"])) - seconds);
         return off < wasOff;
     }
-    NSString *text = record[@"syncedLyrics"] ?: record[@"plainLyrics"] ?: @"";
-    NSString *wasText = best[@"syncedLyrics"] ?: best[@"plainLyrics"] ?: @"";
-    return [text isKindOfClass:NSString.class] && [text length] > [wasText length];
+    NSString *text = SGLyricsString(record[@"syncedLyrics"]) ?: SGLyricsString(record[@"plainLyrics"]) ?: @"";
+    NSString *wasText = SGLyricsString(best[@"syncedLyrics"]) ?: SGLyricsString(best[@"plainLyrics"]) ?: @"";
+    return text.length > wasText.length;
 }
 
 static NSDictionary *bestOf(id found, NSInteger seconds) {
     NSDictionary *best = nil;
     for (NSDictionary *record in [found isKindOfClass:NSArray.class] ? found : @[]) {
         if (![record isKindOfClass:NSDictionary.class]) continue;
-        NSInteger length = (NSInteger)[record[@"duration"] doubleValue];
+        NSInteger length = (NSInteger)llround(SGLyricsDouble(record[@"duration"]));
         if (seconds > 0 && length > 0 && labs(length - seconds) > kLengthSlack) continue;
         if (betterRecord(record, best, seconds)) best = record;
     }

@@ -16,6 +16,7 @@ SGModSection *SGLyricsSourcesSection(BOOL namingSource);
 SGModRow *SGLockScreenLyricsRow(void);
 SGModRow *SGLyricsTranslationLanguageRow(void);
 SGModRow *SGLyricsWordTimingRow(void);
+SGModRow *SGLyricsClearCacheRow(void);
 
 // Sweeps a line timed only by the line word by word, on the estimate of when each word is sung, as if
 // the source had timed them. Off, such a line lights up whole as it starts. Off by default: the
@@ -110,3 +111,10 @@ id SGKaraokePlayer(void);                // SPTEsperantoPlayer, nil before the a
 SPTPlayerTrack *SGKaraokeTrackFor(NSString *trackID);
 // Keeps a track seen elsewhere, so a source can name it before the player has reported it.
 void SGKaraokeRememberTrack(SPTPlayerTrack *track);
+// Clears in-memory kept karaoke lines, timing, and pending track state (used on cache clear).
+void SGKaraokeClearMemoryCache(void);
+// Re-triggers a lyrics fetch if the active playing track currently has no kept lyrics.
+void SGKaraokeRefreshIfNeeded(void);
+// Returns YES if spclient color-lyrics fetch for trackID is currently in flight or exhausted empty.
+BOOL SGKaraokeIsFetchingSpotify(NSString *trackID);
+BOOL SGKaraokeDidExhaustSpotify(NSString *trackID);

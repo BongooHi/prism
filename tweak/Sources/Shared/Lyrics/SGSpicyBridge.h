@@ -91,9 +91,15 @@
 
 @interface SGSpicyLyricsCache : NSObject
 @property (class, nonatomic, readonly) SGSpicyLyricsCache *shared;
++ (NSString *)canonicalTrackID:(NSString *)trackOrURI;
 + (NSString *)canonicalTrackURI:(NSString *)trackOrURI;
 - (SGSpicyLyricDocument *)loadWithTrackURI:(NSString *)rawTrack sourceId:(NSString *)sourceId expectedTag:(NSString *)expectedTag;
 - (void)save:(SGSpicyLyricDocument *)document sourceTag:(NSString *)sourceTag;
+- (void)save:(SGSpicyLyricDocument *)document cacheSourceId:(NSString *)cacheSourceId sourceTag:(NSString *)sourceTag;
+- (NSData *)readSlot:(NSInteger)slot forTrackURI:(NSString *)rawTrack;
+- (void)writeSlot:(NSInteger)slot data:(NSData *)data metadata:(NSDictionary *)metadata forTrackURI:(NSString *)rawTrack;
+- (unsigned long long)diskUsageBytes;
+- (NSString *)formattedDiskUsage;
 - (void)prepareForClear;
 - (void)clearAll;
 @end
@@ -106,3 +112,4 @@ SGSpicyLyricDocument *SGSpicyDocumentFromKaraokeLines(NSString *trackID, NSArray
 // Per-track active SGSpicyLyricDocument store for the Swift Spicy Lyrics renderer
 SGSpicyLyricDocument *SGSpicyDocumentForTrack(NSString *trackID);
 void SGSpicyKeepDocument(NSString *trackID, SGSpicyLyricDocument *document);
+void SGSpicyClearMemoryDocuments(void);

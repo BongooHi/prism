@@ -121,6 +121,20 @@ void SGLyricsPostJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers,
 void SGLyricsNoteReply(NSURLResponse *response, NSError *error);
 BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error);
 
+// NSNull-safe JSON extraction helpers (defend against -[NSNull doubleValue] / integerValue crashes).
+double SGLyricsDouble(id value);
+NSInteger SGLyricsInteger(id value);
+BOOL SGLyricsBool(id value);
+NSString *SGLyricsString(id value);
+
+// Fetch lifecycle status & cache management for UI overlays and Mod Settings.
+extern NSString *const SGLyricsStatusDidChangeNotification;
+BOOL SGLyricsIsFetchingForTrack(NSString *trackID);
+BOOL SGLyricsDidExhaustForTrack(NSString *trackID);
+void SGLyricsNotifyStatusChange(void);
+NSString *SGLyricsCacheFormattedSize(void);
+void SGLyricsCacheClearAll(void);
+
 // SGTTML.m: parses TTML via the unified Swift SGSpicyLyricsParser.
 NSArray<SGKaraokeLine *> *SGTTMLLines(NSString *xml);
 SGSpicyLyricDocument *SGTTMLDocument(NSString *xml, NSString *trackID, NSString *sourceId, NSString *sourceName);
