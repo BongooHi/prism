@@ -1,4 +1,5 @@
 // PlayerState.h names the hooks and why they are the ones.
+#import <objc/message.h>
 #import "Core/SGCore.h"
 #import "PlayerState.h"
 
@@ -40,9 +41,11 @@ static NSString *keyOf(SPTPlayerState *state) {
     BOOL repCtx = [options respondsToSelector:@selector(repeatingContext)] && options.repeatingContext;
     BOOL repTrk = [options respondsToSelector:@selector(repeatingTrack)] && options.repeatingTrack;
     NSUInteger futureCount = ([state respondsToSelector:@selector(future)] && [state.future isKindOfClass:NSArray.class]) ? state.future.count : 0;
-    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d%d%d|%lu", trackURI ?: @"", ctxURI ?: @"",
+    id pq = [state respondsToSelector:@selector(playbackQuality)] ? ((id (*)(id, SEL))objc_msgSend)(state, @selector(playbackQuality)) : nil;
+    NSUInteger bitrateLevel = (pq && [pq respondsToSelector:@selector(bitrateLevel)]) ? ((NSUInteger (*)(id, SEL))objc_msgSend)(pq, @selector(bitrateLevel)) : 0;
+    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d%d%d|%lu|%lu", trackURI ?: @"", ctxURI ?: @"",
             state.isPaused, state.isPlaying, [state respondsToSelector:@selector(isLoading)] && state.isLoading,
-            shuffling, repCtx, repTrk, (unsigned long)futureCount];
+            shuffling, repCtx, repTrk, (unsigned long)futureCount, (unsigned long)bitrateLevel];
 }
 
 static void publish(SPTPlayerState *state) {

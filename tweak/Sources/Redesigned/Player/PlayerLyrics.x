@@ -33,7 +33,9 @@
 #import "Player.h"
 #import "PlayerQueue.h"
 
-static const CGFloat kThumbSide = 56;          // compact Apple Music cover once lyrics/queue are up
+static const CGFloat kThumbSide = 58;          // crisp 58x58 Apple Music cover aligned flush with 2-line title stack
+static const CGFloat kThumbCorner = 11;        // 11pt continuous corner radius at 58x58
+static const CGFloat kTitleLeading = 18;       // standard 18pt left margin when inline lyrics/artwork are off
 static const CGFloat kThumbGap = 12;           // between the thumbnail and the title beside it
 static const CGFloat kTitleGap = 12;           // between the title and the controls at the trailing edge
 static const CGFloat kTitleFade = 14;          // over how much of its end a title too long to fit fades out
@@ -55,7 +57,7 @@ typedef NS_ENUM(NSInteger, SGRPlayerOverlayMode) {
     SGRPlayerOverlayQueue = 2,
 };
 
-static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey;
+static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey, kTitleMaxWidthKey, kTitleLastRoomKey;
 static SGRPlayerOverlayMode sg_mode;
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
 static __weak UIView *sg_host;              // SPTNowPlayingView
@@ -189,14 +191,15 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     CGRect area = SGRPlayerArtworkAreaIn(host), cover = SGRPlayerCoverFrameIn(host);
     if (CGRectIsNull(area) || CGRectIsNull(cover)) return l;
     CGRect row = untransformed(info, host), bar = untransformed(duration, host);
-    // The thumbnail takes the title's own leading edge, so the two line up down the page.
-    CGFloat leading = title ? CGRectGetMinX(untransformed(title, host)) : CGRectGetMinX(area) + SGRSideMargin;
+    // Standard 18pt left edge so the 58x58 thumbnail aligns cleanly with the collapsed title stack.
+    CGFloat leading = kTitleLeading;
     l.cover = cover;
     l.thumb = CGRectMake(leading, CGRectGetMinY(area) + kThumbTop, kThumbSide, kThumbSide);
     // Beside the thumbnail when the title can be moved clear of it, under it when it cannot be found.
     CGFloat top = title ? CGRectGetMidY(l.thumb) - row.size.height / 2 : CGRectGetMaxY(l.thumb) + SGRGrid;
     l.lift = top - CGRectGetMinY(row);
-    l.shift = title ? kThumbSide + kThumbGap : 0;
+    CGFloat baseTitleX = title ? CGRectGetMinX(untransformed(title, host)) : leading;
+    l.shift = title ? ((leading + kThumbSide + kThumbGap) - baseTitleX) : 0;
     CGFloat lines = MAX(CGRectGetMaxY(l.thumb), top + row.size.height) + kLyricsTop;
     l.stage = CGRectMake(CGRectGetMinX(area), lines, area.size.width, CGRectGetMinY(bar) - kLyricsBottom - lines);
     l.ok = l.stage.size.height > kLivingHeight / 2 && l.lift < 0;
@@ -220,14 +223,36 @@ static CGFloat trailingEdgeIn(UIView *info) {
     return limit;
 }
 
-// The title moved right by the thumbnail would run into the add button beside it, and it cannot simply
-// be narrowed: Spotify lays its marquee labels out with constraints, which put the width back the next
-// time anything in the row lays out -- and a long title, being a marquee, lays out often. A mask on the
-// element takes no part in that, so it holds between passes, and it fades the title out where Spotify's
-// own fade would have been rather than cutting it.
+// The title moved right by the thumbnail would run into the add button beside it. Capping it via a
+// priority-750 <= width constraint updates MarqueeLabel's real layout width without collapsing short
+// labels, so long titles start cleanly at x=0 with an initial pause before scrolling instead of clipping.
 static void clipTitle(UIView *element, CGFloat width) {
+    NSLayoutConstraint *maxW = objc_getAssociatedObject(element, &kTitleMaxWidthKey);
+    CGFloat clamped = MAX(100.0, width);
+    if (!maxW) {
+        maxW = [element.widthAnchor constraintLessThanOrEqualToConstant:clamped];
+        maxW.priority = UILayoutPriorityDefaultHigh;
+        objc_setAssociatedObject(element, &kTitleMaxWidthKey, maxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (fabs(maxW.constant - clamped) > 0.5) maxW.constant = clamped;
+    if (!maxW.active) maxW.active = YES;
+
+    NSNumber *prevRoom = objc_getAssociatedObject(element, &kTitleLastRoomKey);
+    if (!prevRoom || fabs(prevRoom.doubleValue - clamped) > 2.0) {
+        objc_setAssociatedObject(element, &kTitleLastRoomKey, @(clamped), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SGForEachView(element, ^(UIView *v) {
+            if ([NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) {
+                SGForEachView(v, ^(UIView *child) {
+                    [child.layer removeAllAnimations];
+                });
+                [v setNeedsLayout];
+                [v layoutIfNeeded];
+            }
+        });
+    }
+
     CGRect bounds = element.bounds;
-    if (width >= bounds.size.width - 0.5 || bounds.size.height < 1) {
+    if (clamped >= bounds.size.width - 0.5 || bounds.size.height < 1) {
         element.layer.mask = nil;
         return;
     }
@@ -239,13 +264,13 @@ static void clipTitle(UIView *element, CGFloat width) {
         mask.endPoint = CGPointMake(1, 0.5);
         element.layer.mask = mask;
     }
-    CGFloat fade = MIN(kTitleFade, width);
-    CGRect frame = CGRectMake(0, 0, MAX(0, width), bounds.size.height);
+    CGFloat fade = MIN(kTitleFade, clamped);
+    CGRect frame = CGRectMake(0, 0, MAX(0, clamped), bounds.size.height);
     if (CGRectEqualToRect(frame, mask.frame)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     mask.frame = frame;
-    mask.locations = @[@0, @(width > 0 ? (width - fade) / width : 0), @1];
+    mask.locations = @[@0, @(clamped > 0 ? (clamped - fade) / clamped : 0), @1];
     [CATransaction commit];
 }
 
@@ -255,19 +280,23 @@ static void placeTitleRow(SGRLyricsLayout l) {
     if (!info) return;
     [SGRowIn(info) layoutIfNeeded];
     BOOL open = isAnyOverlayOpen();
-    // When closed, lift the title/artist row gently (-8pt) for breathing room above the scrub bar.
-    CGFloat lift = open ? l.lift : -8.0, shift = open ? l.shift : 0;
+    UIView *title = sg_titleElement;
+    CGFloat closedShift = title ? (kTitleLeading - CGRectGetMinX(untransformed(title, info))) : 0;
+    // When closed, lift the title/artist row gently (-8pt) for breathing room above the scrub bar
+    // and ensure the title starts flush at the standard 18pt left margin with full width.
+    CGFloat lift = open ? l.lift : -8.0, shift = open ? l.shift : closedShift;
     CGAffineTransform rise = CGAffineTransformMakeTranslation(0, round(lift));
     if (!CGAffineTransformEqualToTransform(info.transform, rise)) info.transform = rise;
-    UIView *title = sg_titleElement;
     if (!title) return;
     CGAffineTransform slide = CGAffineTransformMakeTranslation(round(shift), 0);
     if (!CGAffineTransformEqualToTransform(title.transform, slide)) title.transform = slide;
-    // Only apply overlay-specific clipping while Lyrics/Queue is open; when closed, leave PlayerHeader.x's
-    // trailing truncation/mask intact so long titles never collide with the Liked checkmark button.
     if (open) {
         CGFloat room = trailingEdgeIn(info) - kTitleGap - (CGRectGetMinX(untransformed(title, info)) + shift);
         clipTitle(title, room);
+    } else {
+        NSLayoutConstraint *maxW = objc_getAssociatedObject(title, &kTitleMaxWidthKey);
+        if (maxW && maxW.active) maxW.active = NO;
+        objc_setAssociatedObject(title, &kTitleLastRoomKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
@@ -316,11 +345,17 @@ static CGAffineTransform thumbTransform(SGRLyricsLayout l) {
 }
 
 // The corners as they will be drawn: a radius under a scale is drawn scaled, so the thumbnail asks for
-// the radius it wants divided by the shrink, and the two ends of the animation are 12pt and 8pt corners.
+// the radius it wants divided by the shrink, and the two ends of the animation are 12pt and 11pt corners.
 static CGFloat thumbRadius(SGRLyricsLayout l, BOOL open) {
     if (!open) return SGRRadiusArtwork;
     CGFloat scale = l.cover.size.width > 0 ? l.thumb.size.width / l.cover.size.width : 1;
-    return scale > 0 ? SGRRadiusCover / scale : SGRRadiusArtwork;
+    return scale > 0 ? kThumbCorner / scale : SGRRadiusArtwork;
+}
+
+static void syncThumbPlate(SGRPlayerLyricsOverlay *overlay, SGRLyricsLayout l, BOOL open) {
+    SGRShadowPlate *plate = SGRShadowPlateIn(overlay.thumb, &kPlateKey);
+    plate.cornerRadius = thumbRadius(l, open);
+    plate.layer.shadowOpacity = open ? 0.34f : 0.45f;
 }
 
 static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
@@ -345,6 +380,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
 
     sg_mode = targetMode;
     SGRPlayerLyricsChanged();
+    [SGRPlayerField() setLyricsReadabilityActive:(targetMode == SGRPlayerOverlayLyrics) animated:animated];
 
     SGRPlayerLyricsOverlay *overlay = overlayIn(host);
     place(overlay, host, l);
@@ -356,6 +392,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         [overlay showMode:targetMode];
         overlay.thumb.transform = away;
         overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+        syncThumbPlate(overlay, l, YES);
         if (animated && !SGRReduceMotion()) {
             overlay.stage.alpha = 0;
             overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
@@ -384,6 +421,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     void (^move)(void) = ^{
         overlay.thumb.transform = willOpen ? away : CGAffineTransformIdentity;
         overlay.cover.layer.cornerRadius = thumbRadius(l, willOpen);
+        syncThumbPlate(overlay, l, willOpen);
         placeTitleRow(l);
         sg_floating.viewIfLoaded.alpha = 0;
     };
@@ -469,6 +507,7 @@ static void replace(void) {
     place(overlay, host, l);
     overlay.thumb.transform = thumbTransform(l);
     overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+    syncThumbPlate(overlay, l, YES);
     if (sg_mode == SGRPlayerOverlayLyrics) overlay.lyrics.frame = overlay.stage.bounds;
     else if (sg_mode == SGRPlayerOverlayQueue) overlay.queueView.frame = overlay.stage.bounds;
     SGRPlayerCoverList().alpha = 0;

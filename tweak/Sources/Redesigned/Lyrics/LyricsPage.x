@@ -75,6 +75,7 @@ static UIView *clearAncestors(UIView *view) {
             objc_setAssociatedObject(page, &kPageFluidKey, fluid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         fluid.hidden = NO;
+        [fluid setLyricsReadabilityActive:YES animated:(fluid.superview != nil)];
         fluid.motionHeld = SGPlayerState().isPaused;
         fluid.frame = page.bounds;
         if (fluid.superview != page) [page insertSubview:fluid atIndex:0];

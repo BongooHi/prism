@@ -2,6 +2,7 @@
 // Zero Liquid Glass on the badge itself; toggleable via SGRKeyAudioQualityPill. Tapping opens a
 // compact audio route sheet inspecting AVAudioSession.sharedInstance.currentRoute.
 #import <AVFoundation/AVFoundation.h>
+#import <objc/message.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -11,34 +12,105 @@
 
 #pragma mark - Quality & Route Introspection
 
+static NSString *formatKHzFromHz(NSInteger hz) {
+    if (hz <= 0) return nil;
+    if ((hz % 1000) == 0) return [NSString stringWithFormat:@"%ld kHz", (long)(hz / 1000)];
+    return [NSString stringWithFormat:@"%.1f kHz", hz / 1000.0];
+}
+
+static NSString *qualityLabelFromLevelString(NSString *levelStr, NSInteger sampleRateHz) {
+    if (![levelStr isKindOfClass:NSString.class] || !levelStr.length) return nil;
+    NSString *lower = levelStr.lowercaseString;
+    if ([lower isEqualToString:@"hifi24"] || [lower isEqualToString:@"hifi_24"]) {
+        NSString *khz = formatKHzFromHz(sampleRateHz);
+        return khz ? [NSString stringWithFormat:@"Hi-Res Lossless · %@ FLAC", khz] : @"Hi-Res Lossless · FLAC";
+    }
+    if ([lower isEqualToString:@"hifi"]) {
+        NSString *khz = formatKHzFromHz(sampleRateHz);
+        return khz ? [NSString stringWithFormat:@"Lossless · %@ FLAC", khz] : @"Lossless · FLAC";
+    }
+    if ([lower isEqualToString:@"very_high"] || [lower isEqualToString:@"veryhigh"]) return @"Very High · 320 kbps OGG";
+    if ([lower isEqualToString:@"high"]) return @"High · 160 kbps OGG";
+    if ([lower isEqualToString:@"normal"]) return @"Normal · 96 kbps OGG";
+    if ([lower isEqualToString:@"petrel"] || [lower isEqualToString:@"low"]) return @"Low · 24 kbps OGG";
+    return nil;
+}
+
 static NSString *activeQualityString(void) {
     SPTPlayerState *state = SGPlayerState();
-    NSDictionary<NSString *, NSString *> *meta = [state.track respondsToSelector:@selector(metadata)] ? state.track.metadata : nil;
-    NSString *format = meta[@"audio_format"] ?: meta[@"codec"] ?: @"";
-    NSString *lower = format.lowercaseString;
-    if ([lower containsString:@"flac"] || [lower containsString:@"lossless"] || [meta[@"is_lossless"] isEqualToString:@"true"]) {
-        double sr = AVAudioSession.sharedInstance.sampleRate;
-        if (sr >= 48000) return [NSString stringWithFormat:@"Lossless · %.0f kHz FLAC", sr / 1000.0];
-        return @"Lossless · FLAC";
-    }
-    NSInteger bitrate = meta[@"bitrate"].integerValue;
-    if (bitrate >= 300) return @"Very High · 320 kbps OGG";
-    if (bitrate >= 150) return @"High · 160 kbps OGG";
-    if (bitrate >= 90) return @"Normal · 96 kbps OGG";
-    if (bitrate > 0) return [NSString stringWithFormat:@"Low · %ld kbps OGG", (long)bitrate];
 
+    // 1. Authoritative live SPTPlaybackQuality reported on the active SPTPlayerState.
+    id pq = [state respondsToSelector:@selector(playbackQuality)]
+        ? ((id (*)(id, SEL))objc_msgSend)(state, @selector(playbackQuality)) : nil;
+    if (pq) {
+        NSInteger streamHz = [pq respondsToSelector:@selector(playingSampleRateHz)]
+            ? ((NSInteger (*)(id, SEL))objc_msgSend)(pq, @selector(playingSampleRateHz)) : 0;
+        NSDictionary *pqDict = [pq respondsToSelector:@selector(serializedDictionary)]
+            ? ((id (*)(id, SEL))objc_msgSend)(pq, @selector(serializedDictionary)) : nil;
+        if (streamHz <= 0 && [pqDict[@"playing_sample_rate_hz"] respondsToSelector:@selector(integerValue)]) {
+            streamHz = [pqDict[@"playing_sample_rate_hz"] integerValue];
+        }
+
+        NSString *levelStr = nil;
+        if ([pq respondsToSelector:@selector(bitrateLevel)] && [pq respondsToSelector:@selector(bitrateLevelToString:)]) {
+            NSUInteger lvl = ((NSUInteger (*)(id, SEL))objc_msgSend)(pq, @selector(bitrateLevel));
+            levelStr = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(pq, @selector(bitrateLevelToString:), lvl);
+        }
+        if ((!levelStr.length || [levelStr.lowercaseString containsString:@"unknown"]) &&
+            [pqDict[@"bitrate_level"] isKindOfClass:NSString.class]) {
+            levelStr = pqDict[@"bitrate_level"];
+        }
+
+        NSString *resolved = qualityLabelFromLevelString(levelStr, streamHz);
+        if (resolved) return resolved;
+
+        // Check if file_origin is local_file / hifi_status active
+        if ([pqDict[@"hifi_status"] isKindOfClass:NSString.class]) {
+            NSString *hs = [pqDict[@"hifi_status"] lowercaseString];
+            if ([hs containsString:@"hifi"] || [hs containsString:@"lossless"]) {
+                NSString *khz = formatKHzFromHz(streamHz);
+                return khz ? [NSString stringWithFormat:@"Lossless · %@ FLAC", khz] : @"Lossless · FLAC";
+            }
+        }
+    }
+
+    // 2. Track metadata inspection when playbackQuality is absent or unknown.
+    NSDictionary *meta = [state.track respondsToSelector:@selector(metadata)] ? state.track.metadata : nil;
+    if ([meta isKindOfClass:NSDictionary.class]) {
+        id fmtObj = meta[@"audio_format"] ?: meta[@"codec"];
+        NSString *format = [fmtObj isKindOfClass:NSString.class] ? (NSString *)fmtObj : @"";
+        NSString *lower = format.lowercaseString;
+        id losslessObj = meta[@"is_lossless"];
+        BOOL isLossless = [losslessObj isKindOfClass:NSString.class] && [losslessObj isEqualToString:@"true"];
+        if ([lower containsString:@"flac"] || [lower containsString:@"lossless"] || isLossless) {
+            double sr = AVAudioSession.sharedInstance.sampleRate;
+            NSString *khz = formatKHzFromHz((NSInteger)llround(sr));
+            return (sr >= 44100 && khz) ? [NSString stringWithFormat:@"Lossless · %@ FLAC", khz] : @"Lossless · FLAC";
+        }
+        id brObj = meta[@"bitrate"];
+        NSInteger bitrate = [brObj respondsToSelector:@selector(integerValue)] ? [brObj integerValue] : 0;
+        if (bitrate >= 300) return @"Very High · 320 kbps OGG";
+        if (bitrate >= 150) return @"High · 160 kbps OGG";
+        if (bitrate >= 90) return @"Normal · 96 kbps OGG";
+        if (bitrate > 0) return [NSString stringWithFormat:@"Low · %ld kbps OGG", (long)bitrate];
+        id localObj = meta[@"is_local"];
+        if ([localObj isKindOfClass:NSString.class] && [localObj isEqualToString:@"true"]) return @"Local File";
+    }
+
+    // 3. Explicit user streaming setting only if Spotify actually stored a tier (never fabricate 320 kbps).
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     id raw = [ud objectForKey:@"audio.play_bitrate_enumeration"]
           ?: [ud objectForKey:@"SPTAudioStreamingQuality"]
           ?: [ud objectForKey:@"com.spotify.streaming.quality"];
     if ([raw respondsToSelector:@selector(integerValue)]) {
         NSInteger tier = [raw integerValue];
-        if (tier >= 4) return @"Very High · 320 kbps OGG";
+        if (tier >= 5) return @"Lossless · FLAC";
+        if (tier == 4) return @"Very High · 320 kbps OGG";
         if (tier == 3) return @"High · 160 kbps OGG";
         if (tier == 2) return @"Normal · 96 kbps OGG";
         if (tier == 1) return @"Low · 24 kbps OGG";
     }
-    return @"Very High · 320 kbps OGG";
+    return state.track ? @"Active Stream" : @"Audio Output";
 }
 
 static NSString *symbolForPortType(AVAudioSessionPort portType) {
@@ -55,13 +127,13 @@ static NSString *symbolForPortType(AVAudioSessionPort portType) {
 
 static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
     AVAudioSessionPort type = port.portType;
-    if ([type isEqualToString:AVAudioSessionPortBluetoothA2DP]) return @"Bluetooth · AAC / SBC";
+    if ([type isEqualToString:AVAudioSessionPortBluetoothA2DP]) return @"Bluetooth · A2DP";
     if ([type isEqualToString:AVAudioSessionPortBluetoothLE]) return @"Bluetooth LE Audio";
-    if ([type isEqualToString:AVAudioSessionPortBluetoothHFP]) return @"Bluetooth Hands-Free";
-    if ([type isEqualToString:AVAudioSessionPortUSBAudio]) return @"Wired USB DAC";
-    if ([type isEqualToString:AVAudioSessionPortHeadphones]) return @"Wired 3.5mm / DAC";
+    if ([type isEqualToString:AVAudioSessionPortBluetoothHFP]) return @"Bluetooth · HFP";
+    if ([type isEqualToString:AVAudioSessionPortUSBAudio]) return @"USB Audio";
+    if ([type isEqualToString:AVAudioSessionPortHeadphones]) return @"Wired Headphones";
     if ([type isEqualToString:AVAudioSessionPortAirPlay]) return @"AirPlay";
-    if ([type isEqualToString:AVAudioSessionPortCarAudio]) return @"CarPlay Audio";
+    if ([type isEqualToString:AVAudioSessionPortCarAudio]) return @"CarPlay";
     if ([type isEqualToString:AVAudioSessionPortBuiltInSpeaker]) return @"Built-in Speaker";
     if ([type isEqualToString:AVAudioSessionPortBuiltInReceiver]) return @"Built-in Receiver";
     return type ?: @"Audio Output";
@@ -69,7 +141,7 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 
 #pragma mark - Compact Route Sheet
 
-@interface SGRAudioRoutePopover : UIViewController
+@interface SGRAudioRoutePopover : UIViewController <SGPlayerStateObserver>
 @end
 
 @implementation SGRAudioRoutePopover {
@@ -114,8 +186,15 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
     _channelsValue = [self addSpecRow:@"Channels" atY:160];
     _latencyValue = [self addSpecRow:@"I/O Buffer" atY:194];
 
+    SGAddPlayerStateObserver(self);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshRoute)
                                                name:AVAudioSessionRouteChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshRoute)
+                                               name:AVAudioSessionMediaServicesWereResetNotification object:nil];
+    [self refreshRoute];
+}
+
+- (void)playerStateDidChange:(SPTPlayerState *)state {
     [self refreshRoute];
 }
 
@@ -149,11 +228,14 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 
     _qualityValue.text = activeQualityString();
     double sr = session.sampleRate;
-    _sampleRateValue.text = sr > 0 ? [NSString stringWithFormat:@"%.1f kHz", sr / 1000.0] : @"48.0 kHz";
-    NSInteger ch = MAX(1, session.outputNumberOfChannels);
-    _channelsValue.text = ch == 2 ? @"Stereo · 2 ch" : [NSString stringWithFormat:@"%ld ch", (long)ch];
+    _sampleRateValue.text = sr > 0 ? [NSString stringWithFormat:@"%.1f kHz", sr / 1000.0] : @"Unavailable";
+    NSInteger ch = session.outputNumberOfChannels;
+    if (ch == 2) _channelsValue.text = @"Stereo · 2 ch";
+    else if (ch == 1) _channelsValue.text = @"Mono · 1 ch";
+    else if (ch > 0) _channelsValue.text = [NSString stringWithFormat:@"%ld ch", (long)ch];
+    else _channelsValue.text = @"Unavailable";
     double bufMs = session.IOBufferDuration * 1000.0;
-    _latencyValue.text = bufMs > 0 ? [NSString stringWithFormat:@"%.1f ms", bufMs] : @"—";
+    _latencyValue.text = bufMs > 0 ? [NSString stringWithFormat:@"%.1f ms", bufMs] : @"Unavailable";
 }
 
 - (void)viewDidLayoutSubviews {

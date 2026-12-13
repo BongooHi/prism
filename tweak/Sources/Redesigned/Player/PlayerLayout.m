@@ -37,27 +37,50 @@ NSString *SGRArtworkLayoutSummary(void) {
 
 // Draws `text` cleanly along a circular arc centered at `center` with radius `radius`.
 // `topArc == YES` curves upright across the top half; `NO` curves upright across the bottom half.
+// Dynamically scales font point size & tracking so the text always stays within `maxArcRadians`
+// (and never exceeds 330° total circumference), preventing character or opposing-ring overlap.
 static void drawCurvedText(CGContextRef ctx, NSString *text, CGPoint center, CGFloat radius,
                            UIFont *font, UIColor *color, BOOL topArc, CGFloat maxArcRadians) {
     if (!text.length || radius < 10) return;
-    NSDictionary *attrs = @{NSFontAttributeName: font, NSForegroundColorAttributeName: color};
+    CGFloat maxAllowed = MIN(maxArcRadians, (330.0 * M_PI / 180.0));
+    if (maxAllowed <= 0.05) return;
+
+    UIFont *activeFont = font;
+    CGFloat tracking = activeFont.pointSize * 0.14;
+    NSDictionary *attrs = @{NSFontAttributeName: activeFont, NSForegroundColorAttributeName: color};
     NSUInteger len = text.length;
     NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:len];
     CGFloat totalW = 0;
-    CGFloat tracking = font.pointSize * 0.14;
     for (NSUInteger i = 0; i < len; i++) {
         NSString *ch = [text substringWithRange:NSMakeRange(i, 1)];
-        CGFloat cw = [ch sizeWithAttributes:attrs].width + tracking;
+        CGFloat cw = [ch sizeWithAttributes:attrs].width + (i + 1 < len ? tracking : 0);
         [widths addObject:@(cw)];
         totalW += cw;
     }
     if (totalW <= 0) return;
 
     CGFloat totalAngle = totalW / radius;
-    CGFloat scale = 1.0;
-    if (totalAngle > maxArcRadians) {
-        scale = maxArcRadians / totalAngle;
-        totalAngle = maxArcRadians;
+    if (totalAngle > maxAllowed) {
+        CGFloat fitScale = maxAllowed / totalAngle;
+        CGFloat scaledPt = MAX(3.2, font.pointSize * fitScale);
+        activeFont = [font fontWithSize:scaledPt];
+        tracking = activeFont.pointSize * 0.09;
+        attrs = @{NSFontAttributeName: activeFont, NSForegroundColorAttributeName: color};
+        [widths removeAllObjects];
+        totalW = 0;
+        for (NSUInteger i = 0; i < len; i++) {
+            NSString *ch = [text substringWithRange:NSMakeRange(i, 1)];
+            CGFloat cw = [ch sizeWithAttributes:attrs].width + (i + 1 < len ? tracking : 0);
+            [widths addObject:@(cw)];
+            totalW += cw;
+        }
+        totalAngle = totalW / radius;
+    }
+
+    CGFloat advanceScale = 1.0;
+    if (totalAngle > maxAllowed) {
+        advanceScale = maxAllowed / totalAngle;
+        totalAngle = maxAllowed;
     }
 
     CGFloat midAngle = topArc ? -M_PI_2 : M_PI_2;
@@ -65,7 +88,7 @@ static void drawCurvedText(CGContextRef ctx, NSString *text, CGPoint center, CGF
 
     for (NSUInteger i = 0; i < len; i++) {
         NSString *ch = [text substringWithRange:NSMakeRange(i, 1)];
-        CGFloat cw = widths[i].doubleValue * scale;
+        CGFloat cw = widths[i].doubleValue * advanceScale;
         CGFloat charAngle = cw / radius;
         CGFloat a = topArc ? (cursor + charAngle / 2.0) : (cursor - charAngle / 2.0);
         CGSize glyphSz = [ch sizeWithAttributes:attrs];
@@ -283,13 +306,14 @@ UIImage *SGRRenderDetailedDiscImage(SGRArtworkDiscStyle style, CGFloat diameter,
             drawCurvedText(ctx, cleanTitle, center, textRadius, titleFont, primaryTextColor, YES, M_PI * 0.82);
             drawCurvedText(ctx, cleanArtist, center, textRadius, artistFont, secondaryTextColor, NO, M_PI * 0.78);
 
-            // Micro technical rim markings on the inner data ring
+            // Micro technical rim markings on the inner data ring — combined arc clamped <= 327° (<= 330°)
+            // so top & bottom arcs keep a generous clean gap on both left and right sides.
             if (d >= 120 && style != SGRArtworkDiscVinyl) {
-                UIFont *specFont = [UIFont monospacedSystemFontOfSize:MAX(4.5, d * 0.029) weight:UIFontWeightMedium];
+                UIFont *specFont = [UIFont monospacedSystemFontOfSize:MAX(4.2, d * 0.026) weight:UIFontWeightMedium];
                 drawCurvedText(ctx, @"COMPACT DISC · DIGITAL AUDIO · STEREO · 44.1 KHZ",
-                               center, d * 0.308, specFont, secondaryTextColor, YES, M_PI * 1.15);
+                               center, d * 0.308, specFont, secondaryTextColor, YES, 172.0 * M_PI / 180.0);
                 drawCurvedText(ctx, @"PRISM OPTICAL MASTER · ALL RIGHTS RESERVED",
-                               center, d * 0.308, specFont, secondaryTextColor, NO, M_PI * 1.05);
+                               center, d * 0.308, specFont, secondaryTextColor, NO, 155.0 * M_PI / 180.0);
             }
         }
 

@@ -32,7 +32,7 @@ typedef struct {
     float brightness;
     float crossfade;
     float aspect;
-    float padding0;
+    float lyricsDim;
     float padding1;
     float padding2;
     simd_float4 prevColors[4];
@@ -739,6 +739,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
 @implementation SGRFluidArtworkView {
     SGRFluidMetalContext *_ctx;
     MTKView *_mtkView;
+    UIView *_lyricsScrim;
     SGRFluidPaletteColors _prevPalette;
     SGRFluidPaletteColors _currPalette;
     UIImage *_image;
@@ -747,6 +748,9 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     CFTimeInterval _driftTime;
     CFTimeInterval _lastFrameTime;
     float _crossfadeProgress;
+    float _lyricsDimFactor;
+    float _targetLyricsDim;
+    BOOL _lyricsDimAnimating;
     BOOL _crossfading;
     BOOL _drifting;
     BOOL _observedArtwork;
@@ -786,6 +790,13 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
         _mtkView.paused = NO;
         [self addSubview:_mtkView];
     }
+
+    _lyricsScrim = [[UIView alloc] initWithFrame:self.bounds];
+    _lyricsScrim.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.36];
+    _lyricsScrim.alpha = 0.0;
+    _lyricsScrim.userInteractionEnabled = NO;
+    _lyricsScrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self addSubview:_lyricsScrim];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,
@@ -834,6 +845,32 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
 - (void)setActivePreferredFPS:(NSInteger)activePreferredFPS {
     _activePreferredFPS = MAX(15, MIN(60, activePreferredFPS));
     [self updateRenderState];
+}
+
+- (void)setLyricsReadabilityActive:(BOOL)lyricsReadabilityActive {
+    [self setLyricsReadabilityActive:lyricsReadabilityActive animated:NO];
+}
+
+- (void)setLyricsReadabilityActive:(BOOL)active animated:(BOOL)animated {
+    if (_lyricsReadabilityActive == active) return;
+    _lyricsReadabilityActive = active;
+    _targetLyricsDim = active ? 1.0f : 0.0f;
+
+    BOOL shouldAnimate = animated && self.window != nil && !SGRReduceMotion();
+    if (shouldAnimate) {
+        _lyricsDimAnimating = YES;
+        _lastFrameTime = 0;
+        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self->_lyricsScrim.alpha = active ? 1.0 : 0.0;
+        } completion:nil];
+    } else {
+        [_lyricsScrim.layer removeAllAnimations];
+        _lyricsScrim.alpha = active ? 1.0 : 0.0;
+        _lyricsDimFactor = _targetLyricsDim;
+        _lyricsDimAnimating = NO;
+    }
+    [self updateRenderState];
+    [self requestSingleFrame];
 }
 
 - (void)setTracksNowPlayingArtwork:(BOOL)tracksNowPlayingArtwork {
@@ -906,6 +943,9 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (!_mtkView) return;
+    if (!CGRectEqualToRect(_lyricsScrim.frame, self.bounds)) {
+        _lyricsScrim.frame = self.bounds;
+    }
     _mtkView.contentScaleFactor = 1.0;
     if (!CGRectEqualToRect(_mtkView.frame, self.bounds)) {
         _mtkView.frame = self.bounds;
@@ -929,7 +969,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     if (shouldDrift && !_drifting) _lastFrameTime = 0;
     _drifting = shouldDrift;
 
-    BOOL shouldTick = visible && front && (_drifting || _crossfading);
+    BOOL shouldTick = visible && front && (_drifting || _crossfading || _lyricsDimAnimating);
     if (!shouldTick && !_mtkView.paused) {
         _lastFrameTime = 0;
     }
@@ -1011,6 +1051,20 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
         _driftTime += dt * (double)fmaxf(0.10f, _params.speed);
     }
 
+    if (_lyricsDimAnimating) {
+        float step = (float)(dt / 0.28);
+        if (_targetLyricsDim > _lyricsDimFactor) {
+            _lyricsDimFactor = fminf(_targetLyricsDim, _lyricsDimFactor + step);
+        } else {
+            _lyricsDimFactor = fmaxf(_targetLyricsDim, _lyricsDimFactor - step);
+        }
+        if (fabsf(_lyricsDimFactor - _targetLyricsDim) < 0.005f) {
+            _lyricsDimFactor = _targetLyricsDim;
+            _lyricsDimAnimating = NO;
+            [self updateRenderState];
+        }
+    }
+
     if (_crossfading) {
         _crossfadeProgress += (float)(dt / kCrossfadeDuration);
         if (_crossfadeProgress >= 1.0f) {
@@ -1039,6 +1093,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
         .brightness = _params.brightness,
         .crossfade = cf,
         .aspect = aspect,
+        .lyricsDim = _lyricsDimFactor,
     };
     for (int i = 0; i < 4; i++) {
         u.prevColors[i] = _prevPalette.colors[i];

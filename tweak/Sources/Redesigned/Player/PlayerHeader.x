@@ -7,13 +7,42 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey;
 static __weak UIView *sg_nativeMoreButton;
 
+static void enforceZeroWidth(UIView *view) {
+    if (!view) return;
+    NSLayoutConstraint *zw = objc_getAssociatedObject(view, &kZeroWidthKey);
+    if (!zw) {
+        zw = [view.widthAnchor constraintEqualToConstant:0];
+        zw.priority = UILayoutPriorityRequired - 1;
+        objc_setAssociatedObject(view, &kZeroWidthKey, zw, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!zw.active) zw.active = YES;
+}
+
+static void resetMarqueeIfNeeded(UIView *element, CGFloat room, BOOL open) {
+    NSNumber *prevRoom = objc_getAssociatedObject(element, &kLastRoomKey);
+    NSNumber *prevOpen = objc_getAssociatedObject(element, &kLastOpenKey);
+    BOOL changed = !prevRoom || fabs(prevRoom.doubleValue - room) > 2.0 || (prevOpen && prevOpen.boolValue != open);
+    objc_setAssociatedObject(element, &kLastRoomKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(element, &kLastOpenKey, @(open), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!changed) return;
+    SGForEachView(element, ^(UIView *v) {
+        if ([NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) {
+            SGForEachView(v, ^(UIView *child) {
+                [child.layer removeAllAnimations];
+            });
+            [v setNeedsLayout];
+            [v layoutIfNeeded];
+        }
+    });
+}
+
 // Clip Spotify's marquee title/artist element cleanly with a right-edge fade 12pt before the Liked
-// checkmark button — never adding Auto Layout width constraints (which collapse Spotify's MarqueeLabel).
+// checkmark button — capping `element` via a <= constraint at priority 750 so MarqueeLabel knows its
+// true visible width, starts at x=0 with an initial pause, and never collapses short titles.
 static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
-    if (SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) return;
     UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleLabelKey);
     if (!label) return;
     UIView *element = nil;
@@ -21,9 +50,27 @@ static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
         if ([v.superview isKindOfClass:UIStackView.class]) { element = v; break; }
     }
     if (!element || element.bounds.size.height < 1) return;
+
+    BOOL open = SGRPlayerLyricsOpen() || SGRPlayerQueueOpen();
+    NSLayoutConstraint *maxW = objc_getAssociatedObject(element, &kMaxWidthKey);
+    if (open) {
+        if (maxW && maxW.active) maxW.active = NO;
+        return;
+    }
+
     CGRect elemFrame = SGFrameIn(element, host);
     CGFloat elemLeft = elemFrame.origin.x - element.transform.tx;
-    CGFloat allowed = MAX(100.0, rightLimit - 12.0 - elemLeft);
+    CGFloat allowed = MAX(120.0, rightLimit - 12.0 - elemLeft);
+    if (!maxW) {
+        maxW = [element.widthAnchor constraintLessThanOrEqualToConstant:allowed];
+        maxW.priority = UILayoutPriorityDefaultHigh;
+        objc_setAssociatedObject(element, &kMaxWidthKey, maxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (fabs(maxW.constant - allowed) > 0.5) maxW.constant = allowed;
+    if (!maxW.active) maxW.active = YES;
+
+    resetMarqueeIfNeeded(element, allowed, NO);
+
     if (allowed >= element.bounds.size.width - 0.5) {
         element.layer.mask = nil;
         return;
@@ -127,12 +174,20 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
 
     CGFloat side = 32.0;
     CGFloat trailingMargin = 18.0;
+    CGFloat leadingMargin = 18.0;
     CGRect btnFrame = CGRectMake(host.bounds.size.width - trailingMargin - side,
                                  round((host.bounds.size.height - side) / 2.0),
                                  side, side);
     if (!CGRectEqualToRect(moreBtn.frame, btnFrame)) moreBtn.frame = btnFrame;
 
-    // Nudge Spotify's Add / Save (✓ / +) button cleanly to the left of our moved ⋯ button.
+    UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleLabelKey);
+    UIView *titleElement = nil;
+    for (UIView *v = label; v && v != host; v = v.superview) {
+        if ([v.superview isKindOfClass:UIStackView.class]) { titleElement = v; break; }
+    }
+    UIStackView *row = [titleElement.superview isKindOfClass:UIStackView.class] ? (UIStackView *)titleElement.superview : nil;
+
+    // Locate Spotify's Add / Save (✓ / +) button and Smart Shuffle exclude/dismiss (×) button.
     UIView *add = SGRFindByIdentifier(host, @"now-playing-add-to-button*", &kAddKey);
     if (!add) {
         __block UIView *found = nil;
@@ -145,15 +200,58 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
         });
         add = found;
     }
-    CGFloat rightLimit = CGRectGetMinX(btnFrame);
-    if (add && add != moreBtn) {
-        UIView *arranged = add;
-        for (UIView *v = add; v && v != host; v = v.superview) {
-            if ([v.superview isKindOfClass:UIStackView.class]) { arranged = v; break; }
+    UIView *addArranged = nil;
+    for (UIView *v = add; v && v != host; v = v.superview) {
+        if ([v.superview isKindOfClass:UIStackView.class]) { addArranged = v; break; }
+    }
+
+    // Suppress Spotify's Smart Shuffle / recommended exclude (×) button & collapse dead leading space
+    // (such as hidden inline mini-cover containers) so +/⋯ never overlap and lyrics-off uses 18pt left margin.
+    if (row) {
+        NSUInteger titleIdx = titleElement ? [row.arrangedSubviews indexOfObject:titleElement] : NSNotFound;
+        NSUInteger idx = 0;
+        for (UIView *sub in row.arrangedSubviews) {
+            if (sub == titleElement || sub == addArranged || sub == moreBtn) {
+                idx++;
+                continue;
+            }
+            if (titleIdx != NSNotFound && idx < titleIdx) {
+                // Leading view before title (e.g., Spotify coverArtView) -> vanish & collapse to 0pt
+                SGRPlayerVanish(sub);
+                enforceZeroWidth(sub);
+            } else {
+                // Any trailing control beside addButton (Smart Shuffle exclude/remove/ban × button) -> suppress
+                SGRPlayerVanish(sub);
+                enforceZeroWidth(sub);
+            }
+            idx++;
         }
-        CGAffineTransform nudge = CGAffineTransformMakeTranslation(-(side + 10.0), 0);
-        if (!CGAffineTransformEqualToTransform(arranged.transform, nudge)) arranged.transform = nudge;
-        rightLimit = MIN(rightLimit, SGFrameIn(arranged, host).origin.x);
+
+        // Pin stackView leading to 18pt and trailing to reserve 10pt + 32pt ⋯ + 18pt margin (= 60pt)
+        CGFloat wantTrail = trailingMargin + side + 10.0;
+        for (NSLayoutConstraint *c in host.constraints) {
+            if (c.firstItem == row && (c.firstAttribute == NSLayoutAttributeLeading || c.firstAttribute == NSLayoutAttributeLeft)) {
+                if (fabs(c.constant - leadingMargin) > 0.5) c.constant = leadingMargin;
+            } else if (c.secondItem == row && (c.secondAttribute == NSLayoutAttributeLeading || c.secondAttribute == NSLayoutAttributeLeft)) {
+                if (fabs(c.constant + leadingMargin) > 0.5) c.constant = -leadingMargin;
+            } else if (c.firstItem == row && (c.firstAttribute == NSLayoutAttributeTrailing || c.firstAttribute == NSLayoutAttributeRight)) {
+                if (fabs(c.constant + wantTrail) > 0.5) c.constant = -wantTrail;
+            } else if (c.secondItem == row && (c.secondAttribute == NSLayoutAttributeTrailing || c.secondAttribute == NSLayoutAttributeRight)) {
+                if (fabs(c.constant - wantTrail) > 0.5) c.constant = wantTrail;
+            }
+        }
+        [row layoutIfNeeded];
+    }
+
+    CGFloat rightLimit = CGRectGetMinX(btnFrame);
+    if (addArranged && addArranged != moreBtn) {
+        CGRect curAdd = SGFrameIn(addArranged, host);
+        CGRect rawAdd = CGRectOffset(curAdd, -addArranged.transform.tx, -addArranged.transform.ty);
+        CGFloat wantAddRight = CGRectGetMinX(btnFrame) - 10.0;
+        CGFloat deltaX = MIN(0.0, wantAddRight - CGRectGetMaxX(rawAdd));
+        CGAffineTransform nudge = (fabs(deltaX) > 0.5) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
+        if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
+        rightLimit = MIN(rightLimit, SGFrameIn(addArranged, host).origin.x);
     }
     clipTitleBeforeControls(host, rightLimit);
 }

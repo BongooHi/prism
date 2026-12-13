@@ -35,6 +35,7 @@ static NSDictionary *noActions(void) {
     CALayer *_solid;
     CAGradientLayer *_black;
     CALayer *_backdrop;
+    CALayer *_fallbackScrim;
     SGRFlowLayer *_flow;
     SGRFluidArtworkView *_fluid;
     BOOL _watching;
@@ -68,6 +69,12 @@ static NSDictionary *noActions(void) {
     _backdrop.contentsGravity = kCAGravityResize;
     _backdrop.hidden = YES;
     [self.layer addSublayer:_backdrop];
+
+    _fallbackScrim = [CALayer layer];
+    _fallbackScrim.actions = noActions();
+    _fallbackScrim.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.36].CGColor;
+    _fallbackScrim.opacity = 0.0f;
+    [self.layer addSublayer:_fallbackScrim];
     return self;
 }
 
@@ -104,6 +111,7 @@ static NSDictionary *noActions(void) {
     _black.locations = @[@(MIN(1, from / total)), @(MIN(1, to / total))];
     _backdrop.frame = CGRectMake(0, 0, bounds.size.width, [self backdropHeightNow]);
     _flow.frame = CGRectMake(0, 0, bounds.size.width, [self backdropHeightNow]);
+    _fallbackScrim.frame = painted;
     if (_fluid) _fluid.frame = CGRectMake(0, -bleed.top, bounds.size.width, MAX(bounds.size.height, [self backdropHeightNow]) + bleed.top);
     [CATransaction commit];
 }
@@ -118,10 +126,12 @@ static NSDictionary *noActions(void) {
             if (!_fluid) {
                 _fluid = [[SGRFluidArtworkView alloc] initWithFrame:self.bounds];
                 _fluid.motionHeld = _motionHeld;
+                [_fluid setLyricsReadabilityActive:_lyricsReadabilityActive animated:NO];
                 [self addSubview:_fluid];
             }
             _fluid.hidden = NO;
             _flow.hidden = YES;
+            _fallbackScrim.opacity = 0.0f;
             if (_image) [_fluid setArtwork:_image identity:_identity animated:NO];
         } else if (!_flow) {
             _flow = [SGRFlowLayer layer];
@@ -136,6 +146,7 @@ static NSDictionary *noActions(void) {
     } else {
         _flow.hidden = YES;
         _fluid.hidden = YES;
+        _fallbackScrim.opacity = _lyricsReadabilityActive ? 1.0f : 0.0f;
         if (_image && _showsBackdrop) {
             UIImage *img = _image;
             NSString *ident = _identity;
@@ -154,6 +165,37 @@ static NSDictionary *noActions(void) {
     _motionHeld = held;
     _fluid.motionHeld = held;
     [self updateMotion];
+}
+
+- (void)setLyricsReadabilityActive:(BOOL)lyricsReadabilityActive {
+    [self setLyricsReadabilityActive:lyricsReadabilityActive animated:NO];
+}
+
+- (void)setLyricsReadabilityActive:(BOOL)active animated:(BOOL)animated {
+    if (_lyricsReadabilityActive == active) return;
+    _lyricsReadabilityActive = active;
+    if (_fluid) [_fluid setLyricsReadabilityActive:active animated:animated];
+
+    BOOL useFallback = !(_flows && _fluid && !_fluid.hidden);
+    float targetOpacity = (useFallback && active) ? 1.0f : 0.0f;
+    if (animated && useFallback && self.window != nil && !SGRReduceMotion()) {
+        float from = ((CALayer *)(_fallbackScrim.presentationLayer ?: _fallbackScrim)).opacity;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _fallbackScrim.opacity = targetOpacity;
+        [CATransaction commit];
+        CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        anim.fromValue = @(from);
+        anim.toValue = @(targetOpacity);
+        anim.duration = 0.28;
+        anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [_fallbackScrim addAnimation:anim forKey:@"opacity"];
+    } else {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _fallbackScrim.opacity = targetOpacity;
+        [CATransaction commit];
+    }
 }
 
 - (void)watch {

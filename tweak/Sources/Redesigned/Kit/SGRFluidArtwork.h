@@ -66,6 +66,11 @@ NSString *SGRFluidSummary(void);
 // When YES, ignores power/thermal throttling so Settings preview cards and the Fine-tune banner stay live.
 @property (nonatomic) BOOL ignoresPowerThrottle;
 
+// When YES (inline or full-screen lyrics active), smoothly fades in a dark translucent scrim
+// (black 0.36 alpha) and caps peak luminance on bright album palettes while keeping dark covers rich.
+@property (nonatomic) BOOL lyricsReadabilityActive;
+- (void)setLyricsReadabilityActive:(BOOL)active animated:(BOOL)animated;
+
 // Crossfades (~0.6s) to the new artwork (or resets to the fallback palette when nil) when `animated` is YES.
 - (void)setArtwork:(UIImage *)image identity:(NSString *)identity animated:(BOOL)animated;
 @end

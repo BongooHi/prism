@@ -28,6 +28,9 @@ extern NSNotificationName const SGRFieldColorDidChangeNotification;
 @property (nonatomic) BOOL flows;
 // Held still by the owner (the player while playback is paused).
 @property (nonatomic) BOOL motionHeld;
+// When YES, engages lyrics contrast scrim + peak luminance cap on the underlying fluid field.
+@property (nonatomic) BOOL lyricsReadabilityActive;
+- (void)setLyricsReadabilityActive:(BOOL)active animated:(BOOL)animated;
 // The backdrop's height in points from the top of the bounds; 0 is the window's height.
 @property (nonatomic) CGFloat backdropHeight;
 // SGRNeutralField until a colour arrives.

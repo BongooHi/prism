@@ -11,7 +11,7 @@ struct SGRFluidUniforms {
     float brightness;
     float crossfade;
     float aspect;
-    float padding0;
+    float lyricsDim;
     float padding1;
     float padding2;
     float4 prevColors[4];
@@ -199,6 +199,18 @@ fragment float4 sgr_fluid_fragment(
     // Gentle highlight shoulder above 0.74 preserves midtone punch while keeping bright blobs smooth.
     float3 over = max(rgb - 0.74f, float3(0.0f));
     rgb = min(rgb, float3(0.74f)) + over / (1.0f + over * 1.15f);
+
+    // When lyrics are active, softly roll off peak brightness on bright album palettes
+    // so white lyrics remain high-contrast without darkening already dark covers.
+    if (u.lyricsDim > 0.001f) {
+        float postLuma = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+        float capLuma = 0.38f;
+        if (postLuma > capLuma) {
+            float compressed = capLuma + (postLuma - capLuma) * 0.28f;
+            float targetLuma = mix(postLuma, compressed, clamp(u.lyricsDim, 0.0f, 1.0f));
+            rgb *= targetLuma / max(postLuma, 1e-4f);
+        }
+    }
 
     // Subtle bottom readability shade.
     float shade = mix(1.0f, 0.86f, smoothstep(0.55f, 1.0f, uv.y));
