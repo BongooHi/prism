@@ -230,10 +230,6 @@ SGLyricsResult *SGLyricsResultFromSpicyDocument(SGSpicyLyricDocument *document) 
 
 #pragma mark - canonical priority waterfall & user order
 
-static NSArray<NSString *> *defaultWaterfallKeys(void) {
-    return @[@"local", @"unison", @"amll", @"spicy", @"binilyrics", @"musixmatch", @"netease", @"lrclib"];
-}
-
 NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void) {
     static NSArray<SGLyricsProvider *> *all;
     static dispatch_once_t once;

@@ -2042,7 +2042,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     private func scheduleIdleAutoSync() {
         autoResumeWorkItem?.cancel()
-        guard currentDocument?.syncType != .none else { return }
+        guard let doc = currentDocument, doc.syncType != SGSpicySyncType.none else { return }
         let item = DispatchWorkItem { [weak self] in
             self?.snapBackToSync()
         }
@@ -2058,13 +2058,13 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             isUserScrolling = true
             virtualizeVisibleLines(animatedStyle: true)
         }
-        if currentDocument?.syncType != .none {
+        if currentDocument?.syncType != SGSpicySyncType.none {
             setSyncPillVisible(true, animated: true)
         }
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if isUserScrolling || currentDocument?.syncType == .none {
+        if isUserScrolling || currentDocument?.syncType == SGSpicySyncType.none {
             virtualizeVisibleLines(animatedStyle: false)
         }
     }
