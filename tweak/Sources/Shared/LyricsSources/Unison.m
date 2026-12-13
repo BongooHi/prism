@@ -6,6 +6,7 @@
 // mod does none of it: it asks for lyrics and nothing else.
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
+#import "Shared/Lyrics/SGSpicyBridge.h"
 
 static NSString *const kAPI = @"https://unison.boidu.dev/lyrics";
 static const NSInteger kLengthSlack = 4;
@@ -42,22 +43,19 @@ SGLyricsAsk SGUnisonAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
             done(nil);
             return;
         }
-        NSArray<SGKaraokeLine *> *lines = SGTTMLLines(data[@"lyrics"]);
-        if (!lines) {
+        SGSpicyLyricDocument *doc = SGTTMLDocument(data[@"lyrics"], query.trackID, @"unison", @"Unison");
+        SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
+        if (!result) {
             done(nil);
             return;
         }
-        SGLyricsResult *result = [SGLyricsResult new];
-        result.synced = YES;
-        result.wordTimed = [data[@"syncType"] isEqual:@"richsync"];
-        result.karaokeLines = lines;
-        NSArray<NSNumber *> *starts;
-        NSArray<NSString *> *texts;
-        SGLyricsPageLines(lines, &starts, &texts);
-        result.starts = starts;
-        result.texts = texts;
+        if ([data[@"syncType"] isEqual:@"richsync"]) result.wordTimed = YES;
+        id contrib = data[@"contributor"] ?: data[@"author"];
+        if (!result.mapperCredit.length && [contrib isKindOfClass:NSString.class] && [contrib length]) {
+            result.mapperCredit = contrib;
+        }
         SGLog(@"unison: %@ by %@ has %lu %@ lines (%@ confidence)", query.title, query.artist,
-              (unsigned long)lines.count, result.wordTimed ? @"word timed" : @"line timed", data[@"confidence"]);
+              (unsigned long)result.karaokeLines.count, result.wordTimed ? @"word timed" : @"line timed", data[@"confidence"]);
         done(result);
     });
 };

@@ -111,6 +111,11 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
         SGLyricsResult *result = [SGLyricsResult new];
         result.wordTimed = result.synced = YES;
         result.karaokeLines = lines;
+        NSArray<NSNumber *> *starts = nil;
+        NSArray<NSString *> *texts = nil;
+        SGLyricsPageLines(lines, &starts, &texts);
+        result.starts = starts;
+        result.texts = texts;
         done(result);
     };
     NSString *lead = [query.artist componentsSeparatedByString:@" feat"].firstObject.lowercaseString;

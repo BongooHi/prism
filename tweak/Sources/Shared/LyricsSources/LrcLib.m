@@ -8,6 +8,7 @@
 // clients say who they are, and the mod does.
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
+#import "Shared/Lyrics/SGSpicyBridge.h"
 
 static NSString *const kGet = @"https://lrclib.net/api/get";
 static NSString *const kSearch = @"https://lrclib.net/api/search";
@@ -64,12 +65,18 @@ static NSArray<SGKaraokeLine *> *linesFromLRC(NSString *lrc) {
     return SGKaraokeEstimatedLines(starts, texts);
 }
 
-static SGLyricsResult *resultFrom(NSDictionary *record) {
+static SGLyricsResult *resultFrom(NSDictionary *record, NSString *trackID) {
     if (![record isKindOfClass:NSDictionary.class]) return nil;
     SGLyricsResult *result = [SGLyricsResult new];
     result.instrumental = [record[@"instrumental"] boolValue];
     if (result.instrumental) return result;
     id synced = record[@"syncedLyrics"], plain = record[@"plainLyrics"];
+    NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
+    if ([synced isKindOfClass:NSString.class] && [synced length]) {
+        SGSpicyLyricDocument *doc = [SGSpicyLyricsParser parseLRC:synced trackURI:trackURI sourceId:@"lrclib" sourceName:@"LRCLIB"];
+        SGLyricsResult *parsed = SGLyricsResultFromSpicyDocument(doc);
+        if (parsed) return parsed;
+    }
     NSArray<SGKaraokeLine *> *lines = [synced isKindOfClass:NSString.class] ? linesFromLRC(synced) : nil;
     if (lines) {
         result.synced = YES;
@@ -139,7 +146,7 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
     void (^bySearch)(void) = ^{
         SGLyricsGetJSON(SGLyricsURL(kSearch, search), headers(), ^(id found) {
             NSDictionary *record = bestOf(found, query.seconds);
-            SGLyricsResult *result = resultFrom(record);
+            SGLyricsResult *result = resultFrom(record, query.trackID);
             SGLog(@"lrclib: search for %@ by %@ gave %@", query.title, query.artist,
                   !result ? @"nothing" : result.instrumental ? @"an instrumental"
                   : result.synced ? [NSString stringWithFormat:@"%lu timed lines", (unsigned long)result.karaokeLines.count]
@@ -156,7 +163,7 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
     NSMutableDictionary<NSString *, NSString *> *exact = [search mutableCopy];
     exact[@"duration"] = @(query.seconds).stringValue;
     SGLyricsGetJSON(SGLyricsURL(kGet, exact), headers(), ^(id record) {
-        SGLyricsResult *result = resultFrom(record);
+        SGLyricsResult *result = resultFrom(record, query.trackID);
         if (!result) {
             bySearch();
             return;

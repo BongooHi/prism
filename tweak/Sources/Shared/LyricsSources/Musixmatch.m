@@ -248,10 +248,11 @@ static void finish(NSString *trackID, SGLyricsResult *lyrics, BOOL answered) {
 static SGLyricsResult *withTrack(SGLyricsResult *lyrics, id track) {
     if (![track isKindOfClass:NSDictionary.class]) return lyrics;
     SGLyricsResult *result = lyrics ?: [SGLyricsResult new];
-    id title = track[@"track_name"], artist = track[@"artist_name"], album = track[@"album_name"];
+    id title = track[@"track_name"], artist = track[@"artist_name"], album = track[@"album_name"], isrc = track[@"track_isrc"];
     if ([title isKindOfClass:NSString.class]) result.title = title;
     if ([artist isKindOfClass:NSString.class]) result.artist = artist;
     if ([album isKindOfClass:NSString.class]) result.album = album;
+    if ([isrc isKindOfClass:NSString.class]) result.isrc = isrc;
     result.seconds = [track[@"track_length"] integerValue];
     result.instrumental = truthy(track[@"instrumental"]);
     return result;

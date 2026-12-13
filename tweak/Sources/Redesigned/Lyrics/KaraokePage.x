@@ -1,21 +1,22 @@
-// The karaoke view goes over the lyrics part of the full screen lyrics page (trees/lyrics.txt:
-// Lyrics_FullscreenElementPageImpl.LyricsView, between the header and the controls), so Spotify's
-// header, close button and controls stay working. It is laid over rather than swapped in: Spotify's
-// list keeps running underneath and comes back the moment a track has no synced lyrics.
+// Mounts the native Swift Spicy Lyrics renderer (SGRSpicyLyricsView) over the lyrics stage of
+// Spotify's full-screen lyrics page (Lyrics_FullscreenElementPageImpl.LyricsView), right over
+// LyricsPage.x's SGRFluidArtworkView + Liquid Glass backdrop, keeping Spotify's top header,
+// close button, and bottom playback controls working untouched.
 #import "Core/SGCore.h"
-#import "SGRKaraokeView.h"
+#import "SGRSpicyLyricsHost.h"
+#import "Shared/Lyrics/Lyrics.h"
 
-static char kKaraokeKey;
+static char kSpicyLyricsViewKey;
 
 %hook _TtC32Lyrics_FullscreenElementPageImpl10LyricsView
 - (void)layoutSubviews {
     %orig;
     UIView *host = (UIView *)self;
-    SGRKaraokeView *view = objc_getAssociatedObject(host, &kKaraokeKey);
+    SGRSpicyLyricsView *view = objc_getAssociatedObject(host, &kSpicyLyricsViewKey);
     if (!view) {
-        SGLog(@"karaoke: page opened, playing %@", SGKaraokePlayingTrack());
-        view = [[SGRKaraokeView alloc] initWithFrame:host.bounds];
-        objc_setAssociatedObject(host, &kKaraokeKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SGLog(@"spicy-lyrics: fullscreen page opened, playing %@", SGKaraokePlayingTrack());
+        view = SGRCreateSpicyLyricsView(host.bounds);
+        objc_setAssociatedObject(host, &kSpicyLyricsViewKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (view.superview == host) [host bringSubviewToFront:view];
     else [host addSubview:view];

@@ -210,11 +210,16 @@ NSString *SGCacheFormattedDiskUsage(void) {
     return [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile];
 }
 
+NSNotificationName const SGCacheWillClearNotification = @"spotifyglass.cache.willClear";
+NSNotificationName const SGCacheDidClearNotification = @"spotifyglass.cache.didClear";
+
 void SGCacheClearAll(void) {
+    [NSNotificationCenter.defaultCenter postNotificationName:SGCacheWillClearNotification object:nil];
     [dataCache() removeAllObjects];
     [objectCache() removeAllObjects];
     dispatch_sync(ioQueue(), ^{
         [NSFileManager.defaultManager removeItemAtPath:cacheRoot() error:nil];
     });
+    [NSNotificationCenter.defaultCenter postNotificationName:SGCacheDidClearNotification object:nil];
     SGLog(@"cache: cleared memory and disk cache");
 }

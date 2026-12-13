@@ -6,6 +6,7 @@
 // hands the lines over.
 #import "Core/SGCore.h"
 #import "Lyrics.h"
+#import "SGSpicyBridge.h"
 #import "Shared/LockScreenLyrics/LockScreenLyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Headers/SPTPlayer.h"
@@ -114,7 +115,15 @@ static void completed(NSURLSessionTask *task, NSError *error) {
     if (error || !track) return;
     NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesFromBody(body);
     SGLog(@"karaoke: lyrics for %@, %lu bytes, %lu synced lines", track, (unsigned long)body.length, (unsigned long)lines.count);
-    if (lines) SGKaraokeKeepLines(track, lines);
+    if (lines) {
+        SGKaraokeKeepLines(track, lines);
+        SGSpicyLyricDocument *doc = SGSpicyDocumentFromKaraokeLines(track, lines, @"spotify", @"Spotify", nil);
+        if (doc) {
+            SGSpicyKeepDocument(track, doc);
+            SGLyricsSetCredit(track, @"Spotify");
+            SGLyricsSetAttribution(track, doc.attributionFooterText);
+        }
+    }
 }
 
 NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID) {
@@ -169,6 +178,11 @@ static void requestFromSpotify(NSString *trackID) {
             if (kept && SGKaraokeLinesTiming(kept) <= SGKaraokeLinesTiming(lines)) return;
             keep(trackID, lines);
             SGLyricsSetCredit(trackID, @"Spotify");
+            SGSpicyLyricDocument *spotifyDoc = SGSpicyDocumentFromKaraokeLines(trackID, lines, @"spotify", @"Spotify", nil);
+            if (spotifyDoc) {
+                SGSpicyKeepDocument(trackID, spotifyDoc);
+                SGLyricsSetAttribution(trackID, spotifyDoc.attributionFooterText);
+            }
         });
     }] resume];
 }
@@ -193,6 +207,11 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
         if (lyrics.karaokeLines) {
             keep(trackID, lyrics.karaokeLines);   // on the main queue, where the fetch answers
             SGLyricsSetCredit(trackID, lyrics.provider);
+            SGSpicyLyricDocument *doc = lyrics.spicyDocument ?: SGSpicyDocumentFromKaraokeLines(trackID, lyrics.karaokeLines, lyrics.providerKey ?: @"prism", lyrics.provider ?: @"Prism", lyrics.mapperCredit);
+            if (doc) {
+                SGSpicyKeepDocument(trackID, doc);
+                SGLyricsSetAttribution(trackID, doc.attributionFooterText);
+            }
             // Plain text is shown while Spotify is asked whether it has the song timed.
             if (SGKaraokeLinesTiming(lyrics.karaokeLines) != SGKaraokeTimingNone) return;
         }

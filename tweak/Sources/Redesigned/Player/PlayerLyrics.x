@@ -26,8 +26,9 @@
 // size cover, which a thumbnail would not match.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
-#import "Redesigned/Lyrics/SGRKaraokeView.h"
+#import "Redesigned/Lyrics/SGRSpicyLyricsHost.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/Lyrics/SGSpicyBridge.h"
 #import "Player.h"
 #import "PlayerQueue.h"
 
@@ -70,7 +71,7 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
 @property (nonatomic, readonly) UIView *thumb;       // the cover, at full size, moved by its transform
 @property (nonatomic, readonly) UIImageView *cover;
 @property (nonatomic, readonly) UIView *stage;       // holds either the lyrics view or inline queue view
-@property (nonatomic, readonly) SGRKaraokeView *lyrics;
+@property (nonatomic, readonly) SGRSpicyLyricsView *lyrics;
 @property (nonatomic, readonly) SGRInlineQueueView *queueView;
 - (void)showMode:(SGRPlayerOverlayMode)mode;
 @end
@@ -78,7 +79,7 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
 @implementation SGRPlayerLyricsOverlay {
     UIView *_thumb, *_stage;
     UIImageView *_cover;
-    SGRKaraokeView *_lyrics;
+    SGRSpicyLyricsView *_lyrics;
     SGRInlineQueueView *_queueView;
 }
 
@@ -117,9 +118,9 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
     return inRow == row ? nil : inRow;
 }
 
-- (SGRKaraokeView *)lyrics {
+- (SGRSpicyLyricsView *)lyrics {
     if (!_lyrics) {
-        _lyrics = [[SGRKaraokeView alloc] initWithFrame:_stage.bounds];
+        _lyrics = SGRCreateSpicyLyricsView(_stage.bounds);
         _lyrics.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     }
     if (_lyrics.superview != _stage) [_stage addSubview:_lyrics];

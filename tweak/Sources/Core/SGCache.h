@@ -20,6 +20,8 @@ void SGCacheWriteObject(NSString *space, NSString *key, id object, NSUInteger co
 void SGCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image));
 
 // Disk footprint under Library/Caches/com.prism.cache and cache purge for Battery & Performance.
+extern NSNotificationName const SGCacheWillClearNotification;
+extern NSNotificationName const SGCacheDidClearNotification;
 unsigned long long SGCacheDiskUsageBytes(void);
 NSString *SGCacheFormattedDiskUsage(void);
 void SGCacheClearAll(void);

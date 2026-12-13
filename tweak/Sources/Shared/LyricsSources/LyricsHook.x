@@ -4,6 +4,7 @@
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
 #import "Shared/Lyrics/Protobuf.h"
+#import "Shared/Lyrics/SGSpicyBridge.h"
 #import "Headers/SPTPlayer.h"
 #import <os/lock.h>
 
@@ -162,9 +163,19 @@ static NSData *decide(NSString *track, SGLyricsResult *chain, NSData *spotifyBod
     NSString *credit = chain.provider;
     if (chain.karaokeLines.count && (!spotifyLines || SGKaraokeLinesTiming(chain.karaokeLines) <= spotifyTiming)) {
         viewLines = chain.karaokeLines;
+        SGSpicyLyricDocument *doc = chain.spicyDocument ?: SGSpicyDocumentFromKaraokeLines(track, viewLines, chain.providerKey ?: @"prism", chain.provider ?: @"Prism", chain.mapperCredit);
+        if (doc) {
+            SGSpicyKeepDocument(track, doc);
+            SGLyricsSetAttribution(track, doc.attributionFooterText);
+        }
     } else if (spotifyLines) {
         viewLines = spotifyLines;
         credit = @"Spotify";
+        SGSpicyLyricDocument *spotifyDoc = SGSpicyDocumentFromKaraokeLines(track, spotifyLines, @"spotify", @"Spotify", nil);
+        if (spotifyDoc) {
+            SGSpicyKeepDocument(track, spotifyDoc);
+            SGLyricsSetAttribution(track, spotifyDoc.attributionFooterText);
+        }
     }
     if (viewLines) SGKaraokeKeepLines(track, viewLines);
     SGLyricsSetCredit(track, credit);
@@ -594,7 +605,7 @@ static void completed(id delegate, NSURLSession *session, NSURLSessionTask *task
     SGLyricsMigrateLegacyKeys();
     if (!SGLyricsEnabled()) return;
     %init(SGLyricsReplies);
-    BOOL everyTrack = SGFlag(SGKeyLyricsAllTracks, NO);
+    BOOL everyTrack = SGEnabled(SGKeyLyricsAllTracks);
     if (everyTrack) {
         // The generator gives a class that only inherits the method an override of its own, which would
         // put a second hook in front of NSURLSession's.

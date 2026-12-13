@@ -21,7 +21,9 @@ SG_METAL_SRC := Sources/Redesigned/Kit/SGRFluidArtwork.metal
 
 spotifyglass_FILES := $(shell find Sources -name '*.m' -o -name '*.x' -o -name '*.swift' | sort)
 spotifyglass_CFLAGS := -fobjc-arc -ISources -I$(SG_METAL_GEN) -DSG_VERSION=\"$(SG_VERSION)\"
+spotifyglass_SWIFTFLAGS := -DSG_SWIFT
 spotifyglass_FRAMEWORKS := UIKit QuartzCore UniformTypeIdentifiers MediaPlayer CoreImage AudioToolbox AVFoundation CoreHaptics Accelerate Metal MetalKit
+spotifyglass_LIBRARIES := sqlite3
 # Runtime swizzling instead of Substrate so the dylib has no extra dependency inside the IPA.
 spotifyglass_LOGOS_DEFAULT_GENERATOR := internal
 

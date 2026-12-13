@@ -1,4 +1,5 @@
 // Drag sources into the order they are asked; the ones below the line are off.
+// When all custom sources are toggled off, Prism falls back cleanly to native Spotify lyrics.
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
@@ -7,6 +8,7 @@
 typedef NS_ENUM(NSInteger, SGSourcesSection) {
     SGSourcesSectionOn = 0,
     SGSourcesSectionOff,
+    SGSourcesSectionOptions,
     SGSourcesSectionCount,
 };
 
@@ -14,7 +16,7 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
 @end
 
 @implementation SGSourcesPage {
-    NSMutableArray<NSString *> *_on;    // keys, in the order they are asked
+    NSMutableArray<NSString *> *_on;
     NSMutableArray<NSString *> *_off;
     UIView *_footer;
 }
@@ -40,10 +42,13 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self read];
+    // Ensure Documents/Lyrics exists so users can find it in Files / Filza right away.
+    SGLocalLyricsDirectories();
     self.tableView.editing = YES;
     self.tableView.allowsSelectionDuringEditing = YES;
-    _footer = SGNote(@"Asked top to bottom until one has word timing. Sources get only the track, never "
-                      "your account.");
+    _footer = SGNote(@"Asked top to bottom until one has syllable/word timing; turn all off to use native "
+                      "Spotify lyrics. Place custom .ttml files in Documents/Lyrics (named by Spotify track ID, "
+                      "ISRC, or \"Artist - Title.ttml\"). Sources receive only track metadata, never your account.");
     self.tableView.tableFooterView = _footer;
 }
 
@@ -66,16 +71,23 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
 }
 
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    if (section == SGSourcesSectionOptions) return 2;
     return (NSInteger)[self keysIn:section].count;
 }
 
 - (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
-    if (section == SGSourcesSectionOn) return SGSectionHeader(table, _on.count ? @"Asked in this order" : @"None on");
-    return _off.count ? SGSectionHeader(table, @"Off") : nil;
+    if (section == SGSourcesSectionOn) {
+        return SGSectionHeader(table, _on.count ? @"Priority waterfall" : @"None on (using Native Spotify)");
+    }
+    if (section == SGSourcesSectionOff) {
+        return _off.count ? SGSectionHeader(table, @"Off") : nil;
+    }
+    return SGSectionHeader(table, @"Advanced");
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
-    return section == SGSourcesSectionOn || _off.count ? SGSectionHeaderHeight : CGFLOAT_MIN;
+    if (section == SGSourcesSectionOff && !_off.count) return CGFLOAT_MIN;
+    return SGSectionHeaderHeight;
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForFooterInSection:(NSInteger)section {
@@ -83,11 +95,23 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
+    if (path.section == SGSourcesSectionOptions) {
+        UITableViewCell *cell = SGDequeueCell(table, @"opt");
+        if (path.row == 0) {
+            NSString *key = SGSpicyDeveloperAPIKey();
+            NSString *detail = key.length ? @"Configured (developers.spicylyrics.org)" : @"Optional — uses public Apple Music syllables when unset";
+            SGFillCell(cell, @"Spicy Developer API Key", detail, nil, @"key.fill");
+        } else {
+            SGFillCell(cell, @"Reset Default Waterfall", @"Local TTML -> Unison -> AMLL -> Spicy -> Bini -> MXM -> NetEase -> LRCLIB", nil, @"arrow.counterclockwise");
+        }
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
+
     UITableViewCell *cell = SGDequeueCell(table, @"source");
     SGLyricsProvider *provider = SGLyricsProviderFor([self keysIn:path.section][(NSUInteger)path.row]);
     BOOL on = path.section == SGSourcesSectionOn;
-    // The asked ones are numbered, so the order reads as an order rather than a list.
-    NSString *title = on ? [NSString stringWithFormat:@"%ld. %@", (long)path.row + 1, provider.name] : provider.name;
+    NSString *title = on ? [NSString stringWithFormat:@"%ld. %@", (long)path.row, provider.name] : provider.name;
     SGFillCell(cell, title, provider.detail, on ? nil : SGGrey(), on ? @"checkmark.circle.fill" : @"circle");
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
@@ -98,7 +122,7 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
 }
 
 - (BOOL)tableView:(UITableView *)table canEditRowAtIndexPath:(NSIndexPath *)path {
-    return YES;
+    return path.section != SGSourcesSectionOptions;
 }
 
 - (UITableViewCellEditingStyle)tableView:(UITableView *)table editingStyleForRowAtIndexPath:(NSIndexPath *)path {
@@ -109,8 +133,6 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
     return NO;
 }
 
-// Dragging stays inside the order; a source is switched on and off by tapping it, not by dropping
-// it into the other section, so an order is never lost to a stray drag.
 - (NSIndexPath *)tableView:(UITableView *)table targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)from toProposedIndexPath:(NSIndexPath *)to {
     return to.section == SGSourcesSectionOn ? to : from;
 }
@@ -120,15 +142,47 @@ typedef NS_ENUM(NSInteger, SGSourcesSection) {
     [_on removeObjectAtIndex:(NSUInteger)from.row];
     [_on insertObject:key atIndex:(NSUInteger)to.row];
     [self save];
-    [table reloadData];   // the numbers in front of the names have all moved
+    [table reloadData];
+}
+
+- (void)promptSpicyAPIKey {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Spicy Lyrics Developer API"
+        message:@"Optional: enter a sanctioned API key from developers.spicylyrics.org (sl_pk_… or sl_sk_…). Leave blank to use the public Apple Music syllable endpoint."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"sl_pk_...";
+        tf.text = SGSpicyDeveloperAPIKey() ?: @"";
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        SGSetSpicyDeveloperAPIKey(alert.textFields.firstObject.text);
+        [self.tableView reloadData];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [table deselectRowAtIndexPath:path animated:YES];
+    if (path.section == SGSourcesSectionOptions) {
+        if (path.row == 0) {
+            [self promptSpicyAPIKey];
+        } else {
+            NSMutableArray<NSString *> *defaults = [NSMutableArray array];
+            for (SGLyricsProvider *p in SGLyricsAllProviders()) [defaults addObject:p.key];
+            _on = defaults;
+            [_off removeAllObjects];
+            [self save];
+            [table reloadData];
+        }
+        return;
+    }
+
     NSString *key = [self keysIn:path.section][(NSUInteger)path.row];
     if (path.section == SGSourcesSectionOn) {
         [_on removeObject:key];
-        // Back to where it sits among the sources that are off, in the order they all come in.
         NSUInteger at = 0;
         for (SGLyricsProvider *provider in SGLyricsAllProviders()) {
             if ([provider.key isEqualToString:key]) break;

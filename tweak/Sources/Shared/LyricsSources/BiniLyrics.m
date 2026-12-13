@@ -4,6 +4,7 @@
 // and a link; the TTML itself is a second request, to a plain file host.
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
+#import "Shared/Lyrics/SGSpicyBridge.h"
 
 static NSString *const kAPI = @"https://lyrics-api.binimum.org/";
 // A recording is only taken when its length is this close to the track's, so the words fall on the
@@ -49,23 +50,16 @@ SGLyricsAsk SGBiniLyricsAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResul
             return;
         }
         SGLyricsGetText([NSURL URLWithString:found[@"lyricsUrl"]], ^(NSString *ttml) {
-            NSArray<SGKaraokeLine *> *lines = SGTTMLLines(ttml);
-            if (!lines) {
+            SGSpicyLyricDocument *doc = SGTTMLDocument(ttml, query.trackID, @"binilyrics", @"BiniLyrics");
+            SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
+            if (!result) {
                 SGLog(@"binilyrics: %@ gave nothing the page could show", found[@"lyricsUrl"]);
                 done(nil);
                 return;
             }
-            SGLyricsResult *result = [SGLyricsResult new];
-            result.synced = YES;
-            result.wordTimed = [found[@"timing_type"] isEqual:@"word"];
-            result.karaokeLines = lines;
-            NSArray<NSNumber *> *starts;
-            NSArray<NSString *> *texts;
-            SGLyricsPageLines(lines, &starts, &texts);
-            result.starts = starts;
-            result.texts = texts;
+            if ([found[@"timing_type"] isEqual:@"word"]) result.wordTimed = YES;
             SGLog(@"binilyrics: %@ by %@ has %lu %@ lines", query.title, query.artist,
-                  (unsigned long)lines.count, result.wordTimed ? @"word timed" : @"line timed");
+                  (unsigned long)result.karaokeLines.count, result.wordTimed ? @"word timed" : @"line timed");
             done(result);
         });
     });
