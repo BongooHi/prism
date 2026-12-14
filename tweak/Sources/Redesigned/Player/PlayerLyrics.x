@@ -38,7 +38,6 @@ static const CGFloat kThumbCorner = 11;        // 11pt continuous corner radius 
 static const CGFloat kTitleLeading = 18;       // standard 18pt left margin when inline lyrics/artwork are off
 static const CGFloat kThumbGap = 12;           // between the thumbnail and the title beside it
 static const CGFloat kTitleGap = 12;           // between the title and the controls at the trailing edge
-static const CGFloat kTitleFade = 14;          // over how much of its end a title too long to fit fades out
 static const CGFloat kThumbTop = 8;            // below the top of the artwork band
 static const CGFloat kLyricsTop = 20;          // between the title row and the first line
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
@@ -255,40 +254,13 @@ static void clipTitle(UIView *element, CGFloat width) {
     if (!maxW.active) maxW.active = YES;
 
     NSNumber *prevRoom = objc_getAssociatedObject(element, &kTitleLastRoomKey);
-    if (!prevRoom || fabs(prevRoom.doubleValue - clamped) > 2.0) {
+    BOOL paused = SGPlayerState().isPaused;
+    if (!prevRoom || fabs(prevRoom.doubleValue - clamped) > 2.0 || paused) {
         objc_setAssociatedObject(element, &kTitleLastRoomKey, @(clamped), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SGForEachView(element, ^(UIView *v) {
-            if ([NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) {
-                SGForEachView(v, ^(UIView *child) {
-                    [child.layer removeAllAnimations];
-                });
-                [v setNeedsLayout];
-                [v layoutIfNeeded];
-            }
-        });
+        SGRPlayerResetMarquee(element, paused);
     }
 
-    CGRect bounds = element.bounds;
-    if (clamped >= bounds.size.width - 0.5 || bounds.size.height < 1) {
-        element.layer.mask = nil;
-        return;
-    }
-    CAGradientLayer *mask = [element.layer.mask isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)element.layer.mask : nil;
-    if (!mask) {
-        mask = [CAGradientLayer layer];
-        mask.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor];
-        mask.startPoint = CGPointMake(0, 0.5);
-        mask.endPoint = CGPointMake(1, 0.5);
-        element.layer.mask = mask;
-    }
-    CGFloat fade = MIN(kTitleFade, clamped);
-    CGRect frame = CGRectMake(0, 0, MAX(0, clamped), bounds.size.height);
-    if (CGRectEqualToRect(frame, mask.frame)) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    mask.frame = frame;
-    mask.locations = @[@0, @(clamped > 0 ? (clamped - fade) / clamped : 0), @1];
-    [CATransaction commit];
+    SGRPlayerApplyMarqueeMask(element, clamped, paused);
 }
 
 // The unit's row lays its arranged views out after the unit's own pass, so the transforms go on after it.
@@ -312,8 +284,10 @@ static void placeTitleRow(SGRLyricsLayout l) {
         clipTitle(title, room);
     } else {
         NSLayoutConstraint *maxW = objc_getAssociatedObject(title, &kTitleMaxWidthKey);
+        BOOL wasOpen = (maxW && maxW.active) || objc_getAssociatedObject(title, &kTitleLastRoomKey) != nil;
         if (maxW && maxW.active) maxW.active = NO;
         objc_setAssociatedObject(title, &kTitleLastRoomKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (wasOpen) SGRPlayerResetMarquee(title, SGPlayerState().isPaused);
     }
 }
 

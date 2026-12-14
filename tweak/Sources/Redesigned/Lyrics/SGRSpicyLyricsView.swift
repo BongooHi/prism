@@ -1104,6 +1104,143 @@ private final class SpicyBreakDotsView: UIView {
     }
 }
 
+// MARK: - Bottom-Left Loading Indicator (Apple Shimmer Sweep + Sequential Dots)
+
+private final class SpicyLoadingIndicatorView: UIView {
+    private let baseLabel = UILabel()
+    private let highlightLabel = UILabel()
+    private let shimmerMask = CAGradientLayer()
+    private var dotLayers: [CALayer] = []
+    private var animating = false
+
+    private let dotSize: CGFloat = 4.0
+    private let dotGap: CGFloat = 4.5
+    private let textToDotsGap: CGFloat = 6.0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        let font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
+
+        baseLabel.text = "Loading lyrics"
+        baseLabel.font = font
+        baseLabel.textColor = UIColor(white: 1.0, alpha: 0.44)
+        baseLabel.isUserInteractionEnabled = false
+        addSubview(baseLabel)
+
+        highlightLabel.text = "Loading lyrics"
+        highlightLabel.font = font
+        highlightLabel.textColor = UIColor(white: 1.0, alpha: 0.96)
+        highlightLabel.isUserInteractionEnabled = false
+        highlightLabel.layer.shadowColor = UIColor.white.cgColor
+        highlightLabel.layer.shadowRadius = 4.0
+        highlightLabel.layer.shadowOpacity = 0.55
+        highlightLabel.layer.shadowOffset = .zero
+
+        shimmerMask.startPoint = CGPoint(x: 0.0, y: 0.5)
+        shimmerMask.endPoint = CGPoint(x: 1.0, y: 0.5)
+        shimmerMask.colors = [
+            UIColor.clear.cgColor,
+            UIColor(white: 1.0, alpha: 0.35).cgColor,
+            UIColor.white.cgColor,
+            UIColor(white: 1.0, alpha: 0.35).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        shimmerMask.locations = [-0.5, -0.35, -0.2, -0.05, 0.1]
+        highlightLabel.layer.mask = shimmerMask
+        addSubview(highlightLabel)
+
+        for _ in 0..<3 {
+            let dot = CALayer()
+            dot.backgroundColor = UIColor(white: 1.0, alpha: 0.85).cgColor
+            dot.cornerRadius = dotSize * 0.5
+            dot.opacity = 0.25
+            layer.addSublayer(dot)
+            dotLayers.append(dot)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let textFit = baseLabel.sizeThatFits(size)
+        let dotsW = CGFloat(dotLayers.count) * dotSize + CGFloat(max(0, dotLayers.count - 1)) * dotGap
+        return CGSize(width: ceil(textFit.width) + textToDotsGap + dotsW + 2.0, height: max(ceil(textFit.height), 18.0))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let textFit = baseLabel.sizeThatFits(bounds.size)
+        let textW = ceil(textFit.width)
+        let textH = ceil(textFit.height)
+        let textY = round((bounds.height - textH) * 0.5)
+        let textFrame = CGRect(x: 0, y: textY, width: textW, height: textH)
+        baseLabel.frame = textFrame
+        highlightLabel.frame = textFrame
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shimmerMask.frame = highlightLabel.bounds
+        let dotY = round(textY + textH * 0.56 - dotSize * 0.5)
+        var x = textW + textToDotsGap
+        for dot in dotLayers {
+            dot.frame = CGRect(x: x, y: dotY, width: dotSize, height: dotSize)
+            x += dotSize + dotGap
+        }
+        CATransaction.commit()
+    }
+
+    func startAnimating() {
+        if animating { return }
+        animating = true
+        if UIAccessibility.isReduceMotionEnabled {
+            highlightLabel.isHidden = true
+            for dot in dotLayers { dot.opacity = 0.55 }
+            return
+        }
+        highlightLabel.isHidden = false
+
+        let sweep = CABasicAnimation(keyPath: "locations")
+        sweep.fromValue = [-0.5, -0.35, -0.2, -0.05, 0.1]
+        sweep.toValue = [0.9, 1.05, 1.2, 1.35, 1.5]
+        sweep.duration = 1.65
+        sweep.repeatCount = .infinity
+        sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        sweep.isRemovedOnCompletion = false
+        shimmerMask.add(sweep, forKey: "appleShimmerSweep")
+
+        let now = CACurrentMediaTime()
+        for (i, dot) in dotLayers.enumerated() {
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0.22, 0.95, 0.22, 0.22]
+            fade.keyTimes = [0.0, 0.28, 0.60, 1.0]
+            fade.duration = 1.2
+            fade.beginTime = now + Double(i) * 0.2
+            fade.repeatCount = .infinity
+            fade.timingFunctions = [
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .linear),
+            ]
+            fade.isRemovedOnCompletion = false
+            dot.add(fade, forKey: "sequentialDotFade")
+        }
+    }
+
+    func stopAnimating() {
+        guard animating else { return }
+        animating = false
+        shimmerMask.removeAnimation(forKey: "appleShimmerSweep")
+        for dot in dotLayers {
+            dot.removeAnimation(forKey: "sequentialDotFade")
+            dot.opacity = 0.25
+        }
+    }
+}
+
 // MARK: - Main View: SGRSpicyLyricsView
 
 @objc(SGRSpicyLyricsView)
@@ -1114,7 +1251,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let edgeFadeMask = CAGradientLayer()
     private let scrollView = UIScrollView()
     private let attributionLabel = UILabel()
-    private let loadingLabel = UILabel()
+    private let loadingIndicator = SpicyLoadingIndicatorView()
     private let emptyStateLabel = UILabel()
     private var extrasButton: UIButton?
     private var breakDotsView: SpicyBreakDotsView?
@@ -1194,15 +1331,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private func setupStatusViews() {
-        loadingLabel.text = "Loading lyrics..."
-        loadingLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
-        loadingLabel.textColor = UIColor(white: 1.0, alpha: 0.45)
-        loadingLabel.isHidden = true
-        loadingLabel.alpha = 0
-        loadingLabel.isUserInteractionEnabled = false
-        addSubview(loadingLabel)
+        loadingIndicator.isHidden = true
+        loadingIndicator.alpha = 0
+        addSubview(loadingIndicator)
 
-        emptyStateLabel.text = "No lyrics available for this track"
+        emptyStateLabel.text = "No lyrics available for this track."
         emptyStateLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
         emptyStateLabel.textColor = UIColor(white: 1.0, alpha: 0.56)
         emptyStateLabel.textAlignment = .center
@@ -1320,17 +1453,19 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         if fetching != isShowingLoading {
             isShowingLoading = fetching
             if fetching {
-                loadingLabel.isHidden = false
+                loadingIndicator.isHidden = false
                 setNeedsLayout()
+                loadingIndicator.startAnimating()
                 UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-                    self.loadingLabel.alpha = 1
+                    self.loadingIndicator.alpha = 1
                 }
             } else {
                 UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
-                    self.loadingLabel.alpha = 0
+                    self.loadingIndicator.alpha = 0
                 }, completion: { _ in
                     if !self.isShowingLoading {
-                        self.loadingLabel.isHidden = true
+                        self.loadingIndicator.stopAnimating()
+                        self.loadingIndicator.isHidden = true
                     }
                 })
             }
@@ -1378,8 +1513,10 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             autoResumeWorkItem = nil
             manualScrollIdleDeadline = 0
             isUserScrolling = false
+            loadingIndicator.stopAnimating()
         } else {
             refreshLyricsIfNeeded()
+            if isShowingLoading { loadingIndicator.startAnimating() }
         }
         scheduleDisplayLink()
     }
@@ -1391,14 +1528,15 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         edgeFadeMask.frame = maskContainerView.bounds
         CATransaction.commit()
 
-        let topInset: CGFloat = bounds.height < 430 ? 4.0 : (safeAreaInsets.top + 10.0)
-        let loadingMaxW = max(80, bounds.width - currentMargin * 2)
-        let loadingFit = loadingLabel.sizeThatFits(CGSize(width: loadingMaxW, height: 24))
-        loadingLabel.frame = CGRect(
-            x: max(currentMargin, bounds.width - currentMargin - ceil(loadingFit.width)),
-            y: topInset,
-            width: ceil(loadingFit.width),
-            height: ceil(loadingFit.height)
+        let loadingBottomInset: CGFloat = bounds.height < 430 ? 10.0 : (max(safeAreaInsets.bottom, 12.0) + 12.0)
+        let loadingMaxW = max(120, bounds.width - 36.0)
+        let loadingFit = loadingIndicator.sizeThatFits(CGSize(width: loadingMaxW, height: 28))
+        let loadingH = ceil(loadingFit.height)
+        loadingIndicator.frame = CGRect(
+            x: 18.0,
+            y: max(8.0, bounds.height - loadingBottomInset - loadingH),
+            width: min(loadingMaxW, ceil(loadingFit.width)),
+            height: loadingH
         )
 
         let emptyMaxW = max(140, bounds.width - currentMargin * 2)

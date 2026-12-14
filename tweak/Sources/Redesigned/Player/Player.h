@@ -69,3 +69,8 @@ void SGRPlayerLyricsChanged(void);
 // Alpha 0, no touches, hidden from accessibility, set again on every call: for Spotify's Swift views,
 // which SGRSuppress cannot keep (PlayerControls.x).
 void SGRPlayerVanish(UIView *view);
+
+// Stops any active marquee scroll animation/timer inside `element`, resets horizontal offset to x=0,
+// and updates edge fade masks so left-edge fade is disabled while at rest (x <= 1pt) or paused.
+void SGRPlayerResetMarquee(UIView *element, BOOL paused);
+void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPaused);
