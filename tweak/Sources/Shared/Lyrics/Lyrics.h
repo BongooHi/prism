@@ -20,6 +20,7 @@ SGModRow *SGLyricsSyncPriorityRow(void);
 SGModRow *SGLyricsScrollSpeedRow(void);
 SGModRow *SGLyricsEffectStrengthRow(void);
 SGModRow *SGLyricsInstrumentalDotsRow(void);
+SGModRow *SGLyricsDistantBlurRow(void);
 SGModRow *SGLockScreenLyricsRow(void);
 SGModRow *SGLyricsTranslationLanguageRow(void);
 SGModRow *SGLyricsWordTimingRow(void);
@@ -36,6 +37,7 @@ SGModRow *SGLyricsClearCacheRow(void);
 #define SGKeyLyricsScrollSpeed @"spotifyglass.lyricsScrollSpeed"
 #define SGKeyLyricsEffectStrength @"spotifyglass.lyricsEffectStrength.v2"
 #define SGKeyLyricsInstrumentalDots @"spotifyglass.lyricsInstrumentalDots"
+#define SGKeyLyricsDistantBlur @"spotifyglass.lyricsDistantBlur"
 
 typedef NS_ENUM(NSInteger, SGLyricsRendererMode) {
     SGLyricsRendererSpicy = 0,      // 1:1 Spicy Lyrics Mobile renderer (default)
@@ -72,6 +74,7 @@ SGLyricsScrollSpeed SGLyricsPreferredScrollSpeed(void);
 SGLyricsEffectStrength SGLyricsPreferredEffectStrength(void);
 double SGLyricsEffectStrengthMultiplier(void);
 BOOL SGLyricsInstrumentalDotsEnabled(void);
+BOOL SGLyricsDistantBlurEnabled(void);
 
 // How finely a line was timed by where it came from. The words of a line timed by the line are still
 // there, each with an estimated time, for a page that wants to sweep them anyway; a line with no time
