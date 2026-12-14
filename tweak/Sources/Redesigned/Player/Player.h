@@ -74,3 +74,6 @@ void SGRPlayerVanish(UIView *view);
 // and updates edge fade masks so left-edge fade is disabled while at rest (x <= 1pt) or paused.
 void SGRPlayerResetMarquee(UIView *element, BOOL paused);
 void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPaused);
+// Authoritative Auto Layout pass for the Now Playing title/artist + trailing action buttons (+/✓, ⋯)
+// in both normal cover-art mode (18pt leading) and inline lyrics/queue mode (88pt leading).
+void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen);

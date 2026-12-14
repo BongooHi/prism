@@ -36,8 +36,6 @@
 static const CGFloat kThumbSide = 58;          // crisp 58x58 Apple Music cover aligned flush with 2-line title stack
 static const CGFloat kThumbCorner = 11;        // 11pt continuous corner radius at 58x58
 static const CGFloat kTitleLeading = 18;       // standard 18pt left margin when inline lyrics/artwork are off
-static const CGFloat kThumbGap = 12;           // between the thumbnail and the title beside it
-static const CGFloat kTitleGap = 12;           // between the title and the controls at the trailing edge
 static const CGFloat kThumbTop = 8;            // below the top of the artwork band
 static const CGFloat kLyricsTop = 20;          // between the title row and the first line
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
@@ -56,7 +54,7 @@ typedef NS_ENUM(NSInteger, SGRPlayerOverlayMode) {
     SGRPlayerOverlayQueue = 2,
 };
 
-static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey, kTitleMaxWidthKey, kTitleLastRoomKey;
+static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey;
 static SGRPlayerOverlayMode sg_mode;
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
 static __weak UIView *sg_host;              // SPTNowPlayingView
@@ -173,7 +171,6 @@ typedef struct {
     CGRect thumb;     // where it goes
     CGRect stage;     // where the lines go
     CGFloat lift;     // how far the title row rises
-    CGFloat shift;    // how far the title slides right to clear the thumbnail, 0 when it sits under it
 } SGRLyricsLayout;
 
 // What a view's frame would be with the translation this file put on it left out.
@@ -197,8 +194,6 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     // Beside the thumbnail when the title can be moved clear of it, under it when it cannot be found.
     CGFloat top = title ? CGRectGetMidY(l.thumb) - row.size.height / 2 : CGRectGetMaxY(l.thumb) + SGRGrid;
     l.lift = top - CGRectGetMinY(row);
-    CGFloat baseTitleX = title ? CGRectGetMinX(untransformed(title, host)) : leading;
-    l.shift = title ? ((leading + kThumbSide + kThumbGap) - baseTitleX) : 0;
     CGFloat lines = MAX(CGRectGetMaxY(l.thumb), top + row.size.height) + kLyricsTop;
     l.stage = CGRectMake(CGRectGetMinX(area), lines, area.size.width, CGRectGetMinY(bar) - kLyricsBottom - lines);
     l.ok = l.stage.size.height > kLivingHeight / 2 && l.lift < 0;
@@ -207,88 +202,17 @@ static SGRLyricsLayout layoutIn(UIView *host) {
 
 #pragma mark - the title row
 
-// Where the row's trailing controls start, in the unit's coordinates: using the visible glyph frame
-// (ignoring 48x48 button transparent padding) so the title expands cleanly up to 12pt before ✓.
-static CGRect visibleTrailingRectIn(UIView *view, UIView *info) {
-    CGRect outer = SGFrameIn(view, info);
-    __block CGRect best = CGRectNull;
-    SGForEachView(view, ^(UIView *v) {
-        if (v == view || v.hidden || v.alpha < 0.01) return;
-        CGFloat w = v.bounds.size.width, h = v.bounds.size.height;
-        if (w < 8 || h < 8 || w >= view.bounds.size.width - 2.0) return;
-        if ([v isKindOfClass:UIImageView.class] || v.subviews.count == 0) {
-            CGRect r = SGFrameIn(v, info);
-            if (CGRectIsNull(best) || r.size.width < best.size.width) best = r;
-        }
-    });
-    if (!CGRectIsNull(best) && best.size.width > 0) return best;
-    return outer.size.width >= 38.0 ? CGRectInset(outer, 10.0, 0.0) : outer;
-}
-
-static CGFloat trailingEdgeIn(UIView *info) {
-    UIView *title = sg_titleElement, *row = title.superview;
-    if (!title || !row) return CGFLOAT_MAX;
-    CGFloat titleLeft = CGRectGetMinX(untransformed(title, info));
-    CGFloat limit = CGRectGetMaxX(SGFrameIn(row, info));
-    for (UIView *view in row.subviews) {
-        if (view == title || view.hidden || view.alpha < 0.01 || view.bounds.size.width < 1) continue;
-        CGRect vis = visibleTrailingRectIn(view, info);
-        CGFloat x = CGRectGetMinX(vis);
-        if (x > titleLeft && x < limit) limit = x;
-    }
-    return limit;
-}
-
-// The title moved right by the thumbnail would run into the add button beside it. Capping it via a
-// priority-999 <= width constraint updates MarqueeLabel's real layout width without collapsing short
-// labels, so long titles expand to 12pt before ✓ and start at x=0 with a brief pause before scrolling.
-static void clipTitle(UIView *element, CGFloat width) {
-    NSLayoutConstraint *maxW = objc_getAssociatedObject(element, &kTitleMaxWidthKey);
-    CGFloat clamped = MAX(100.0, width);
-    if (!maxW) {
-        maxW = [element.widthAnchor constraintLessThanOrEqualToConstant:clamped];
-        maxW.priority = UILayoutPriorityRequired - 1;
-        objc_setAssociatedObject(element, &kTitleMaxWidthKey, maxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (fabs(maxW.constant - clamped) > 0.5) maxW.constant = clamped;
-    if (!maxW.active) maxW.active = YES;
-
-    NSNumber *prevRoom = objc_getAssociatedObject(element, &kTitleLastRoomKey);
-    BOOL paused = SGPlayerState().isPaused;
-    if (!prevRoom || fabs(prevRoom.doubleValue - clamped) > 2.0 || paused) {
-        objc_setAssociatedObject(element, &kTitleLastRoomKey, @(clamped), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SGRPlayerResetMarquee(element, paused);
-    }
-
-    SGRPlayerApplyMarqueeMask(element, clamped, paused);
-}
-
-// The unit's row lays its arranged views out after the unit's own pass, so the transforms go on after it.
+// Lifts the unit vertically for inline lyrics/queue and delegates horizontal leading/trailing
+// Auto Layout, clipsToBounds, and marquee reset to SGRPlayerLayoutHeaderRow (PlayerHeader.x)
+// so titleElement shrinks via Auto Layout instead of shifting over + / ✓.
 static void placeTitleRow(SGRLyricsLayout l) {
     UIView *info = sg_info.viewIfLoaded;
     if (!info) return;
-    [SGRowIn(info) layoutIfNeeded];
     BOOL open = isAnyOverlayOpen();
-    UIView *title = sg_titleElement;
-    CGFloat closedShift = title ? (kTitleLeading - CGRectGetMinX(untransformed(title, info))) : 0;
-    // When closed, lift the title/artist row gently (-8pt) for breathing room above the scrub bar
-    // and ensure the title starts flush at the standard 18pt left margin with full width.
-    CGFloat lift = open ? l.lift : -8.0, shift = open ? l.shift : closedShift;
+    CGFloat lift = open ? l.lift : -8.0;
     CGAffineTransform rise = CGAffineTransformMakeTranslation(0, round(lift));
     if (!CGAffineTransformEqualToTransform(info.transform, rise)) info.transform = rise;
-    if (!title) return;
-    CGAffineTransform slide = CGAffineTransformMakeTranslation(round(shift), 0);
-    if (!CGAffineTransformEqualToTransform(title.transform, slide)) title.transform = slide;
-    if (open) {
-        CGFloat room = trailingEdgeIn(info) - kTitleGap - (CGRectGetMinX(untransformed(title, info)) + shift);
-        clipTitle(title, room);
-    } else {
-        NSLayoutConstraint *maxW = objc_getAssociatedObject(title, &kTitleMaxWidthKey);
-        BOOL wasOpen = (maxW && maxW.active) || objc_getAssociatedObject(title, &kTitleLastRoomKey) != nil;
-        if (maxW && maxW.active) maxW.active = NO;
-        objc_setAssociatedObject(title, &kTitleLastRoomKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (wasOpen) SGRPlayerResetMarquee(title, SGPlayerState().isPaused);
-    }
+    SGRPlayerLayoutHeaderRow(info, open);
 }
 
 #pragma mark - opening and closing
@@ -423,6 +347,8 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     };
     void (^settled)(BOOL) = ^(BOOL finished) {
         sg_moving = NO;
+        UIView *info = sg_info.viewIfLoaded;
+        if (info) SGRPlayerLayoutHeaderRow(info, isAnyOverlayOpen());
         if (sg_mode != SGRPlayerOverlayNone) return;
         SGRPlayerCoverList().alpha = 1;
         [overlay removeFromSuperview];

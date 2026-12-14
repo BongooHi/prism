@@ -253,6 +253,8 @@ static void updateMarqueeTimer(void) {
     }];
 }
 
+static BOOL sg_inHeaderLayout;
+
 static void resetMarqueeIfNeeded(UIView *element, CGFloat room, BOOL open) {
     NSNumber *prevRoom = objc_getAssociatedObject(element, &kLastRoomKey);
     NSNumber *prevOpen = objc_getAssociatedObject(element, &kLastOpenKey);
@@ -263,45 +265,48 @@ static void resetMarqueeIfNeeded(UIView *element, CGFloat room, BOOL open) {
     SGRPlayerResetMarquee(element, SGPlayerState().isPaused);
 }
 
-// Clip Spotify's marquee title/artist element cleanly with a right-edge fade 12pt before the Liked
-// checkmark glyph — capping `element` via a <= constraint so MarqueeLabel knows its true visible
-// width, starts at x=0 with an initial pause, and disables left-edge fade whenever at rest or paused.
-static void clipTitleBeforeControls(UIView *host, CGFloat rightLimit) {
-    UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleLabelKey);
-    if (!label) return;
-    UIView *element = nil;
-    for (UIView *v = label; v && v != host; v = v.superview) {
-        if ([v.superview isKindOfClass:UIStackView.class] &&
-            ((UIStackView *)v.superview).axis == UILayoutConstraintAxisHorizontal) {
-            element = v;
-            break;
+static BOOL isLeadingAttr(NSLayoutAttribute attr) {
+    return attr == NSLayoutAttributeLeading || attr == NSLayoutAttributeLeft || attr == NSLayoutAttributeLeadingMargin;
+}
+
+static BOOL isTrailingAttr(NSLayoutAttribute attr) {
+    return attr == NSLayoutAttributeTrailing || attr == NSLayoutAttributeRight || attr == NSLayoutAttributeTrailingMargin;
+}
+
+static UIView *findVisibleAddButton(UIView *host, UIStackView *row, UIView *titleElement, UIView *moreBtn) {
+    UIView *cached = objc_getAssociatedObject(host, &kAddKey);
+    if (cached && (![cached isDescendantOfView:host] || cached.hidden || cached.alpha < 0.01 || cached.bounds.size.width < 1)) {
+        objc_setAssociatedObject(host, &kAddKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        cached = nil;
+    }
+    UIView *add = cached ?: SGRFindByIdentifier(host, @"now-playing-add-to-button*", &kAddKey);
+    if (add && (add.hidden || add.alpha < 0.01 || add.bounds.size.width < 1)) add = nil;
+    if (!add) {
+        __block UIView *found = nil;
+        SGForEachView(host, ^(UIView *v) {
+            if (found || v == moreBtn || [v isDescendantOfView:moreBtn]) return;
+            if (v.hidden || v.alpha < 0.01 || v.bounds.size.width < 1) return;
+            NSString *ident = v.accessibilityIdentifier.lowercaseString;
+            if ([ident containsString:@"add"] || [ident containsString:@"heart"] ||
+                [ident containsString:@"save"] || [ident containsString:@"curation"] ||
+                [ident containsString:@"like"]) {
+                found = v;
+            }
+        });
+        add = found;
+    }
+    if (!add && row && titleElement) {
+        NSUInteger titleIdx = [row.arrangedSubviews indexOfObject:titleElement];
+        if (titleIdx != NSNotFound) {
+            for (NSInteger i = (NSInteger)row.arrangedSubviews.count - 1; i > (NSInteger)titleIdx; i--) {
+                UIView *sub = row.arrangedSubviews[i];
+                if (sub == moreBtn || sub.hidden || sub.alpha < 0.01 || sub.bounds.size.width < 1) continue;
+                add = sub;
+                break;
+            }
         }
     }
-    if (!element || element.bounds.size.height < 1) return;
-
-    BOOL open = SGRPlayerLyricsOpen() || SGRPlayerQueueOpen();
-    NSLayoutConstraint *maxW = objc_getAssociatedObject(element, &kMaxWidthKey);
-    if (open) {
-        if (maxW && maxW.active) maxW.active = NO;
-        return;
-    }
-
-    CGRect elemFrame = SGFrameIn(element, host);
-    CGFloat elemLeft = elemFrame.origin.x - element.transform.tx;
-    CGFloat allowed = MAX(120.0, rightLimit - 12.0 - elemLeft);
-    if (!maxW) {
-        maxW = [element.widthAnchor constraintLessThanOrEqualToConstant:allowed];
-        maxW.priority = UILayoutPriorityRequired - 1;
-        objc_setAssociatedObject(element, &kMaxWidthKey, maxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (fabs(maxW.constant - allowed) > 0.5) maxW.constant = allowed;
-    if (!maxW.active) maxW.active = YES;
-
-    BOOL paused = SGPlayerState().isPaused;
-    resetMarqueeIfNeeded(element, allowed, NO);
-    if (paused) SGRPlayerResetMarquee(element, YES);
-    SGRPlayerApplyMarqueeMask(element, allowed, paused);
-    updateMarqueeTimer();
+    return add;
 }
 
 static void fireNativeMoreDirectly(UIView *nativeBtn) {
@@ -359,9 +364,9 @@ static void styleTopGrabber(UIViewController *unit) {
     if (!CGRectEqualToRect(grabber.frame, gFrame)) grabber.frame = gFrame;
 }
 
-static void placeMoreInTitleRow(UIViewController *infoUnit) {
-    UIView *host = infoUnit.viewIfLoaded;
-    if (!host || host.bounds.size.width < 120) return;
+void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
+    if (!host || host.bounds.size.width < 120 || sg_inHeaderLayout) return;
+    sg_inHeaderLayout = YES;
     sg_infoHost = host;
 
     SGRGlyphButton *moreBtn = objc_getAssociatedObject(host, &kMovedMoreKey);
@@ -386,7 +391,7 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
 
     CGFloat side = 32.0;
     CGFloat trailingMargin = 18.0;
-    CGFloat leadingMargin = 18.0;
+    CGFloat wantLeading = inlineOpen ? (18.0 + 58.0 + 12.0) : 18.0;
     CGRect btnFrame = CGRectMake(host.bounds.size.width - trailingMargin - side,
                                  round((host.bounds.size.height - side) / 2.0),
                                  side, side);
@@ -404,25 +409,13 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
         }
     }
 
-    // Locate Spotify's Add / Save (✓ / +) button and its arranged wrapper inside the horizontal row.
-    UIView *add = SGRFindByIdentifier(host, @"now-playing-add-to-button*", &kAddKey);
-    if (!add) {
-        __block UIView *found = nil;
-        SGForEachView(host, ^(UIView *v) {
-            if (found || v == moreBtn || [v isDescendantOfView:moreBtn]) return;
-            NSString *ident = v.accessibilityIdentifier.lowercaseString;
-            if ([ident containsString:@"add"] || [ident containsString:@"heart"] || [ident containsString:@"save"] || [ident containsString:@"curation"]) {
-                found = v;
-            }
-        });
-        add = found;
-    }
+    UIView *add = findVisibleAddButton(host, row, titleElement, moreBtn);
     UIView *addArranged = nil;
     if (row && add && [add isDescendantOfView:row]) {
         for (UIView *v = add; v && v != row; v = v.superview) {
             if (v.superview == row) { addArranged = v; break; }
         }
-    } else {
+    } else if (add) {
         for (UIView *v = add; v && v != host; v = v.superview) {
             if ([v.superview isKindOfClass:UIStackView.class] &&
                 ((UIStackView *)v.superview).axis == UILayoutConstraintAxisHorizontal) {
@@ -432,8 +425,22 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
         }
     }
 
-    // Suppress Spotify's Smart Shuffle / recommended exclude (×) button & collapse dead leading space
-    // (such as hidden inline mini-cover containers) so ✓ sits 10pt left of ⋯ and title expands cleanly.
+    if (titleElement) {
+        titleElement.clipsToBounds = YES;
+        if (!CGAffineTransformIsIdentity(titleElement.transform)) {
+            titleElement.transform = CGAffineTransformIdentity;
+        }
+        SGForEachView(titleElement, ^(UIView *v) {
+            if ([NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) {
+                v.clipsToBounds = YES;
+            }
+        });
+    }
+
+    // Suppress Spotify's Smart Shuffle exclude (×) button & dead leading spacers, then drive outerRow's
+    // Auto Layout leading/trailing constraints so titleElement naturally spans from 18pt (normal) or
+    // 88pt (inline lyrics) to strictly 12pt before the visible +/✓ glyph (which sits 10pt left of ⋯).
+    CGFloat wantVisRight = CGRectGetMinX(btnFrame) - 10.0;
     if (row) {
         NSUInteger titleIdx = titleElement ? [row.arrangedSubviews indexOfObject:titleElement] : NSNotFound;
         NSUInteger idx = 0;
@@ -449,41 +456,112 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
             idx++;
         }
 
-        // Walk up to the outermost stackView pinned by host so leading starts at 18pt,
-        // while keeping trailing natural so UIStackView never reserves a double gap for ⋯.
+        CGFloat leftPad = 0.0, rightPad = 0.0;
+        if (addArranged && addArranged != moreBtn) {
+            if (!CGAffineTransformIsIdentity(addArranged.transform)) {
+                addArranged.transform = CGAffineTransformIdentity;
+            }
+            CGRect outerAdd = SGFrameIn(addArranged, host);
+            CGRect visAdd = visualRectForButton(addArranged, host);
+            if (outerAdd.size.width > 1 && visAdd.size.width > 1) {
+                leftPad = MAX(0.0, CGRectGetMinX(visAdd) - CGRectGetMinX(outerAdd));
+                rightPad = MAX(0.0, CGRectGetMaxX(outerAdd) - CGRectGetMaxX(visAdd));
+            }
+        }
+
+        CGFloat wantOuterRight = (addArranged && addArranged != moreBtn)
+            ? (wantVisRight + rightPad)
+            : (CGRectGetMinX(btnFrame) - 12.0);
+        CGFloat wantTrailingInset = MAX(0.0, host.bounds.size.width - wantOuterRight);
+
         UIStackView *outerRow = row;
         while ([outerRow.superview isKindOfClass:UIStackView.class] && outerRow.superview != host) {
             outerRow = (UIStackView *)outerRow.superview;
         }
-        for (NSLayoutConstraint *c in host.constraints) {
-            if (c.firstItem == outerRow && (c.firstAttribute == NSLayoutAttributeLeading || c.firstAttribute == NSLayoutAttributeLeft)) {
-                if (fabs(c.constant - leadingMargin) > 0.5) c.constant = leadingMargin;
-            } else if (c.secondItem == outerRow && (c.secondAttribute == NSLayoutAttributeLeading || c.secondAttribute == NSLayoutAttributeLeft)) {
-                if (fabs(c.constant + leadingMargin) > 0.5) c.constant = -leadingMargin;
-            } else if (c.firstItem == outerRow && (c.firstAttribute == NSLayoutAttributeTrailing || c.firstAttribute == NSLayoutAttributeRight)) {
-                if (fabs(c.constant + 12.0) > 0.5) c.constant = -12.0;
-            } else if (c.secondItem == outerRow && (c.secondAttribute == NSLayoutAttributeTrailing || c.secondAttribute == NSLayoutAttributeRight)) {
-                if (fabs(c.constant - 12.0) > 0.5) c.constant = 12.0;
+        UIView *pinParent = outerRow.superview ?: host;
+        CGFloat parentLeftInHost = (pinParent == host) ? 0.0 : CGRectGetMinX(SGFrameIn(pinParent, host));
+        CGFloat parentRightInsetInHost = (pinParent == host) ? 0.0 : MAX(0.0, host.bounds.size.width - CGRectGetMaxX(SGFrameIn(pinParent, host)));
+        CGFloat localLeading = MAX(0.0, wantLeading - parentLeftInHost);
+        CGFloat localTrailing = MAX(0.0, wantTrailingInset - parentRightInsetInHost);
+
+        BOOL adjustedLeading = NO, adjustedTrailing = NO;
+        NSArray<UIView *> *owners = (pinParent == host) ? @[host] : @[pinParent, host];
+        for (UIView *owner in owners) {
+            for (NSLayoutConstraint *c in owner.constraints) {
+                if (c.firstItem == outerRow && isLeadingAttr(c.firstAttribute)) {
+                    if (fabs(c.constant - localLeading) > 0.5) c.constant = localLeading;
+                    adjustedLeading = YES;
+                } else if (c.secondItem == outerRow && isLeadingAttr(c.secondAttribute)) {
+                    if (fabs(c.constant + localLeading) > 0.5) c.constant = -localLeading;
+                    adjustedLeading = YES;
+                } else if (c.firstItem == outerRow && isTrailingAttr(c.firstAttribute)) {
+                    if (fabs(c.constant + localTrailing) > 0.5) c.constant = -localTrailing;
+                    adjustedTrailing = YES;
+                } else if (c.secondItem == outerRow && isTrailingAttr(c.secondAttribute)) {
+                    if (fabs(c.constant - localTrailing) > 0.5) c.constant = localTrailing;
+                    adjustedTrailing = YES;
+                }
             }
         }
+
+        if (titleElement && addArranged && addArranged.superview == row) {
+            CGFloat wantGap = MAX(0.0, 12.0 - leftPad);
+            [row setCustomSpacing:wantGap afterView:titleElement];
+        }
+
+        if (!adjustedLeading || !adjustedTrailing) {
+            CGRect f = outerRow.frame;
+            if (!adjustedLeading) f.origin.x = localLeading;
+            CGFloat targetW = MAX(80.0, (pinParent.bounds.size.width - localTrailing) - f.origin.x);
+            f.size.width = targetW;
+            outerRow.frame = f;
+        }
+
+        [pinParent layoutIfNeeded];
+        if (pinParent != host) [host layoutIfNeeded];
         [outerRow layoutIfNeeded];
         if (row != outerRow) [row layoutIfNeeded];
     }
 
-    // Position the visible ✓/⊕ glyph strictly 10pt to the left of ⋯ (eliminating empty 48x48 padding gap),
-    // and let the song title + artist expand all the way to 12pt before the visible ✓ edge.
+    // Re-verify visible +/✓ position after Auto Layout and clamp titleElement's single width constraint
+    // so it can never overlap + or ✓ even if Spotify rebuilds the button or swaps + <-> ✓.
     CGFloat rightLimit = CGRectGetMinX(btnFrame);
     if (addArranged && addArranged != moreBtn) {
         CGRect visAdd = visualRectForButton(addArranged, host);
         CGFloat rawVisRight = CGRectGetMaxX(visAdd) - addArranged.transform.tx;
-        CGFloat wantVisRight = CGRectGetMinX(btnFrame) - 10.0;
         CGFloat deltaX = wantVisRight - rawVisRight;
         CGAffineTransform nudge = (fabs(deltaX) > 0.5) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
         if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
         CGRect finalVisAdd = visualRectForButton(addArranged, host);
         rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
     }
-    clipTitleBeforeControls(host, rightLimit);
+
+    if (titleElement && titleElement.bounds.size.height >= 1) {
+        CGRect elemFrame = SGFrameIn(titleElement, host);
+        CGFloat allowed = MAX(80.0, rightLimit - 12.0 - CGRectGetMinX(elemFrame));
+        NSLayoutConstraint *maxW = objc_getAssociatedObject(titleElement, &kMaxWidthKey);
+        if (!maxW) {
+            maxW = [titleElement.widthAnchor constraintLessThanOrEqualToConstant:allowed];
+            maxW.priority = UILayoutPriorityRequired - 1;
+            objc_setAssociatedObject(titleElement, &kMaxWidthKey, maxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (fabs(maxW.constant - allowed) > 0.5) maxW.constant = allowed;
+        if (!maxW.active) maxW.active = YES;
+        [host layoutIfNeeded];
+        if (row) [row layoutIfNeeded];
+
+        BOOL paused = SGPlayerState().isPaused;
+        resetMarqueeIfNeeded(titleElement, allowed, inlineOpen);
+        if (paused) SGRPlayerResetMarquee(titleElement, YES);
+        SGRPlayerApplyMarqueeMask(titleElement, allowed, paused);
+        updateMarqueeTimer();
+    }
+
+    sg_inHeaderLayout = NO;
+}
+
+static void placeMoreInTitleRow(UIViewController *infoUnit) {
+    SGRPlayerLayoutHeaderRow(infoUnit.viewIfLoaded, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
 }
 
 @interface SGRPlayerHeaderMarqueeWatcher : NSObject <SGPlayerStateObserver>
@@ -507,13 +585,21 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
     _lastTrackURI = uri;
     _lastPaused = paused ? 1 : 0;
 
+    UIView *host = sg_infoHost;
+    BOOL open = SGRPlayerLyricsOpen() || SGRPlayerQueueOpen();
+    if (host && (trackChanged || pauseChanged || paused)) {
+        SGRPlayerLayoutHeaderRow(host, open);
+    }
     UIView *elem = sg_titleElementRef;
     if (elem && (paused || trackChanged || pauseChanged)) {
         SGRPlayerResetMarquee(elem, paused);
         SGRPlayerApplyMarqueeMask(elem, sg_lastAllowedWidth, paused);
         if (paused || trackChanged) {
+            __weak UIView *weakHost = host;
             __weak UIView *weakElem = elem;
             dispatch_async(dispatch_get_main_queue(), ^{
+                UIView *h = weakHost;
+                if (h) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
                 UIView *e = weakElem;
                 if (!e) return;
                 BOOL stillPaused = SGPlayerState().isPaused;
