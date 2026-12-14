@@ -1258,7 +1258,7 @@ private final class SpicyLineView: UIView {
     let line: SGSpicyLyricLine
     let alignRight: Bool
 
-    private let baseLayerPosition: CGPoint
+    private var baseLayerPosition: CGPoint = .zero
     private let isNormalMode: Bool
     private var sweepTracks: [SpicyVocalSweepTrack] = []
     private var allSyllableViews: [SpicySyllableView] = []
