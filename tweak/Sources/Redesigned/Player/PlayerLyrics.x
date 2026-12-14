@@ -208,8 +208,24 @@ static SGRLyricsLayout layoutIn(UIView *host) {
 
 #pragma mark - the title row
 
-// Where the row's trailing controls start, in the unit's coordinates: the nearest arranged view on the
-// trailing side of the title that is still there to be seen. The title may not reach it.
+// Where the row's trailing controls start, in the unit's coordinates: using the visible glyph frame
+// (ignoring 48x48 button transparent padding) so the title expands cleanly up to 12pt before ✓.
+static CGRect visibleTrailingRectIn(UIView *view, UIView *info) {
+    CGRect outer = SGFrameIn(view, info);
+    __block CGRect best = CGRectNull;
+    SGForEachView(view, ^(UIView *v) {
+        if (v == view || v.hidden || v.alpha < 0.01) return;
+        CGFloat w = v.bounds.size.width, h = v.bounds.size.height;
+        if (w < 8 || h < 8 || w >= view.bounds.size.width - 2.0) return;
+        if ([v isKindOfClass:UIImageView.class] || v.subviews.count == 0) {
+            CGRect r = SGFrameIn(v, info);
+            if (CGRectIsNull(best) || r.size.width < best.size.width) best = r;
+        }
+    });
+    if (!CGRectIsNull(best) && best.size.width > 0) return best;
+    return outer.size.width >= 38.0 ? CGRectInset(outer, 10.0, 0.0) : outer;
+}
+
 static CGFloat trailingEdgeIn(UIView *info) {
     UIView *title = sg_titleElement, *row = title.superview;
     if (!title || !row) return CGFLOAT_MAX;
@@ -217,21 +233,22 @@ static CGFloat trailingEdgeIn(UIView *info) {
     CGFloat limit = CGRectGetMaxX(SGFrameIn(row, info));
     for (UIView *view in row.subviews) {
         if (view == title || view.hidden || view.alpha < 0.01 || view.bounds.size.width < 1) continue;
-        CGFloat x = CGRectGetMinX(SGFrameIn(view, info));
+        CGRect vis = visibleTrailingRectIn(view, info);
+        CGFloat x = CGRectGetMinX(vis);
         if (x > titleLeft && x < limit) limit = x;
     }
     return limit;
 }
 
 // The title moved right by the thumbnail would run into the add button beside it. Capping it via a
-// priority-750 <= width constraint updates MarqueeLabel's real layout width without collapsing short
-// labels, so long titles start cleanly at x=0 with an initial pause before scrolling instead of clipping.
+// priority-999 <= width constraint updates MarqueeLabel's real layout width without collapsing short
+// labels, so long titles expand to 12pt before ✓ and start at x=0 with a brief pause before scrolling.
 static void clipTitle(UIView *element, CGFloat width) {
     NSLayoutConstraint *maxW = objc_getAssociatedObject(element, &kTitleMaxWidthKey);
     CGFloat clamped = MAX(100.0, width);
     if (!maxW) {
         maxW = [element.widthAnchor constraintLessThanOrEqualToConstant:clamped];
-        maxW.priority = UILayoutPriorityDefaultHigh;
+        maxW.priority = UILayoutPriorityRequired - 1;
         objc_setAssociatedObject(element, &kTitleMaxWidthKey, maxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (fabs(maxW.constant - clamped) > 0.5) maxW.constant = clamped;
@@ -562,7 +579,11 @@ static void replace(void) {
     UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleKey);
     UIView *element = nil;
     for (UIView *v = label; v && v != host; v = v.superview) {
-        if ([v.superview isKindOfClass:UIStackView.class]) { element = v; break; }
+        if ([v.superview isKindOfClass:UIStackView.class] &&
+            ((UIStackView *)v.superview).axis == UILayoutConstraintAxisHorizontal) {
+            element = v;
+            break;
+        }
     }
     if (element && sg_titleElement != element) {
         sg_titleElement = element;

@@ -1116,10 +1116,10 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let attributionLabel = UILabel()
     private let loadingLabel = UILabel()
     private let emptyStateLabel = UILabel()
-    private let syncPillContainer = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
-    private let syncPillButton = UIButton(type: .system)
     private var extrasButton: UIButton?
     private var breakDotsView: SpicyBreakDotsView?
+
+    private static let autoResumeDelay: TimeInterval = 2.5
 
     private var displayLink: CADisplayLink?
     private var currentTrackID: String?
@@ -1147,7 +1147,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var springScrollVelocity: CGFloat = 0
     private var isAutoScrollAnimating = false
     private var isUserScrolling = false
-    private var isSyncPillShown = false
+    private var manualScrollIdleDeadline: CFTimeInterval = 0
     private var autoResumeWorkItem: DispatchWorkItem?
 
     @objc public override init(frame: CGRect) {
@@ -1189,7 +1189,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scrollView.addSubview(attributionLabel)
 
         setupStatusViews()
-        setupSyncPill()
         setupGestures()
         registerNotifications()
     }
@@ -1223,41 +1222,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         NotificationCenter.default.removeObserver(self)
     }
 
-    // MARK: - UI Setup ("Sync" Pill, Extras Menu, Gestures)
-
-    private func setupSyncPill() {
-        syncPillContainer.overrideUserInterfaceStyle = .dark
-        syncPillContainer.clipsToBounds = true
-        syncPillContainer.layer.cornerCurve = .continuous
-        syncPillContainer.layer.cornerRadius = 19
-        syncPillContainer.layer.borderWidth = 0.5
-        syncPillContainer.layer.borderColor = UIColor(white: 1.0, alpha: 0.24).cgColor
-        syncPillContainer.alpha = 0
-        syncPillContainer.isHidden = true
-        syncPillContainer.transform = CGAffineTransform(translationX: 0, y: 12).scaledBy(x: 0.92, y: 0.92)
-
-        var cfg = UIButton.Configuration.plain()
-        cfg.title = "Sync"
-        cfg.image = UIImage(
-            systemName: "waveform",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-        )
-        cfg.imagePadding = 6
-        cfg.baseForegroundColor = .white
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 18)
-        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-            return out
-        }
-
-        syncPillButton.configuration = cfg
-        syncPillButton.frame = syncPillContainer.contentView.bounds
-        syncPillButton.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        syncPillButton.addTarget(self, action: #selector(didTapSyncPill), for: .touchUpInside)
-        syncPillContainer.contentView.addSubview(syncPillButton)
-        addSubview(syncPillContainer)
-    }
+    // MARK: - UI Setup (Extras Menu, Gestures)
 
     private func setupGestures() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
@@ -1410,7 +1375,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         super.didMoveToWindow()
         if window == nil {
             autoResumeWorkItem?.cancel()
-            setSyncPillVisible(false, animated: false)
+            autoResumeWorkItem = nil
+            manualScrollIdleDeadline = 0
             isUserScrolling = false
         } else {
             refreshLyricsIfNeeded()
@@ -1444,10 +1410,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             width: emptyMaxW,
             height: emptyH
         )
-
-        let pillSize = CGSize(width: 96, height: 38)
-        syncPillContainer.bounds = CGRect(origin: .zero, size: pillSize)
-        syncPillContainer.center = CGPoint(x: bounds.width * 0.5, y: bounds.height - 31)
 
         if let extras = extrasButton, !extras.isHidden {
             extras.frame = CGRect(x: currentMargin, y: bounds.height - 54, width: 42, height: 42)
@@ -1536,9 +1498,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         activeIndices.removeAll()
         focusLineIndex = -1
         activeBreakIndex = -1
+        autoResumeWorkItem?.cancel()
+        autoResumeWorkItem = nil
+        manualScrollIdleDeadline = 0
         isUserScrolling = false
         isAutoScrollAnimating = false
-        setSyncPillVisible(false, animated: false)
         layoutGeneration &+= 1
     }
 
@@ -1966,7 +1930,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let desiredOffset = max(0, min(maxScrollY, focusTopY - anchorY))
         targetScrollOffsetY = desiredOffset
 
-        if !isUserScrolling {
+        if isUserScrolling && !scrollView.isDragging && !scrollView.isDecelerating && CACurrentMediaTime() >= manualScrollIdleDeadline {
+            snapBackToSync()
+        } else if !isUserScrolling {
             if bigJump {
                 springScrollY = desiredOffset
                 springScrollVelocity = 0
@@ -1981,58 +1947,16 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         virtualizeVisibleLines(animatedStyle: !bigJump)
     }
 
-    // MARK: - Manual Scroll Yield & "Sync" Pill Choreography
-
-    private func setSyncPillVisible(_ visible: Bool, animated: Bool) {
-        guard visible != isSyncPillShown else { return }
-        isSyncPillShown = visible
-
-        if visible {
-            syncPillContainer.isHidden = false
-        }
-        let targetAlpha: CGFloat = visible ? 1.0 : 0.0
-        let targetTransform: CGAffineTransform = visible
-            ? .identity
-            : CGAffineTransform(translationX: 0, y: 12).scaledBy(x: 0.92, y: 0.92)
-
-        if animated && !(hostDelegate?.spicyLyricsIsReduceMotionEnabled() ?? false) {
-            UIView.animate(
-                withDuration: visible ? 0.36 : 0.22,
-                delay: 0,
-                usingSpringWithDamping: 0.84,
-                initialSpringVelocity: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.syncPillContainer.alpha = targetAlpha
-                self.syncPillContainer.transform = targetTransform
-            } completion: { _ in
-                if !self.isSyncPillShown {
-                    self.syncPillContainer.isHidden = true
-                }
-            }
-        } else {
-            syncPillContainer.alpha = targetAlpha
-            syncPillContainer.transform = targetTransform
-            syncPillContainer.isHidden = !visible
-        }
-    }
-
-    @objc private func didTapSyncPill() {
-        hostDelegate?.spicyLyricsDidTriggerHaptic()
-        snapBackToSync()
-    }
+    // MARK: - Manual Scroll Yield & Automatic Idle Re-Sync
 
     private func snapBackToSync() {
         autoResumeWorkItem?.cancel()
         autoResumeWorkItem = nil
-        guard isUserScrolling else {
-            setSyncPillVisible(false, animated: true)
-            return
-        }
+        manualScrollIdleDeadline = 0
+        guard isUserScrolling else { return }
         // Stop any residual scroll deceleration cleanly before handing off to the spring
         scrollView.setContentOffset(scrollView.contentOffset, animated: false)
         isUserScrolling = false
-        setSyncPillVisible(false, animated: true)
 
         springScrollY = scrollView.contentOffset.y
         springScrollVelocity = 0
@@ -2043,23 +1967,22 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private func scheduleIdleAutoSync() {
         autoResumeWorkItem?.cancel()
         guard let doc = currentDocument, doc.syncType != SGSpicySyncType.none else { return }
+        manualScrollIdleDeadline = CACurrentMediaTime() + Self.autoResumeDelay
         let item = DispatchWorkItem { [weak self] in
             self?.snapBackToSync()
         }
         autoResumeWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoResumeDelay, execute: item)
     }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         autoResumeWorkItem?.cancel()
         autoResumeWorkItem = nil
         isAutoScrollAnimating = false
+        manualScrollIdleDeadline = .infinity
         if !isUserScrolling {
             isUserScrolling = true
             virtualizeVisibleLines(animatedStyle: true)
-        }
-        if currentDocument?.syncType != SGSpicySyncType.none {
-            setSyncPillVisible(true, animated: true)
         }
     }
 
@@ -2072,6 +1995,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate {
             scheduleIdleAutoSync()
+        } else {
+            manualScrollIdleDeadline = .infinity
         }
     }
 
@@ -2084,9 +2009,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         guard let doc = currentDocument, let layout = docLayout, doc.syncType != .none else { return }
         let ptInSelf = recognizer.location(in: self)
-        if !syncPillContainer.isHidden && syncPillContainer.frame.insetBy(dx: -8, dy: -8).contains(ptInSelf) {
-            return
-        }
         if let extras = extrasButton, !extras.isHidden && extras.frame.insetBy(dx: -8, dy: -8).contains(ptInSelf) {
             return
         }
@@ -2110,9 +2032,10 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 predictedClockMs = Double(targetMs)
                 lastReportedRawMs = targetMs
                 autoResumeWorkItem?.cancel()
+                autoResumeWorkItem = nil
+                manualScrollIdleDeadline = 0
                 scrollView.setContentOffset(scrollView.contentOffset, animated: false)
                 isUserScrolling = false
-                setSyncPillVisible(false, animated: true)
                 evaluateActiveLines(nowMs: Double(targetMs), initialSnap: false)
                 springScrollY = scrollView.contentOffset.y
                 isAutoScrollAnimating = true
