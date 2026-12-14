@@ -49,7 +49,7 @@ UIViewController *SGAboutPage(void) {
         ]),
         SGSection(nil, @[
             withSymbol(SGLinkRow(@"GitHub", @"BongooHi/prism", SGRepoURL), @"chevron.left.forwardslash.chevron.right"),
-            withSymbol(SGPageRow(@"Licenses", ^UIViewController *{ return SGLicensesPage(); }), @"doc.text"),
+            withSymbol(SGPageRow(@"Licenses & Credits", ^UIViewController *{ return SGLicensesPage(); }), @"doc.text"),
             withSymbol(SGActionRow(@"Welcome tour", nil, ^{ SGShowOnboarding(); }), @"map"),
         ]),
         SGBackupSection(),

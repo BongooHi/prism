@@ -44,8 +44,28 @@ void SGFitNote(UITableView *table, UIView *wrapper, CGFloat top, CGFloat bottom)
     else table.tableFooterView = wrapper;
 }
 
+static CGFloat topBarHeight(UITableView *table) {
+    UIWindow *window = table.window;
+    if (!window || !table.superview) return 0;
+    UIViewController *vc = nil;
+    for (UIResponder *r = table.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) {
+            vc = (UIViewController *)r;
+            break;
+        }
+    }
+    UINavigationController *nav = vc.navigationController;
+    if (!nav || nav.navigationBarHidden) return 0;
+    UINavigationBar *bar = nav.navigationBar;
+    if (!bar || !bar.window || bar.hidden || bar.alpha <= 0.01 || bar.bounds.size.height <= 0) return 0;
+    CGFloat barMaxY = CGRectGetMaxY(SGFrameIn(bar, window));
+    CGFloat tableMinY = CGRectGetMinY(SGFrameIn(table, window));
+    return MAX(0, ceil(barMaxY - tableMinY - table.safeAreaInsets.top));
+}
+
 static CGFloat barsHeight(UIView *view) {
     UIWindow *window = view.window;
+    if (!window) return 0;
     __block CGFloat top = window.bounds.size.height;
     SGForEachView(window, ^(UIView *v) {
         NSString *name = NSStringFromClass(v.class);
@@ -56,15 +76,29 @@ static CGFloat barsHeight(UIView *view) {
     return window.bounds.size.height - top;
 }
 
-// The now playing bar and the tab bar float over the content, and the safe area does not cover
-// them, so the pages inset themselves by however much of the window the bars take.
+// Spotify's SPNavigationBar (54pt Liquid Glass top bar) and the floating Now Playing + Tab bars are not
+// always reflected in UIKit's safeAreaInsets on plain UITableViewController pages, so inset both ends cleanly.
 void SGInsetForBars(UITableView *table) {
+    CGFloat top = topBarHeight(table);
     CGFloat bottom = MAX(0, barsHeight(table) - table.safeAreaInsets.bottom);
-    if (table.contentInset.bottom == bottom) return;
-    UIEdgeInsets inset = table.contentInset;
+    UIEdgeInsets current = table.contentInset;
+    if (fabs(current.top - top) < 0.5 && fabs(current.bottom - bottom) < 0.5) return;
+
+    CGFloat oldRestY = -(table.safeAreaInsets.top + current.top);
+    BOOL wasAtTop = !table.isDragging && !table.isDecelerating && (table.contentOffset.y <= oldRestY + 2.0);
+
+    UIEdgeInsets inset = current;
+    inset.top = top;
     inset.bottom = bottom;
     table.contentInset = inset;
     table.verticalScrollIndicatorInsets = inset;
+
+    if (wasAtTop && fabs(current.top - top) >= 0.5) {
+        CGFloat newRestY = -table.adjustedContentInset.top;
+        if (fabs(table.contentOffset.y - newRestY) > 0.5) {
+            table.contentOffset = CGPointMake(table.contentOffset.x, newRestY);
+        }
+    }
 }
 
 // The pages follow the running look's black and accent colour, read here by their keys so the page

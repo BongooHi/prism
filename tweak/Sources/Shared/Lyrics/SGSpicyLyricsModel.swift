@@ -249,12 +249,13 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
                 parts.append("Mapped by \(mapper)")
             }
         }
+        parts.append("Spicy Lyrics Mobile")
         if !songwriters.isEmpty {
             let writers = songwriters
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             if !writers.isEmpty {
-                return parts.joined(separator: " · ") + "\nWritten by " + writers.joined(separator: ", ")
+                return "Written by " + writers.joined(separator: ", ") + "\n" + parts.joined(separator: " · ")
             }
         }
         return parts.joined(separator: " · ")

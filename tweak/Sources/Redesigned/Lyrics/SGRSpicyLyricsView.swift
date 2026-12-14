@@ -1,24 +1,34 @@
-// Native Swift Spicy Lyrics Renderer (lean & battery-safe for iPhone 12 Pro and ProMotion displays).
+// Native Swift + CoreAnimation Port of Spicy Lyrics Mobile (https://github.com/spicylyrics/mobile, by TheX24)
+// and Spicy Lyrics (https://github.com/Spikerko/spicy-lyrics, by Spikerko), with two word-by-word modes:
 //
-// Visual choreography:
-//   - Indivisible joined-syllable word-cluster layout (no mid-word wrapping across lines like no-one / si-tting)
-//   - Exact CoreText glyph-bounds CAGradientLayer sweep masks (monotone cubic across joined syllables,
-//     keeping unsung words on the active line dimmed at ~0.35 alpha until swept)
-//   - Rise-and-settle bell envelope (sin(progress * .pi) eased curve: lifts up to -3.5pt & 1.04x scale,
-//     then settles smoothly back down to 0pt / 1.0x as each syllable finishes)
-//   - Multi-layered additive CALayer text bloom (crisp white core glow + soft warm-white outer aura),
-//     scaled by Effects & Glow Strength (0.0x–1.6x), dropping to 0 GPU shadow cost once settled
-//   - Smooth dim + scale distance falloff (0.94x -> 0.88x) on surrounding lines with ZERO per-line blur layers
-//   - Graceful customizable scroll curve (~0.75s critically-damped glide default) + ~35ms per-row wave stagger
-//   - Synthesized progressive 3-dot instrumental indicator on all >= 2.2s gaps (dot 1 -> 2 -> 3 illumination +
-//     sinusoidal wave bobbing) with smooth final ~350ms shrink/fade + row-height collapse into incoming line
-//   - Strict viewport virtualization: only ~5–7 visible lines are mounted & animated; offscreen lines freeze
+// 1. Spicy Lyrics Mode (Default — 1:1 Port of spicylyrics/mobile):
+//    - Exact spr.lua damped SpringSimulation (frequency in Hz × 2π, closed-form underdamped/critical/overdamped,
+//      momentum-preserving retargets) + natural tridiagonal CubicSplineInterpolator control points:
+//        * Word scale (0->0.95, 0.7->1.0505, 1->1 @ 0.88Hz ζ=0.64), yOffset (0->0.01, 0.9->-1/60, 1->0 @ 1.45Hz ζ=0.40),
+//          glow (0->0, 0.15->1, 0.6->1, 1->0 @ 1.18Hz ζ=0.56)
+//        * Split-syllable scaleAnchor (1.0 first part, 0.5 middle/whole, 0.0 last part; mirrored for RTL)
+//        * Held-word (>= 1000ms, -250ms tail trim) per-letter emphasis: letterScale (0->0.95, 0.7->1.175, 1->1),
+//          letterYOffset (0->0.01, 0.9->-1/56, 1->0 × 2*fontSize), distance falloff 1/(1+d^2.8), glowFalloff 1/(1+0.9d),
+//          easeSinOut active letter wipe, and 1.85x letter glow halo
+//        * 3-state line lifecycle (NotSung 0.51 -> Active 1.0 -> Sung 0.497 over 200ms cubic-bezier(0.61,1,0.88,1))
+//          with checkNextLine spring finalization pass so finished lines settle smoothly instead of freezing mid-lift
+//        * Exact -20%..100% (20% soft band) CAGradientLayer wipe across indivisible word clusters (LineWrapper CJK rules)
+//        * ScrollManager (critically-damped 1.0Hz spring & Chromium cubic-bezier(0.4,0,0,1) glide) + RippleScroll
+//          per-row staggered critically-damped springs (42ms step, ×0.9 decay below target, w = 2π * 2.1)
+//        * 3-dot interlude indicator (DotSprings across (duration - 550ms)/3, 300ms expansion, and preHiddenDotLineMs = 500ms
+//          400ms DOT_COLLAPSE_STOPS swell-then-shrink collapse seamlessly into the incoming line)
+//
+// 2. Standard (Word-by-Word) Mode (Manual choice OR automatic Low Power / thermal throttle fallback):
+//    - Full word-by-word / syllable-by-syllable -20%..100% progressive wipe and smooth line scrolling (never downgraded
+//      to line-by-line), with ZERO vertical word/letter bounce, ZERO CALayer glow shadows, and ZERO row ripple stagger.
+//
+// Strictly virtualizes ~5–7 visible lines in the viewport with zero per-line blur filters for cool thermals & 120Hz ProMotion.
 
 import UIKit
 import QuartzCore
 import CoreText
 
-// MARK: - Data Source / Host Delegate Protocol (bridged cleanly to Objective-C)
+// MARK: - Data Source / Host Delegate Protocol (bridged to Objective-C)
 
 @objc(SGRSpicyLyricsHostDelegate)
 public protocol SGRSpicyLyricsHostDelegate: AnyObject {
@@ -36,15 +46,15 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     @objc func spicyLyricsRequestRefresh()
     @objc func spicyLyricsShouldShowAttribution() -> Bool
     @objc func spicyLyricsShouldSimulateWords() -> Bool
-    /// 0 = Spicy Lyrics (default), 1 = Normal stock-style flat lyrics
+    /// 0 = Spicy Lyrics (1:1 spicylyrics/mobile, default), 1 = Standard (Word-by-Word)
     @objc func spicyLyricsRendererMode() -> Int
     /// 0 = Syllable > Word > Line (default), 1 = Word > Line, 2 = Line Sync Only
     @objc func spicyLyricsSyncPriority() -> Int
-    /// 0 = Slow & Graceful (~0.75s, default), 1 = Balanced (~0.52s), 2 = Snappy (~0.34s)
+    /// 0 = Slow & Graceful (~0.8s spring, default), 1 = Balanced (~0.55s spring), 2 = Snappy (cubic-bezier(0.4,0,0,1))
     @objc func spicyLyricsScrollSpeed() -> Int
-    /// Multiplier: 0.0 (Off), 0.55 (Subtle), 1.0 (Spicy default), 1.6 (Extra Eyecandy)
+    /// Motion & glow multiplier: 0.0 (Off), 1.0 (Subtle default — 1:1 reference), 1.45 (Spicy), 2.0 (Extra Eyecandy)
     @objc func spicyLyricsEffectStrength() -> Double
-    /// Default ON: synthesizes wavy 3-dot waiting indicator on all >= 2.2s vocal gaps
+    /// Default ON: synthesizes 3-dot interlude indicator on vocal gaps >= 2.2s
     @objc func spicyLyricsShouldShowInstrumentalDots() -> Bool
     @objc func spicyLyricsShouldShowPronunciation() -> Bool
     @objc func spicyLyricsShouldShowTranslation() -> Bool
@@ -63,11 +73,350 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     func spicyLyricsDidLongPressLine(atIndex index: Int, lineText: String)
 }
 
-// MARK: - Choreography Configuration Snapshot
+// MARK: - 1:1 Port of SpringSimulation.kt (Fractality's spr.lua, MIT)
 
-private enum SpicyRendererStyle: Int {
-    case spicy = 0
-    case normal = 1
+private struct SpicySpringSimulation {
+    private static let eps: Double = 1e-5
+
+    var frequency: Double   // Stored in Hz; converted to rad/s (× 2π) inside step()
+    var damping: Double
+    private(set) var current: Double
+    private(set) var goal: Double
+    private(set) var velocity: Double = 0.0
+
+    init(startPosition: Double, frequency: Double, damping: Double) {
+        self.current = startPosition
+        self.goal = startPosition
+        self.frequency = frequency
+        self.damping = damping
+    }
+
+    mutating func setGoal(_ target: Double, replacePosition: Bool = false) {
+        goal = target
+        if replacePosition {
+            current = target
+            velocity = 0.0
+        }
+    }
+
+    mutating func resetTo(_ value: Double) {
+        current = value
+        velocity = 0.0
+    }
+
+    @discardableResult
+    mutating func step(_ dt: Double) -> Double {
+        guard dt > 0.0 else { return current }
+        let d = damping
+        let f = frequency * (2.0 * .pi)
+        let g = goal
+        var p = current
+        var v = velocity
+
+        if abs(d - 1.0) < 1e-6 {
+            // Critically damped
+            let q = exp(-f * dt)
+            let w = dt * q
+            let c0 = q + w * f
+            let c2 = q - w * f
+            let c3 = w * f * f
+            let o = p - g
+            p = o * c0 + v * w + g
+            v = v * c2 - o * c3
+        } else if d < 1.0 {
+            // Underdamped
+            let q = exp(-d * f * dt)
+            let c = sqrt(max(0.0, 1.0 - d * d))
+            let i = cos(dt * f * c)
+            let j = sin(dt * f * c)
+
+            let z: Double
+            if c > Self.eps {
+                z = j / c
+            } else {
+                let a = dt * f
+                z = a + ((a * a) * (c * c) * (c * c) / 20.0 - c * c) * (a * a * a) / 6.0
+            }
+
+            let y: Double
+            if f * c > Self.eps {
+                y = j / (f * c)
+            } else {
+                let b = f * c
+                y = dt + ((dt * dt) * (b * b) * (b * b) / 20.0 - b * b) * (dt * dt * dt) / 6.0
+            }
+
+            let o = p - g
+            p = (o * (i + z * d) + v * y) * q + g
+            v = (v * (i - z * d) - o * (z * f)) * q
+        } else {
+            // Overdamped
+            let c = sqrt(max(1e-12, d * d - 1.0))
+            let r1 = -f * (d + c)
+            let r2 = -f * (d - c)
+            let ec1 = exp(r1 * dt)
+            let ec2 = exp(r2 * dt)
+            let o = p - g
+            let co2 = (v - o * r1) / (2.0 * f * c)
+            let co1 = ec1 * (o - co2)
+            p = co1 + co2 * ec2 + g
+            v = co1 * r1 + co2 * ec2 * r2
+        }
+
+        current = p
+        velocity = v
+        return p
+    }
+
+    func isAtRest(positionTolerance: Double = 0.0025, velocityTolerance: Double = 0.015) -> Bool {
+        abs(current - goal) <= positionTolerance && abs(velocity) <= velocityTolerance
+    }
+}
+
+// MARK: - 1:1 Port of CubicSplineInterpolator.kt & CubicBezier Easing Curves
+
+private final class SpicyCubicSpline {
+    private let xs: [Double]
+    private let ys: [Double]
+    private let ks: [Double]
+
+    init(_ points: [(Double, Double)]) {
+        let sorted = points.sorted { $0.0 < $1.0 }
+        let xArr = sorted.map(\.0)
+        let yArr = sorted.map(\.1)
+        self.xs = xArr
+        self.ys = yArr
+        self.ks = Self.naturalSplineCoefficients(xs: xArr, ys: yArr)
+    }
+
+    func at(_ t: Double) -> Double {
+        guard !xs.isEmpty else { return 0.0 }
+        if xs.count == 1 { return ys[0] }
+        let clamped = min(max(t, xs[0]), xs[xs.count - 1])
+        var i = 1
+        while i < xs.count - 1 && xs[i] < clamped {
+            i += 1
+        }
+        let seg = i - 1
+        let dx = xs[seg + 1] - xs[seg]
+        if dx == 0.0 { return ys[seg] }
+
+        let localT = (clamped - xs[seg]) / dx
+        let dy = ys[seg + 1] - ys[seg]
+        let a = ks[seg] * dx - dy
+        let b = -ks[seg + 1] * dx + dy
+        return (1.0 - localT) * ys[seg]
+             + localT * ys[seg + 1]
+             + localT * (1.0 - localT) * (a * (1.0 - localT) + b * localT)
+    }
+
+    private static func naturalSplineCoefficients(xs: [Double], ys: [Double]) -> [Double] {
+        let n = xs.count
+        var ks = Array(repeating: 0.0, count: n)
+        guard n >= 2 else { return ks }
+        if n == 2 {
+            let dx = xs[1] - xs[0]
+            let slope = dx != 0 ? (ys[1] - ys[0]) / dx : 0.0
+            ks[0] = slope
+            ks[1] = slope
+            return ks
+        }
+
+        var a = Array(repeating: 0.0, count: n)
+        var b = Array(repeating: 0.0, count: n)
+        var c = Array(repeating: 0.0, count: n)
+        var d = Array(repeating: 0.0, count: n)
+
+        let dxFirst = max(1e-9, xs[1] - xs[0])
+        b[0] = 2.0 / dxFirst
+        c[0] = 1.0 / dxFirst
+        d[0] = 3.0 * (ys[1] - ys[0]) / (dxFirst * dxFirst)
+
+        for i in 1..<(n - 1) {
+            let dx0 = max(1e-9, xs[i] - xs[i - 1])
+            let dx1 = max(1e-9, xs[i + 1] - xs[i])
+            a[i] = 1.0 / dx0
+            b[i] = 2.0 * (1.0 / dx0 + 1.0 / dx1)
+            c[i] = 1.0 / dx1
+            d[i] = 3.0 * ((ys[i] - ys[i - 1]) / (dx0 * dx0) + (ys[i + 1] - ys[i]) / (dx1 * dx1))
+        }
+
+        let last = n - 1
+        let dxLast = max(1e-9, xs[last] - xs[last - 1])
+        a[last] = 1.0 / dxLast
+        b[last] = 2.0 / dxLast
+        d[last] = 3.0 * (ys[last] - ys[last - 1]) / (dxLast * dxLast)
+
+        for i in 1..<n {
+            let m = a[i] / b[i - 1]
+            b[i] -= m * c[i - 1]
+            d[i] -= m * d[i - 1]
+        }
+
+        ks[last] = d[last] / b[last]
+        for i in stride(from: n - 2, through: 0, by: -1) {
+            ks[i] = (d[i] - c[i] * ks[i + 1]) / b[i]
+        }
+        return ks
+    }
+}
+
+private struct SpicyCubicBezier {
+    let x1: Double
+    let y1: Double
+    let x2: Double
+    let y2: Double
+
+    func transform(_ x: Double) -> Double {
+        if x <= 0.0 { return 0.0 }
+        if x >= 1.0 { return 1.0 }
+
+        var u = x
+        for _ in 0..<6 {
+            let bx = sampleCurve(a: x1, b: x2, t: u) - x
+            if abs(bx) < 1e-6 {
+                return sampleCurve(a: y1, b: y2, t: u)
+            }
+            let dbx = sampleCurveDerivative(a: x1, b: x2, t: u)
+            if abs(dbx) < 1e-6 { break }
+            u = min(1.0, max(0.0, u - bx / dbx))
+        }
+
+        var lo = 0.0
+        var hi = 1.0
+        u = x
+        for _ in 0..<12 {
+            let bx = sampleCurve(a: x1, b: x2, t: u)
+            if abs(bx - x) < 1e-6 { break }
+            if x > bx { lo = u } else { hi = u }
+            u = (lo + hi) * 0.5
+        }
+        return sampleCurve(a: y1, b: y2, t: u)
+    }
+
+    private func sampleCurve(a: Double, b: Double, t: Double) -> Double {
+        let inv = 1.0 - t
+        return 3.0 * inv * inv * t * a + 3.0 * inv * t * t * b + t * t * t
+    }
+
+    private func sampleCurveDerivative(a: Double, b: Double, t: Double) -> Double {
+        let inv = 1.0 - t
+        return 3.0 * inv * inv * a + 6.0 * inv * t * (b - a) + 3.0 * t * t * (1.0 - b)
+    }
+}
+
+// MARK: - Reference Constants & Splines from LyricsAnimator.kt / RenderConfig.kt / LyricsRenderer.kt
+
+private enum SpicyReference {
+    // Word & letter spring constants (LyricsAnimator.kt lines 86-91)
+    static let scaleFrequency: Double = 0.88
+    static let scaleDamping: Double = 0.64
+    static let yOffsetFrequency: Double = 1.45
+    static let yOffsetDamping: Double = 0.40
+    static let glowFrequency: Double = 1.18
+    static let glowDamping: Double = 0.56
+
+    // Interlude 3-dot spring constants (LyricsAnimator.kt lines 94-101)
+    static let dotScaleFrequency: Double = 0.70
+    static let dotScaleDamping: Double = 0.60
+    static let dotYOffsetFrequency: Double = 1.25
+    static let dotYOffsetDamping: Double = 0.40
+    static let dotGlowFrequency: Double = 1.00
+    static let dotGlowDamping: Double = 0.50
+    static let dotOpacityFrequency: Double = 1.00
+    static let dotOpacityDamping: Double = 0.50
+
+    // Whole-line glow spring (line-synced mode)
+    static let lineGlowFrequency: Double = 1.00
+    static let lineGlowDamping: Double = 0.50
+
+    // Held-word letter synthesis constants (LetterSynthesizer.kt & LyricsRenderer.kt)
+    static let letterDurationThresholdMs: Int = 1000
+    static let letterTailTrimMs: Int = 250
+    static let letterMaxGraphemes: Int = 14
+    static let sungLetterGlowInput: Double = 0.20
+    static let heldLetterGlowOpacityMultiplier: Double = 1.85
+    static let referenceDesktopLyricPx: Double = 56.0
+
+    // Opacity & gradient constants (RenderConfig.kt & LyricsRenderer.kt)
+    static let gradientAlphaBright: CGFloat = 0.95
+    static let gradientAlphaDim: CGFloat = 0.50
+    static let lineModeAlphaDim: CGFloat = 0.35
+    static let backgroundAlphaBright: CGFloat = 0.62
+    static let backgroundAlphaDim: CGFloat = 0.30
+
+    static let lineOpacityActive: CGFloat = 1.00
+    static let lineOpacityNotSung: CGFloat = 0.51
+    static let lineOpacitySung: CGFloat = 0.497
+    static let lineTransitionSec: Double = 0.20
+
+    // Interlude timing constants (LyricsTimelineBuilder.kt & LyricsAnimator.kt)
+    static let interludeThresholdMs: Int = 2200
+    static let interludeTimePaddingMs: Double = 550.0
+    static let preHiddenDotLineMs: Double = 500.0
+    static let dotGroupExpansionMs: Double = 300.0
+    static let dotGroupCollapseMs: Double = 400.0
+
+    // Reference splines
+    static let wordScaleSpline = SpicyCubicSpline([(0.0, 0.95), (0.7, 1.0505), (1.0, 1.0)])
+    static let wordYOffsetSpline = SpicyCubicSpline([(0.0, 0.01), (0.9, -1.0 / 60.0), (1.0, 0.0)])
+    static let wordGlowSpline = SpicyCubicSpline([(0.0, 0.0), (0.15, 1.0), (0.6, 1.0), (1.0, 0.0)])
+    static let letterScaleSpline = SpicyCubicSpline([(0.0, 0.95), (0.7, 1.175), (1.0, 1.0)])
+    static let letterYOffsetSpline = SpicyCubicSpline([(0.0, 0.01), (0.9, -1.0 / 56.0), (1.0, 0.0)])
+    static let lineGlowSpline = SpicyCubicSpline([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+    static let dotScaleSpline = SpicyCubicSpline([(0.0, 0.75), (0.7, 1.05), (1.0, 1.0)])
+    static let dotYOffsetSpline = SpicyCubicSpline([(0.0, 0.0), (0.9, -0.12), (1.0, 0.0)])
+    static let dotGlowSpline = SpicyCubicSpline([(0.0, 0.0), (0.6, 1.0), (1.0, 1.0)])
+    static let dotOpacitySpline = SpicyCubicSpline([(0.0, 0.35), (0.6, 1.0), (1.0, 1.0)])
+
+    // Reference easings
+    static let lineOpacityEasing = SpicyCubicBezier(x1: 0.61, y1: 1.0, x2: 0.88, y2: 1.0)
+    static let dotExpandEasing = SpicyCubicBezier(x1: 0.37, y1: 0.0, x2: 0.63, y2: 1.0)
+    static let scrollGlideEasing = SpicyCubicBezier(x1: 0.4, y1: 0.0, x2: 0.0, y2: 1.0)
+
+    // Mixed.css .pre-hidden .dotGroup 0.4s collapse curve (dips to -0.189 so 1 - y swells to 1.189x before 0.0x)
+    private static let dotCollapseStops: [Double] = [
+        0.0, 0.0, 0.094, -0.006, 0.18, -0.029, 0.433, -0.157,
+        0.514, -0.185, 0.559, -0.189, 0.60, -0.182, 0.639, -0.163,
+        0.676, -0.133, 0.723, -0.074, 0.767, 0.006, 0.85, 0.238,
+        0.927, 0.566, 1.0, 1.0,
+    ]
+
+    static func dotGroupCollapseEasing(_ fraction: Double) -> Double {
+        let f = min(1.0, max(0.0, fraction))
+        let stops = dotCollapseStops
+        var idx = 0
+        while idx < stops.count - 4 && f > stops[idx + 2] {
+            idx += 2
+        }
+        let x0 = stops[idx]
+        let y0 = stops[idx + 1]
+        let x1 = stops[idx + 2]
+        let y1 = stops[idx + 3]
+        return y0 + (y1 - y0) * ((f - x0) / max(0.0001, x1 - x0))
+    }
+
+    static func easeSinOut(_ t: Double) -> Double {
+        sin(min(1.0, max(0.0, t)) * (.pi * 0.5))
+    }
+
+    static func boostedScale(_ scale: Double, boost: Double) -> CGFloat {
+        if boost <= 0.001 { return 1.0 }
+        let val = scale > 1.0 ? (1.0 + (scale - 1.0) * boost) : scale
+        return CGFloat(val)
+    }
+
+    static func boostedLift(_ yOffset: Double, boost: Double) -> Double {
+        if boost <= 0.001 { return 0.0 }
+        return yOffset < 0.0 ? (yOffset * boost) : yOffset
+    }
+}
+
+// MARK: - Choreography Configuration & Element State
+
+private enum SpicyRendererMode: Int {
+    case spicy = 0      // 1:1 Spicy Lyrics Mobile engine
+    case standard = 1   // Low-overhead Apple Music / Chroma word-by-word sweep
 }
 
 private enum SpicySyncPriorityMode: Int {
@@ -80,18 +429,16 @@ private enum SpicyScrollPreset: Int {
     case slowGraceful = 0
     case balanced = 1
     case snappy = 2
+}
 
-    var springOmega: CGFloat {
-        switch self {
-        case .slowGraceful: return 7.4   // ~0.75s smooth critically-damped glide
-        case .balanced:     return 10.6  // ~0.52s balanced glide
-        case .snappy:       return 16.0  // ~0.34s crisp response
-        }
-    }
+private enum SpicyElementState: Int {
+    case notSung = 0
+    case active = 1
+    case sung = 2
 }
 
 private struct SpicyChoreographyConfig: Equatable {
-    let rendererStyle: SpicyRendererStyle
+    let rendererMode: SpicyRendererMode
     let syncPriority: SpicySyncPriorityMode
     let scrollPreset: SpicyScrollPreset
     let effectStrength: Double
@@ -99,16 +446,16 @@ private struct SpicyChoreographyConfig: Equatable {
     let simulateWords: Bool
 
     static func current(from delegate: SGRSpicyLyricsHostDelegate?) -> SpicyChoreographyConfig {
-        let style = SpicyRendererStyle(rawValue: delegate?.spicyLyricsRendererMode() ?? 0) ?? .spicy
+        let mode = SpicyRendererMode(rawValue: delegate?.spicyLyricsRendererMode() ?? 0) ?? .spicy
         let sync = SpicySyncPriorityMode(rawValue: delegate?.spicyLyricsSyncPriority() ?? 0) ?? .syllable
         let scroll = SpicyScrollPreset(rawValue: delegate?.spicyLyricsScrollSpeed() ?? 0) ?? .slowGraceful
         let rawStrength = delegate?.spicyLyricsEffectStrength() ?? 1.0
-        let strength = style == .normal ? 0.0 : max(0.0, min(1.8, rawStrength))
-        let dots = (style == .spicy) && (delegate?.spicyLyricsShouldShowInstrumentalDots() ?? true)
-        let sim = (style == .spicy) && (delegate?.spicyLyricsShouldSimulateWords() ?? false)
+        let strength = mode == .standard ? 0.0 : max(0.0, min(2.4, rawStrength))
+        let dots = delegate?.spicyLyricsShouldShowInstrumentalDots() ?? true
+        let sim = delegate?.spicyLyricsShouldSimulateWords() ?? false
         return SpicyChoreographyConfig(
-            rendererStyle: style,
-            syncPriority: style == .normal ? .line : sync,
+            rendererMode: mode,
+            syncPriority: sync,
             scrollPreset: scroll,
             effectStrength: strength,
             showInstrumentalDots: dots,
@@ -117,7 +464,7 @@ private struct SpicyChoreographyConfig: Equatable {
     }
 }
 
-// MARK: - Direction & Bidi Helpers
+// MARK: - Direction, CJK & Word-Run Helpers (LineWrapper.kt & LetterSynthesizer.kt)
 
 private func sgIsRightToLeftText(_ text: String) -> Bool {
     for scalar in text.unicodeScalars {
@@ -134,13 +481,194 @@ private func sgIsRightToLeftText(_ text: String) -> Bool {
     return false
 }
 
+private enum SpicyScriptRules {
+    private static let noBreakBefore: Set<Character> = Set("。、，．！？；：）」』】〉》〕］｝”’…—〜ー・,.!?;:)]}%'")
+    private static let noBreakAfter: Set<Character> = Set("（「『【〈《〔［｛“‘([{")
+    private static let wordJoiners: Set<Character> = Set("-‐‑‒–—―/")
+
+    static func isUnspacedScalar(_ v: UInt32) -> Bool {
+        (0x0E00...0x0EFF).contains(v) || (0x1000...0x109F).contains(v) || (0x1780...0x17FF).contains(v) ||
+        (0x2E80...0x2FDF).contains(v) || (0x3005...0x3007).contains(v) || (0x3021...0x3029).contains(v) ||
+        (0x3038...0x303B).contains(v) || (0x3040...0x30FF).contains(v) || (0x31F0...0x31FF).contains(v) ||
+        (0x3400...0x4DBF).contains(v) || (0x4E00...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v) ||
+        (0xFF66...0xFF9F).contains(v) || (0x20000...0x323AF).contains(v)
+    }
+
+    static func containsUnspaced(_ text: String) -> Bool {
+        text.unicodeScalars.contains { isUnspacedScalar($0.value) }
+    }
+
+    /// LineWrapper.kt: glued syllables OR CJK punctuation forbidden at line start/end stay bound for line wrapping.
+    static func forbidsLineBreakBetween(_ prev: String, and next: String) -> Bool {
+        guard let lastCh = prev.last, let firstCh = next.first else { return false }
+        return noBreakAfter.contains(lastCh) || noBreakBefore.contains(firstCh)
+    }
+
+    /// LetterSynthesizer.startsNewWord: across a hyphen/dash/slash or unspaced CJK character, glued parts
+    /// remain distinct word units rather than merging into one multi-syllable word run.
+    static func startsNewWordBetween(_ prevText: String, and nextText: String) -> Bool {
+        let b = prevText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = nextText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lastCh = b.last, let firstCh = a.first else { return true }
+        if wordJoiners.contains(lastCh) || wordJoiners.contains(firstCh) { return true }
+        let lastUnspaced = lastCh.unicodeScalars.contains { isUnspacedScalar($0.value) }
+        let firstUnspaced = firstCh.unicodeScalars.contains { isUnspacedScalar($0.value) }
+        return lastUnspaced || firstUnspaced
+    }
+}
+
+// MARK: - 1:1 Port of RippleScroll.kt (Per-Row Staggered Critically-Damped Springs)
+
+private final class SpicyRippleScroll {
+    private struct RowState {
+        var p: CGFloat
+        var v: CGFloat = 0
+        var goal: CGFloat
+        var next: CGFloat
+        var wait: Double = 0
+
+        init(_ y: CGFloat) {
+            self.p = y
+            self.goal = y
+            self.next = y
+        }
+    }
+
+    private var rows: [RowState] = []
+    private var scroll: CGFloat = 0
+    private var target: Int? = nil
+    private(set) var isActive: Bool = false
+
+    func clear(at y: CGFloat, lineCount: Int = 0) {
+        scroll = y
+        target = nil
+        isActive = false
+        rows = lineCount > 0 ? Array(repeating: RowState(y), count: lineCount) : []
+    }
+
+    /// Steps per-row critically-damped springs (`w = 2π * 2.1`) with staggered `42ms` row delay.
+    /// Note: `scrollView.contentOffset.y` is at `to`; each row's visual shift in content space is `scroll - row.p`
+    /// so rows below the lead line trail behind and catch up smoothly just like RippleScroll.kt!
+    @discardableResult
+    func update(
+        from: CGFloat,
+        to: CGFloat,
+        targetIndex: Int?,
+        layout: SpicyDocumentLayout,
+        viewportHeight: CGFloat,
+        dt: Double,
+        snap: Bool,
+        userScrolling: Bool,
+        staggerScale: Double
+    ) -> Bool {
+        let count = layout.lines.count
+        guard count > 0 else {
+            isActive = false
+            return false
+        }
+        let elapsed = min(0.1, max(0.0, dt))
+        if snap || abs(to - from) > viewportHeight * 0.7 || staggerScale <= 0.001 {
+            clear(at: to, lineCount: count)
+            target = targetIndex
+            return false
+        }
+        if rows.count != count {
+            rows = Array(repeating: RowState(from), count: count)
+        }
+        if userScrolling {
+            let delta = to - scroll
+            for i in 0..<count {
+                rows[i].p += delta
+                rows[i].goal = to
+                rows[i].next = to
+                rows[i].wait = 0
+                rows[i].v = 0
+            }
+            scroll = to
+            isActive = false
+            return false
+        }
+
+        if abs(to - scroll) >= 0.05 {
+            var delay: Double = 0.0
+            var step: Double = 0.042 * min(1.35, max(0.45, staggerScale))
+            let changed = (targetIndex != target)
+            let tIdx = targetIndex ?? 0
+            for i in 0..<count {
+                rows[i].next = to
+                let lineBottomOnScreen = (layout.lines[i].top + layout.lines[i].height) - from
+                let lineTopOnScreen = layout.lines[i].top - min(from, to)
+                if lineBottomOnScreen <= 0 || lineTopOnScreen > viewportHeight + 140 {
+                    rows[i].goal = to
+                    rows[i].wait = 0
+                } else if changed {
+                    rows[i].wait = delay
+                    if delay == 0.0 {
+                        rows[i].goal = to
+                    }
+                    delay += step
+                    if i >= tIdx {
+                        step *= 0.9
+                    }
+                } else if rows[i].wait <= 0.0 {
+                    rows[i].goal = to
+                }
+            }
+            target = targetIndex
+        }
+
+        scroll = to
+        var anyMoving = false
+        let w = CGFloat(2.0 * .pi * 2.1)
+        let dtCG = CGFloat(elapsed)
+
+        for i in 0..<count {
+            if rows[i].wait > 0.0 {
+                rows[i].wait = max(0.0, rows[i].wait - elapsed)
+                if rows[i].wait == 0.0 {
+                    rows[i].goal = rows[i].next
+                }
+            }
+            let q = exp(-w * dtCG)
+            let o = rows[i].p - rows[i].goal
+            let k = rows[i].v + w * o
+            rows[i].p = (o + k * dtCG) * q + rows[i].goal
+            rows[i].v = (rows[i].v - w * k * dtCG) * q
+
+            if rows[i].wait == 0.0 && rows[i].goal == to && abs(rows[i].p - to) < 0.2 && abs(rows[i].v) < 4.0 {
+                rows[i].p = to
+                rows[i].v = 0
+            } else {
+                anyMoving = true
+            }
+        }
+        isActive = anyMoving
+        return anyMoving
+    }
+
+    /// Screen-equivalent vertical lag in content coordinates (`scroll - row.p`):
+    /// when `scroll` advances downward (`to > from`), trailing rows have `row.p < scroll` -> positive Y shift
+    /// so they visually lag downward and glide upward into place!
+    func contentYShift(for index: Int) -> CGFloat {
+        guard index >= 0, index < rows.count else { return 0 }
+        return max(-56.0, min(56.0, scroll - rows[index].p))
+    }
+}
+
 // MARK: - Precomputed Off-Thread Layout Models
+
+private struct SpicyLetterPlacement {
+    let char: String
+    let frame: CGRect
+}
 
 private struct SpicySyllablePlacement {
     let frame: CGRect
     let glyphMinX: CGFloat
     let glyphMaxX: CGFloat
-    let clusterId: Int
+    let wordRunId: Int
+    let scaleAnchorX: CGFloat
+    let letterPlacements: [SpicyLetterPlacement]
 }
 
 private struct SpicyGroupLayout {
@@ -154,6 +682,8 @@ private struct SpicyGroupLayout {
 private struct SpicyLineLayout {
     let top: CGFloat
     let height: CGFloat
+    let slotX: CGFloat
+    let slotWidth: CGFloat
     let alignRight: Bool
     let leadFont: UIFont
     let romanFont: UIFont?
@@ -172,6 +702,8 @@ private struct SpicyBreakSlot {
     let beforeLine: Int
     let baseY: CGFloat
     let rowHeight: CGFloat
+    let slotX: CGFloat
+    let slotWidth: CGFloat
     let alignRight: Bool
 }
 
@@ -184,14 +716,13 @@ private struct SpicyDocumentLayout {
     let anchorRatio: CGFloat
 }
 
-// MARK: - Layout Engine (Thread-Safe CoreText Word-Cluster & Exact Glyph Measurement)
+// MARK: - Layout Engine (Thread-Safe CoreText Word-Cluster, Scale Anchor & Held-Letter Layout)
 
 private enum SpicyLayoutBuilder {
     static let rowTighten: CGFloat = 2.0
     static let bgScale: CGFloat = 0.66
     static let bgGap: CGFloat = 4.0
     static let partGap: CGFloat = 5.0
-    static let breakMinDurationMs: Int = 2200   // All >= 2.2s vocal gaps synthesize wavy 3-dot indicator
 
     private struct SyllableMetrics {
         let advanceWidth: CGFloat
@@ -200,7 +731,7 @@ private enum SpicyLayoutBuilder {
         let inkMaxX: CGFloat
     }
 
-    private static func measureSingleSyllable(_ text: String, font: UIFont) -> SyllableMetrics {
+    private static func measureSingleText(_ text: String, font: UIFont) -> SyllableMetrics {
         let attr = NSAttributedString(string: text, attributes: [.font: font])
         let ctLine = CTLineCreateWithAttributedString(attr as CFAttributedString)
         let typoW = max(1.0, CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil)))
@@ -211,13 +742,41 @@ private enum SpicyLayoutBuilder {
             let overhang = max(0.0, maxX - typoW)
             return SyllableMetrics(advanceWidth: typoW, rightOverhang: overhang, inkMinX: minX, inkMaxX: maxX)
         }
-        let ceiled = ceil(typoW)
-        return SyllableMetrics(advanceWidth: typoW, rightOverhang: 0.0, inkMinX: 0.0, inkMaxX: ceiled)
+        return SyllableMetrics(advanceWidth: typoW, rightOverhang: 0.0, inkMinX: 0.0, inkMaxX: ceil(typoW))
     }
 
-    /// Groups joined syllables (`joinedToPrevious` or `prev.isPartOfWord`) into indivisible word clusters
-    /// so words never break mid-word across lines (`no-one`, `si-tting`), while computing exact CoreText
-    /// glyph bounds for sub-point sweep alignment.
+    private static func measureLetterPlacements(
+        for text: String,
+        font: UIFont,
+        lineH: CGFloat,
+        allowLetters: Bool
+    ) -> [SpicyLetterPlacement] {
+        guard allowLetters else { return [] }
+        let graphemes = text.map { String($0) }
+        guard graphemes.count >= 2 && graphemes.count <= SpicyReference.letterMaxGraphemes else {
+            return []
+        }
+        let attr = NSAttributedString(string: text, attributes: [.font: font])
+        let ctLine = CTLineCreateWithAttributedString(attr as CFAttributedString)
+        var cursorUTF16 = 0
+        var out: [SpicyLetterPlacement] = []
+        out.reserveCapacity(graphemes.count)
+        for chStr in graphemes {
+            let uLen = (chStr as NSString).length
+            let x0 = CGFloat(CTLineGetOffsetForStringIndex(ctLine, cursorUTF16, nil))
+            let x1 = CGFloat(CTLineGetOffsetForStringIndex(ctLine, cursorUTF16 + uLen, nil))
+            cursorUTF16 += uLen
+            let single = measureSingleText(chStr, font: font)
+            let adv = max(1.0, abs(x1 - x0))
+            let w = max(1.0, ceil(adv + single.rightOverhang))
+            out.append(SpicyLetterPlacement(
+                char: chStr,
+                frame: CGRect(x: min(x0, x1), y: 0, width: w, height: lineH)
+            ))
+        }
+        return out
+    }
+
     private static func flowSyllableClusters(
         syllables: [SGSpicySyllable],
         font: UIFont,
@@ -226,7 +785,8 @@ private enum SpicyLayoutBuilder {
         lineH: CGFloat,
         rowStep: CGFloat,
         isRTL: Bool,
-        alignRight: Bool
+        alignRight: Bool,
+        enableHeldLetters: Bool
     ) -> (placements: [SpicySyllablePlacement], bottom: CGFloat) {
         guard !syllables.isEmpty else { return ([], topOffset) }
 
@@ -234,125 +794,142 @@ private enum SpicyLayoutBuilder {
         let spaceLine = CTLineCreateWithAttributedString(spaceAttr as CFAttributedString)
         let spaceW = max(3.0, ceil(CGFloat(CTLineGetTypographicBounds(spaceLine, nil, nil, nil))))
 
-        // 1. Group contiguous joined syllables into indivisible word clusters
-        var wordRanges: [Range<Int>] = []
+        // 1. Determine glue between adjacent syllables (no space rendered between i-1 and i)
+        var gluedToPrev = Array(repeating: false, count: syllables.count)
+        for i in 1..<syllables.count {
+            gluedToPrev[i] = syllables[i].joinedToPrevious || syllables[i - 1].isPartOfWord
+        }
+
+        // 2. Semantic word runs (LetterSynthesizer.runs: glued alphabetic/Korean syllables merge into one run;
+        //    hyphens/slashes and unspaced CJK characters start their own run)
+        var wordRunIds = Array(repeating: 0, count: syllables.count)
+        var currentRun = 0
+        for i in 1..<syllables.count {
+            if gluedToPrev[i] && !SpicyScriptRules.startsNewWordBetween(syllables[i - 1].text, and: syllables[i].text) {
+                wordRunIds[i] = currentRun
+            } else {
+                currentRun += 1
+                wordRunIds[i] = currentRun
+            }
+        }
+
+        // 3. Layout wrap clusters (glued syllables OR CJK no-break punctuation stay indivisible on line wrap!)
+        var wrapRanges: [Range<Int>] = []
         var clusterStart = 0
         for i in 1..<syllables.count {
-            let isJoined = syllables[i].joinedToPrevious || syllables[i - 1].isPartOfWord
-            if !isJoined {
-                wordRanges.append(clusterStart..<i)
+            let bindForWrap = (gluedToPrev[i] && !SpicyScriptRules.containsUnspaced(syllables[i - 1].text + syllables[i].text))
+                || SpicyScriptRules.forbidsLineBreakBetween(syllables[i - 1].text, and: syllables[i].text)
+            if !bindForWrap {
+                wrapRanges.append(clusterStart..<i)
                 clusterStart = i
             }
         }
-        wordRanges.append(clusterStart..<syllables.count)
+        wrapRanges.append(clusterStart..<syllables.count)
 
-        // 2. Measure exact kerning-aware syllable advances and optical glyph bounds per word cluster
+        // 4. Kerning-aware advances & optical ink bounds across glued runs
         var metrics = Array(repeating: SyllableMetrics(advanceWidth: 1, rightOverhang: 0, inkMinX: 0, inkMaxX: 1), count: syllables.count)
-        for range in wordRanges {
+        var gIdx = 0
+        while gIdx < syllables.count {
+            var gEnd = gIdx + 1
+            while gEnd < syllables.count && gluedToPrev[gEnd] {
+                gEnd += 1
+            }
+            let range = gIdx..<gEnd
             if !isRTL && range.count > 1 {
-                let clusterStr = syllables[range].map(\.text).joined()
-                let clusterAttr = NSAttributedString(string: clusterStr, attributes: [.font: font])
-                let clusterCT = CTLineCreateWithAttributedString(clusterAttr as CFAttributedString)
-                var utf16Cursor = 0
+                let joinedStr = syllables[range].map(\.text).joined()
+                let ct = CTLineCreateWithAttributedString(NSAttributedString(string: joinedStr, attributes: [.font: font]) as CFAttributedString)
+                var uCursor = 0
                 for idx in range {
                     let sText = syllables[idx].text
                     let uLen = (sText as NSString).length
-                    let x0 = CTLineGetOffsetForStringIndex(clusterCT, utf16Cursor, nil)
-                    let x1 = CTLineGetOffsetForStringIndex(clusterCT, utf16Cursor + uLen, nil)
-                    utf16Cursor += uLen
-                    let adv = max(1.0, abs(x1 - x0))
-                    let single = measureSingleSyllable(sText, font: font)
-                    let clampedMin = min(adv - 0.5, single.inkMinX)
-                    let clampedMax = max(clampedMin + 1.0, min(adv + single.rightOverhang, single.inkMaxX))
+                    let x0 = CTLineGetOffsetForStringIndex(ct, uCursor, nil)
+                    let x1 = CTLineGetOffsetForStringIndex(ct, uCursor + uLen, nil)
+                    uCursor += uLen
+                    let adv = max(1.0, CGFloat(abs(x1 - x0)))
+                    let single = measureSingleText(sText, font: font)
+                    let cMin = min(adv - 0.5, single.inkMinX)
+                    let cMax = max(cMin + 1.0, min(adv + single.rightOverhang, single.inkMaxX))
                     metrics[idx] = SyllableMetrics(
                         advanceWidth: adv,
                         rightOverhang: single.rightOverhang,
-                        inkMinX: max(0.0, clampedMin),
-                        inkMaxX: clampedMax
+                        inkMinX: max(0.0, cMin),
+                        inkMaxX: cMax
                     )
                 }
             } else {
                 for idx in range {
-                    metrics[idx] = measureSingleSyllable(syllables[idx].text, font: font)
+                    metrics[idx] = measureSingleText(syllables[idx].text, font: font)
                 }
             }
+            gIdx = gEnd
         }
 
-        // 3. Flow indivisible word clusters across rows
-        struct RawItem {
+        // 5. Flow indivisible wrap clusters across rows
+        struct PlacedDraft {
             let x: CGFloat
             let advanceW: CGFloat
             let overhangW: CGFloat
             let inkMinX: CGFloat
             let inkMaxX: CGFloat
             let row: Int
-            let clusterId: Int
+            let runId: Int
         }
-
-        var rawItems: [RawItem] = []
-        rawItems.reserveCapacity(syllables.count)
+        var drafts: [PlacedDraft] = []
+        drafts.reserveCapacity(syllables.count)
 
         var x: CGFloat = 0
         var row = 0
-        var nextClusterId = 0
 
-        for (wIdx, range) in wordRanges.enumerated() {
-            let clusterAdvWidth = range.reduce(CGFloat(0)) { $0 + metrics[$1].advanceWidth }
-            let lastOverhang = metrics[range.upperBound - 1].rightOverhang
-            let clusterVisualWidth = clusterAdvWidth + lastOverhang
-            var lead: CGFloat = (x > 0 && wIdx > 0) ? spaceW : 0
+        for range in wrapRanges {
+            let firstIdx = range.lowerBound
+            var leadGap: CGFloat = (x > 0 && firstIdx > 0 && !gluedToPrev[firstIdx]) ? spaceW : 0
+            let clusterAdv = range.reduce(CGFloat(0)) { $0 + metrics[$1].advanceWidth }
+            let clusterVis = clusterAdv + metrics[range.upperBound - 1].rightOverhang
 
-            if clusterVisualWidth <= maxWidth {
-                // Indivisible word cluster: wrap the entire word together if it doesn't fit on this row
-                if x > 0 && (x + lead + clusterVisualWidth > maxWidth) {
+            if clusterVis <= maxWidth {
+                if x > 0 && (x + leadGap + clusterVis > maxWidth) {
                     row += 1
                     x = 0
-                    lead = 0
+                    leadGap = 0
                 }
-                x += lead
-                let cid = nextClusterId
-                nextClusterId += 1
+                x += leadGap
                 for idx in range {
                     let m = metrics[idx]
-                    rawItems.append(RawItem(
+                    drafts.append(PlacedDraft(
                         x: x,
                         advanceW: m.advanceWidth,
                         overhangW: m.rightOverhang,
                         inkMinX: m.inkMinX,
                         inkMaxX: m.inkMaxX,
                         row: row,
-                        clusterId: cid
+                        runId: wordRunIds[idx]
                     ))
                     x += m.advanceWidth
                 }
             } else {
-                // Oversized cluster (> maxWidth, e.g. long unspaced CJK sentence or ultra-long compound word):
-                // give alphabetic words a fresh line first, then wrap cleanly only at syllable boundaries reaching maxWidth.
                 let clusterText = syllables[range].map(\.text).joined()
-                if x > 0 && !SGSpicyLyricsParser.containsUnspacedScript(clusterText) {
+                if x > 0 && !SpicyScriptRules.containsUnspaced(clusterText) {
                     row += 1
                     x = 0
-                    lead = 0
+                    leadGap = 0
                 }
-                x += lead
-                var cid = nextClusterId
-                nextClusterId += 1
+                x += leadGap
+                var splitRunOffset = 0
                 for idx in range {
                     let m = metrics[idx]
                     if x > 0 && (x + m.advanceWidth > maxWidth) {
                         row += 1
                         x = 0
-                        cid = nextClusterId
-                        nextClusterId += 1
+                        splitRunOffset += 10_000
                     }
-                    rawItems.append(RawItem(
+                    drafts.append(PlacedDraft(
                         x: x,
                         advanceW: m.advanceWidth,
                         overhangW: m.rightOverhang,
                         inkMinX: m.inkMinX,
                         inkMaxX: m.inkMaxX,
                         row: row,
-                        clusterId: cid
+                        runId: wordRunIds[idx] + splitRunOffset
                     ))
                     x += m.advanceWidth
                 }
@@ -360,28 +937,56 @@ private enum SpicyLayoutBuilder {
         }
 
         let rowCount = row + 1
-        var rects: [CGRect] = rawItems.map {
-            let baseW = isRTL ? ceil($0.advanceW) : $0.advanceW
-            return CGRect(x: $0.x, y: topOffset + CGFloat($0.row) * rowStep, width: max(1.0, baseW), height: lineH)
+        var rects: [CGRect] = drafts.map {
+            let w = isRTL ? ceil($0.advanceW) : $0.advanceW
+            return CGRect(x: $0.x, y: topOffset + CGFloat($0.row) * rowStep, width: max(1.0, w), height: lineH)
         }
-        settleRowAlignment(&rects, rows: rawItems.map(\.row), rowCount: rowCount, maxWidth: maxWidth, isRTL: isRTL, alignRight: alignRight)
+        settleRowAlignment(&rects, rows: drafts.map(\.row), rowCount: rowCount, maxWidth: maxWidth, isRTL: isRTL, alignRight: alignRight)
 
+        // 6. Compute LyricsRenderer.scaleAnchor & held-word letter placements
         var placements: [SpicySyllablePlacement] = []
-        placements.reserveCapacity(rawItems.count)
-        for i in 0..<rawItems.count {
-            let item = rawItems[i]
+        placements.reserveCapacity(drafts.count)
+
+        for i in 0..<drafts.count {
+            let item = drafts[i]
             var frame = rects[i]
             if !isRTL {
-                // Expand clear UILabel width slightly to accommodate ceil + glyph overhang without shifting siblings
                 frame.size.width = max(1.0, ceil(item.advanceW + item.overhangW))
             }
             let gMin = max(0.0, min(frame.size.width - 0.5, isRTL ? (frame.size.width - item.inkMaxX) : item.inkMinX))
             let gMax = max(gMin + 0.5, min(frame.size.width, isRTL ? (frame.size.width - item.inkMinX) : item.inkMaxX))
+
+            let sameRunPrev = (i > 0) && (drafts[i - 1].runId == item.runId) && (drafts[i - 1].row == item.row)
+            let sameRunNext = (i + 1 < drafts.count) && (drafts[i + 1].runId == item.runId) && (drafts[i + 1].row == item.row)
+
+            // Exact LyricsRenderer.scaleAnchor: first syllable scales from 1.0 (right join), middle/whole from 0.5, last from 0.0 (left join)
+            let ltrAnchor: CGFloat
+            if sameRunPrev && sameRunNext {
+                ltrAnchor = 0.5
+            } else if sameRunNext {
+                ltrAnchor = 1.0
+            } else if sameRunPrev {
+                ltrAnchor = 0.0
+            } else {
+                ltrAnchor = 0.5
+            }
+            let scaleAnchorX = isRTL ? (1.0 - ltrAnchor) : ltrAnchor
+
+            // Held-word letter placements (any word or sustained syllable >= 1000ms, non-RTL, non-CJK-unspaced)
+            let syl = syllables[i]
+            let canSplitLetters = enableHeldLetters
+                && !isRTL
+                && syl.durationMs >= SpicyReference.letterDurationThresholdMs
+                && !SpicyScriptRules.containsUnspaced(syl.text)
+            let letterPlacements = measureLetterPlacements(for: syl.text, font: font, lineH: lineH, allowLetters: canSplitLetters)
+
             placements.append(SpicySyllablePlacement(
                 frame: frame,
                 glyphMinX: gMin,
                 glyphMaxX: gMax,
-                clusterId: item.clusterId
+                wordRunId: item.runId,
+                scaleAnchorX: scaleAnchorX,
+                letterPlacements: letterPlacements
             ))
         }
 
@@ -396,7 +1001,8 @@ private enum SpicyLayoutBuilder {
         romanPlain: String?,
         romanFont: UIFont?,
         maxWidth: CGFloat,
-        alignRight: Bool
+        alignRight: Bool,
+        enableHeldLetters: Bool
     ) -> SpicyGroupLayout {
         let joinedText = syllables.map(\.text).joined()
         let isRTL = sgIsRightToLeftText(joinedText)
@@ -411,11 +1017,11 @@ private enum SpicyLayoutBuilder {
             lineH: lineH,
             rowStep: rowStep,
             isRTL: isRTL,
-            alignRight: alignRight
+            alignRight: alignRight,
+            enableHeldLetters: enableHeldLetters
         )
         var currentBottom: CGFloat = syllables.isEmpty ? 0 : leadFlow.bottom
 
-        // Optional Romanization / Pronunciation sub-row
         var romPlacements: [SpicySyllablePlacement] = []
         var romPlainRect: CGRect? = nil
 
@@ -432,7 +1038,8 @@ private enum SpicyLayoutBuilder {
                     lineH: rLineH,
                     rowStep: rStep,
                     isRTL: false,
-                    alignRight: alignRight
+                    alignRight: alignRight,
+                    enableHeldLetters: false
                 )
                 romPlacements = romFlow.placements
                 currentBottom = romFlow.bottom
@@ -497,14 +1104,14 @@ private enum SpicyLayoutBuilder {
         showPronunciation: Bool,
         showTranslation: Bool,
         textOrder: [Int],
-        showInstrumentalDots: Bool,
-        isNormalMode: Bool,
+        config: SpicyChoreographyConfig,
         attributionText: String?
     ) -> SpicyDocumentLayout {
-        let maxWidth = max(120, viewportSize.width - margin * 2)
+        let fullSlotWidth = max(120, viewportSize.width - margin * 2)
         let anchorRatio: CGFloat = 0.27
+        let hasDuet = document.lines.contains { $0.isOppositeAligned }
+        let duetColumnInset: CGFloat = hasDuet ? round(min(42.0, viewportSize.width * 0.085)) : 0.0
 
-        // Determine font hierarchy from textOrder (0=lyrics, 1=pronunciation, 2=translation)
         let sizes: [CGFloat] = [baseFontSize, round(baseFontSize * 0.65), round(baseFontSize * 0.54)]
         var lyricsFont = UIFont.systemFont(ofSize: baseFontSize, weight: .bold)
         var romanFont: UIFont? = nil
@@ -527,7 +1134,7 @@ private enum SpicyLayoutBuilder {
 
         let bgLeadFont = UIFont.systemFont(ofSize: round(lyricsFont.pointSize * bgScale), weight: .bold)
         let bgRomanFont = romanFont.map { UIFont.systemFont(ofSize: round($0.pointSize * bgScale), weight: .semibold) }
-        let dynamicBreakRowHeight = round(ceil(lyricsFont.lineHeight) * 0.96 + lineGap * 0.65)
+        let dynamicBreakRowHeight = round(ceil(lyricsFont.lineHeight) * 0.96 + lineGap * 0.62)
 
         var yCursor: CGFloat = round(viewportSize.height * anchorRatio)
         var lineLayouts: [SpicyLineLayout] = []
@@ -536,34 +1143,41 @@ private enum SpicyLayoutBuilder {
 
         var sungToMs = 0
         let isTimed = (document.syncType != .none)
+        let allowHeldLetters = isTimed
+            && config.rendererMode == .spicy
+            && config.syncPriority == .syllable
+            && config.effectStrength > 0.01
 
         for (idx, line) in document.lines.enumerated() {
             let leadText = line.lead.plainText
             let isRTL = sgIsRightToLeftText(leadText)
-            let alignRight = isNormalMode ? isRTL : (line.isOppositeAligned != isRTL)
+            let alignRight = (line.isOppositeAligned != isRTL)
 
-            // Standalone background vocal lines tuck slightly closer to the preceding lead line
-            if !isNormalMode && line.isBackgroundLine && idx > 0 {
+            // Duet column slot (LyricsLayoutMetrics.contentSlot): two singers read as clean opposing columns
+            let slotX: CGFloat = hasDuet ? (alignRight ? (margin + duetColumnInset) : margin) : margin
+            let slotWidth: CGFloat = hasDuet ? max(110, fullSlotWidth - duetColumnInset) : fullSlotWidth
+
+            if line.isBackgroundLine && idx > 0 {
                 yCursor = max(0, yCursor - lineGap * 0.42)
             }
 
-            // Synthesize dynamic inline 3-dot instrumental slot for any gap >= 2.2s (before line 0 or between lines).
-            // Row height expands dynamically during the break and collapses smoothly to 0pt over the final ~350ms
-            // so no permanent dead blank space or 1-frame scroll jump ever occurs.
-            if isTimed && showInstrumentalDots && !isNormalMode && (line.startTimeMs - sungToMs >= breakMinDurationMs) {
+            if isTimed && config.showInstrumentalDots && (line.startTimeMs - sungToMs >= SpicyReference.interludeThresholdMs) {
                 breakSlots.append(SpicyBreakSlot(
                     startMs: sungToMs,
                     endMs: line.startTimeMs,
                     beforeLine: idx,
                     baseY: yCursor,
                     rowHeight: dynamicBreakRowHeight,
+                    slotX: slotX,
+                    slotWidth: slotWidth,
                     alignRight: alignRight
                 ))
             }
             sungToMs = max(sungToMs, line.sungEndTimeMs)
 
-            let effectiveLeadFont = (!isNormalMode && line.isBackgroundLine) ? bgLeadFont : lyricsFont
-            let effectiveRomanFont = (!isNormalMode && line.isBackgroundLine) ? bgRomanFont : romanFont
+            let effectiveLeadFont = line.isBackgroundLine ? bgLeadFont : lyricsFont
+            let effectiveRomanFont = line.isBackgroundLine ? bgRomanFont : romanFont
+            let lineHeldLetters = allowHeldLetters && !line.isBackgroundLine && line.syncType == .syllable
 
             let leadGroupLayout = measureGroup(
                 syllables: line.lead.syllables,
@@ -571,15 +1185,15 @@ private enum SpicyLayoutBuilder {
                 romanSyllables: effectiveRomanFont != nil ? line.lead.romanizedSyllables : [],
                 romanPlain: effectiveRomanFont != nil ? line.lead.romanizedPlain : nil,
                 romanFont: effectiveRomanFont,
-                maxWidth: maxWidth,
-                alignRight: alignRight
+                maxWidth: slotWidth,
+                alignRight: alignRight,
+                enableHeldLetters: lineHeldLetters
             )
 
             var localY: CGFloat = 0
             let leadTop: CGFloat = 0
             localY += leadGroupLayout.height
 
-            // Attached tucked x-bg vocal tracks
             var bgLayouts: [(top: CGFloat, layout: SpicyGroupLayout)] = []
             for bg in line.backgrounds where !bg.syllables.isEmpty {
                 localY += bgGap
@@ -590,31 +1204,33 @@ private enum SpicyLayoutBuilder {
                     romanSyllables: bgRomanFont != nil ? bg.romanizedSyllables : [],
                     romanPlain: bgRomanFont != nil ? bg.romanizedPlain : nil,
                     romanFont: bgRomanFont,
-                    maxWidth: maxWidth,
-                    alignRight: alignRight
+                    maxWidth: slotWidth,
+                    alignRight: alignRight,
+                    enableHeldLetters: false
                 )
                 bgLayouts.append((top: bgTop, layout: measuredBg))
                 localY += measuredBg.height
             }
 
-            // Optional translation row
             var transRect: CGRect? = nil
             if let tFont = transFont, let trans = line.translation, !trans.isEmpty {
                 localY += partGap
                 let bounds = (trans as NSString).boundingRect(
-                    with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+                    with: CGSize(width: slotWidth, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading],
                     attributes: [.font: tFont],
                     context: nil
                 )
                 let th = ceil(bounds.height)
-                transRect = CGRect(x: 0, y: localY, width: maxWidth, height: th)
+                transRect = CGRect(x: 0, y: localY, width: slotWidth, height: th)
                 localY += th
             }
 
             lineLayouts.append(SpicyLineLayout(
                 top: yCursor,
                 height: localY,
+                slotX: slotX,
+                slotWidth: slotWidth,
                 alignRight: alignRight,
                 leadFont: effectiveLeadFont,
                 romanFont: effectiveRomanFont,
@@ -629,12 +1245,12 @@ private enum SpicyLayoutBuilder {
             yCursor += localY + lineGap
         }
 
-        let footerTop = yCursor + 12
+        let footerTop = yCursor + 14
         var footerHeight: CGFloat = 0
         if let attr = attributionText, !attr.isEmpty {
             let footerFont = UIFont.systemFont(ofSize: 12.5, weight: .medium)
             let rect = (attr as NSString).boundingRect(
-                with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+                with: CGSize(width: fullSlotWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                 attributes: [.font: footerFont],
                 context: nil
@@ -656,73 +1272,66 @@ private enum SpicyLayoutBuilder {
     }
 }
 
-// MARK: - Syllable View (0.35 Dim Base + Exact Glyph-Bounds Masked Lit Layer + Bell Envelope + Multi-Layer Bloom)
+// MARK: - Masked Glyph Fragment View (Used for Syllables and Held-Word Letters)
 
-private final class SpicySyllableView: UIView {
-    private static let warmAuraCGColor = UIColor(red: 1.0, green: 0.96, blue: 0.88, alpha: 1.0).cgColor
-
-    let syllable: SGSpicySyllable
+private final class SpicyGlyphFragmentView: UIView {
     let baseFrame: CGRect
     let glyphMinX: CGFloat
     let glyphMaxX: CGFloat
-    let clusterId: Int
-    let isBackground: Bool
 
     private let isRTL: Bool
     private let dimLabel: UILabel
-    private let auraContainerView: UIView
+    private let glowContainerView: UIView
     private let litLabel: UILabel
     private let maskGradient: CAGradientLayer
     private let solidMaskWidth: CGFloat
 
     private var configuredFeather: CGFloat = -1
-    private var lastFrontierLocal: CGFloat = .nan
+    private var lastStopLocalX: CGFloat = .nan
     private var lastTranslateY: CGFloat = 0
     private var lastScale: CGFloat = 1
-    private var lastInnerGlowOpacity: Float = 0
-    private var lastOuterAuraOpacity: Float = 0
+    private var lastShadowOpacity: Float = 0
+    private var lastShadowRadius: CGFloat = 0
 
     init(
-        syllable: SGSpicySyllable,
-        placement: SpicySyllablePlacement,
+        text: String,
+        frame: CGRect,
+        glyphMinX: CGFloat,
+        glyphMaxX: CGFloat,
+        anchorX: CGFloat,
         font: UIFont,
-        isRTL: Bool,
-        isBackground: Bool,
-        isNormalMode: Bool
+        dimAlpha: CGFloat,
+        brightAlpha: CGFloat,
+        isRTL: Bool
     ) {
-        self.syllable = syllable
-        self.baseFrame = placement.frame
-        self.glyphMinX = placement.glyphMinX
-        self.glyphMaxX = placement.glyphMaxX
-        self.clusterId = placement.clusterId
-        self.isBackground = isBackground
+        self.baseFrame = frame
+        self.glyphMinX = glyphMinX
+        self.glyphMaxX = glyphMaxX
         self.isRTL = isRTL
 
-        let rect = CGRect(origin: .zero, size: placement.frame.size)
-        self.dimLabel = UILabel(frame: rect)
-        self.auraContainerView = UIView(frame: rect)
-        self.litLabel = UILabel(frame: rect)
+        let localBounds = CGRect(origin: .zero, size: frame.size)
+        self.dimLabel = UILabel(frame: localBounds)
+        self.glowContainerView = UIView(frame: localBounds)
+        self.litLabel = UILabel(frame: localBounds)
         self.maskGradient = CAGradientLayer()
-        self.solidMaskWidth = max(4.0, rect.width + 48.0)
-        super.init(frame: placement.frame)
+        self.solidMaskWidth = max(6.0, localBounds.width + 64.0)
+        super.init(frame: frame)
         self.isUserInteractionEnabled = false
 
-        // Keep unsung words on the active line dimmed (~0.35 alpha) until the syllable sweep passes over them.
-        let dimAlpha: CGFloat = isNormalMode ? 0.42 : (isBackground ? 0.26 : 0.35)
-        let litAlpha: CGFloat = isBackground ? 0.88 : 1.0
+        layer.anchorPoint = CGPoint(x: anchorX, y: 0.5)
+        self.frame = frame
 
-        configureLabel(dimLabel, text: syllable.text, font: font, color: UIColor(white: 1.0, alpha: dimAlpha), isRTL: isRTL)
-        configureLabel(litLabel, text: syllable.text, font: font, color: UIColor(white: 1.0, alpha: litAlpha), isRTL: isRTL)
+        Self.configureLabel(dimLabel, text: text, font: font, color: UIColor(white: 1.0, alpha: dimAlpha), isRTL: isRTL)
+        Self.configureLabel(litLabel, text: text, font: font, color: UIColor(white: 1.0, alpha: brightAlpha), isRTL: isRTL)
 
-        auraContainerView.backgroundColor = .clear
-        auraContainerView.isUserInteractionEnabled = false
-        auraContainerView.clipsToBounds = false
-        // Keep masked container hidden while inactive or unsung so Core Animation skips offscreen mask/shadow passes.
-        auraContainerView.isHidden = true
+        glowContainerView.backgroundColor = .clear
+        glowContainerView.isUserInteractionEnabled = false
+        glowContainerView.clipsToBounds = false
+        glowContainerView.isHidden = true
 
         addSubview(dimLabel)
-        auraContainerView.addSubview(litLabel)
-        addSubview(auraContainerView)
+        glowContainerView.addSubview(litLabel)
+        addSubview(glowContainerView)
 
         maskGradient.colors = [
             UIColor.white.cgColor,
@@ -731,29 +1340,20 @@ private final class SpicySyllableView: UIView {
         ]
         maskGradient.startPoint = CGPoint(x: isRTL ? 1.0 : 0.0, y: 0.5)
         maskGradient.endPoint = CGPoint(x: isRTL ? 0.0 : 1.0, y: 0.5)
-        configureMaskFeather(10.0)
+        configureMaskFeather(8.0)
         litLabel.layer.mask = maskGradient
 
-        // Stage 1 additive bloom: crisp white inner core glow on litLabel.layer
-        litLabel.layer.shadowColor = UIColor.white.cgColor
-        litLabel.layer.shadowOffset = .zero
-        litLabel.layer.shadowOpacity = 0
-        litLabel.layer.shadowRadius = 5
-
-        // Stage 2 additive bloom: wide warm-white outer aura on auraContainerView.layer
-        // (derived from the masked silhouette of litLabel, so unsung characters cast zero aura!)
-        auraContainerView.layer.shadowColor = Self.warmAuraCGColor
-        auraContainerView.layer.shadowOffset = .zero
-        auraContainerView.layer.shadowOpacity = 0
-        auraContainerView.layer.shadowRadius = 14
-
-        updateSweepFrontier(groupFrontierX: isRTL ? .greatestFiniteMagnitude : -.greatestFiniteMagnitude, feather: 10.0, fullyFilled: false)
+        // Glow halo sits on glowContainerView so only the currently swept lit silhouette casts a halo!
+        glowContainerView.layer.shadowColor = UIColor.white.cgColor
+        glowContainerView.layer.shadowOffset = .zero
+        glowContainerView.layer.shadowOpacity = 0
+        glowContainerView.layer.shadowRadius = 4
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private func configureLabel(_ label: UILabel, text: String, font: UIFont, color: UIColor, isRTL: Bool) {
+    private static func configureLabel(_ label: UILabel, text: String, font: UIFont, color: UIColor, isRTL: Bool) {
         label.font = font
         label.textColor = color
         label.backgroundColor = .clear
@@ -772,486 +1372,727 @@ private final class SpicySyllableView: UIView {
     }
 
     private func configureMaskFeather(_ feather: CGFloat) {
-        guard abs(feather - configuredFeather) > 0.1 else { return }
-        configuredFeather = feather
-        let maskW = solidMaskWidth + feather
-        let solidStop = max(0.0, min(0.995, Double(solidMaskWidth / maskW)))
+        let safeF = max(1.0, feather)
+        guard abs(safeF - configuredFeather) > 0.12 else { return }
+        configuredFeather = safeF
+        let totalW = solidMaskWidth + safeF
+        let solidStop = max(0.0, min(0.996, Double(solidMaskWidth / totalW)))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         maskGradient.locations = [0.0, NSNumber(value: solidStop), 1.0]
         CATransaction.commit()
     }
 
-    func setLitVisible(_ visible: Bool) {
-        if auraContainerView.isHidden == visible {
-            auraContainerView.isHidden = !visible
+    /// Maps spicylyrics/mobile's `gradientPositionPercent` in `[-20, 100]` (`stop1 = pos/100`, `stop2 = (pos+20)/100`)
+    /// across `[wordOriginX, wordOriginX + fullWordSpan]` directly onto this fragment's CAGradientLayer mask!
+    func applyGradientPosition(
+        percent: Double,
+        wordOriginGroupX: CGFloat,
+        fullWordSpan: CGFloat
+    ) {
+        if percent <= -19.95 {
+            if !glowContainerView.isHidden {
+                glowContainerView.isHidden = true
+            }
+            lastStopLocalX = .nan
+            return
         }
-        if !visible {
-            clearGlow()
+        if glowContainerView.isHidden {
+            glowContainerView.isHidden = false
         }
-    }
 
-    func setLitAlpha(_ alpha: CGFloat) {
-        if abs(auraContainerView.alpha - alpha) > 0.005 {
-            auraContainerView.alpha = alpha
-        }
-    }
+        let span = max(2.0, fullWordSpan)
+        let bandW = max(2.0, span * 0.20)   // Exact 20% gradient transition band (stop2 - stop1 = 0.20)
+        configureMaskFeather(bandW)
 
-    func setUnsungWaitingState() {
-        setLitVisible(false)
-        resetTransformAndGlow()
-        lastFrontierLocal = .nan
-    }
-
-    /// Positions the CAGradientLayer sweep mask against exact screen/group glyph bounds so
-    /// adjacent joined syllables share one continuous sub-point gradient frontier.
-    func updateSweepFrontier(groupFrontierX: CGFloat, feather: CGFloat, fullyFilled: Bool) {
-        configureMaskFeather(feather)
         let w = bounds.width
         let h = bounds.height
-        let halfF = feather * 0.5
-
-        let targetLocal: CGFloat
-        if fullyFilled {
-            targetLocal = isRTL ? (-24.0 - halfF) : (w + 24.0 + halfF)
+        let stop1Local: CGFloat
+        if percent >= 99.95 {
+            stop1Local = isRTL ? -12.0 : (w + 12.0)
         } else {
-            let rawLocal = groupFrontierX - baseFrame.origin.x
-            targetLocal = max(-24.0 - halfF, min(w + 24.0 + halfF, rawLocal))
+            let stop1Dist = span * CGFloat(percent / 100.0)
+            if isRTL {
+                let rawLocal = (wordOriginGroupX - stop1Dist) - baseFrame.origin.x
+                stop1Local = max(-12.0, min(w + configuredFeather + 12.0, rawLocal))
+            } else {
+                let rawLocal = (wordOriginGroupX + stop1Dist) - baseFrame.origin.x
+                stop1Local = max(-configuredFeather - 12.0, min(w + 12.0, rawLocal))
+            }
         }
 
-        guard abs(targetLocal - lastFrontierLocal) > 0.05 || lastFrontierLocal.isNaN else { return }
-        lastFrontierLocal = targetLocal
+        guard abs(stop1Local - lastStopLocalX) > 0.05 || lastStopLocalX.isNaN else { return }
+        lastStopLocalX = stop1Local
 
-        let maskW = solidMaskWidth + feather
+        let totalW = solidMaskWidth + configuredFeather
         let maskX: CGFloat
         if isRTL {
-            // Solid white covers [maskX + feather, maskX + feather + solidMaskWidth]; fade is [maskX, maskX + feather]
-            maskX = targetLocal - halfF
+            // Solid covers [maskX + bandW, maskX + totalW]; fade covers [maskX, maskX + bandW]
+            maskX = stop1Local - configuredFeather
         } else {
-            // Solid white covers [maskX, maskX + solidMaskWidth]; fade is [maskX + solidMaskWidth, maskX + maskW]
-            maskX = targetLocal - solidMaskWidth - halfF
+            // Solid covers [maskX, maskX + solidMaskWidth]; fade covers [maskX + solidMaskWidth, maskX + totalW]
+            maskX = stop1Local - solidMaskWidth
         }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        maskGradient.frame = CGRect(x: maskX, y: -20.0, width: maskW, height: h + 40.0)
+        maskGradient.frame = CGRect(x: maskX, y: -20.0, width: totalW, height: h + 40.0)
         CATransaction.commit()
     }
 
-    /// Rise-and-settle bell envelope (`sin(progress * .pi)` eased curve):
-    /// rises smoothly up to `-3.5pt` and `1.04x` scale during vocalization, then settles cleanly
-    /// back down to `0pt` / `1.0x` as the syllable finishes instead of staying stuck elevated.
-    func updateChoreography(
-        nowMs: Double,
-        rangeOverride: (startMs: Double, endMs: Double)?,
-        isWholeLine: Bool,
-        effectStrength: Double,
-        reduceMotion: Bool,
-        throttled: Bool
-    ) {
-        if reduceMotion || throttled || effectStrength <= 0.001 {
-            resetTransformAndGlow()
-            return
+    func applyPose(translateY: CGFloat, scale: CGFloat, glowRadius: CGFloat, glowAlpha: Float) {
+        if abs(translateY - lastTranslateY) > 0.03 || abs(scale - lastScale) > 0.001 {
+            lastTranslateY = translateY
+            lastScale = scale
+            if abs(translateY) < 0.02 && abs(scale - 1.0) < 0.0008 {
+                transform = .identity
+            } else {
+                // Translate then scale about layer.anchorPoint (exact LyricsRenderer pivot semantics)
+                transform = CGAffineTransform(translationX: 0, y: translateY).scaledBy(x: scale, y: scale)
+            }
         }
 
-        let start = rangeOverride?.startMs ?? Double(syllable.startTimeMs)
-        let end = rangeOverride?.endMs ?? Double(syllable.endTimeMs)
-        let rawDuration = isWholeLine ? 560.0 : max(85.0, end - start)
-        let leadIn = isWholeLine ? 20.0 : 34.0
-        let settleTail = isWholeLine ? 180.0 : min(220.0, max(125.0, rawDuration * 0.30))
-        let envelopeWindow = max(270.0, rawDuration + leadIn + settleTail)
-
-        let rawProgress = (nowMs - (start - leadIn)) / envelopeWindow
-        if rawProgress <= 0.0 || rawProgress >= 1.0 {
-            resetTransformAndGlow()
-            return
+        let cleanAlpha = glowContainerView.isHidden ? Float(0) : glowAlpha
+        if abs(cleanAlpha - lastShadowOpacity) > 0.012 || (cleanAlpha > 0 && abs(glowRadius - lastShadowRadius) > 0.25) {
+            lastShadowOpacity = cleanAlpha
+            lastShadowRadius = glowRadius
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            glowContainerView.layer.shadowOpacity = cleanAlpha
+            if cleanAlpha > 0 {
+                glowContainerView.layer.shadowRadius = glowRadius
+            }
+            CATransaction.commit()
         }
-
-        // Smooth asymmetric bell: prompt vocal attack (~43% crest) and feather-soft zero-velocity landing at 1.0
-        let skewedProgress = 1.0 - pow(1.0 - rawProgress, 1.18)
-        let sineBell = sin(skewedProgress * .pi)
-        let sustained = !isWholeLine && (end - start) >= 680.0 && !syllable.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let bell = sustained ? pow(max(0.0, sineBell), 0.72) : sineBell
-
-        let strength = CGFloat(effectStrength)
-        let peakLift: CGFloat
-        let peakScaleAdd: CGFloat
-        if isWholeLine {
-            peakLift = isBackground ? 1.0 : 1.8
-            peakScaleAdd = isBackground ? 0.008 : 0.016
-        } else if isBackground {
-            peakLift = 2.0
-            peakScaleAdd = 0.020
-        } else if sustained {
-            peakLift = 3.8
-            peakScaleAdd = 0.046
-        } else {
-            peakLift = 3.5
-            peakScaleAdd = 0.040
-        }
-
-        let targetY = -peakLift * strength * CGFloat(bell)
-        let targetScale = 1.0 + peakScaleAdd * strength * CGFloat(bell)
-        applyTransform(translateY: targetY, scale: targetScale)
-
-        // Multi-layered additive CALayer text bloom on active and sustained syllables
-        let roleFactor = isWholeLine ? 0.48 : (isBackground ? 0.42 : (sustained ? 1.24 : 1.0))
-        let glowDrive = bell * effectStrength * roleFactor
-        if glowDrive > 0.02 {
-            applyMultiLayerBloom(drive: glowDrive)
-        } else {
-            clearGlow()
-        }
-    }
-
-    func resetTransformAndGlow() {
-        applyTransform(translateY: 0, scale: 1.0)
-        clearGlow()
-    }
-
-    private func applyTransform(translateY: CGFloat, scale: CGFloat) {
-        guard abs(translateY - lastTranslateY) > 0.035 || abs(scale - lastScale) > 0.0012 else { return }
-        lastTranslateY = translateY
-        lastScale = scale
-        if abs(translateY) < 0.025 && abs(scale - 1.0) < 0.0008 {
-            transform = .identity
-        } else {
-            transform = CGAffineTransform(translationX: 0, y: translateY).scaledBy(x: scale, y: scale)
-        }
-    }
-
-    private func applyMultiLayerBloom(drive: Double) {
-        let innerOp = Float(min(0.96, max(0.0, drive * 0.68)))
-        let outerOp = Float(min(0.80, max(0.0, drive * 0.46)))
-        guard abs(innerOp - lastInnerGlowOpacity) > 0.015 || abs(outerOp - lastOuterAuraOpacity) > 0.015 else {
-            return
-        }
-        lastInnerGlowOpacity = innerOp
-        lastOuterAuraOpacity = outerOp
-
-        let innerRad = CGFloat(3.5 + min(13.0, drive * 6.5))
-        let outerRad = CGFloat(10.0 + min(24.0, drive * 12.0))
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        litLabel.layer.shadowOpacity = innerOp
-        litLabel.layer.shadowRadius = innerRad
-        auraContainerView.layer.shadowOpacity = outerOp
-        auraContainerView.layer.shadowRadius = outerRad
-        CATransaction.commit()
-    }
-
-    private func clearGlow() {
-        guard lastInnerGlowOpacity > 0 || lastOuterAuraOpacity > 0 else { return }
-        lastInnerGlowOpacity = 0
-        lastOuterAuraOpacity = 0
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        litLabel.layer.shadowOpacity = 0
-        auraContainerView.layer.shadowOpacity = 0
-        CATransaction.commit()
     }
 }
 
-// MARK: - Indivisible Word-Cluster Monotone Cubic Sweep (Fritsch-Carlson Hermite Spline)
+// MARK: - Animated Syllable / Held-Word Unit (WordSprings & LetterSprings from LyricsAnimator.kt)
 
-private final class SpicyWordClusterSweep {
-    struct Knot {
-        let ms: Double
-        var x: Double
-        var slope: Double
+private final class SpicySyllableUnit {
+    private struct LetterSpringTriplet {
+        let startMs: Double
+        let endMs: Double
+        let view: SpicyGlyphFragmentView
+        var scale: SpicySpringSimulation
+        var yOffset: SpicySpringSimulation
+        var glow: SpicySpringSimulation
     }
 
-    let views: [SpicySyllableView]
-    let clusterStartMs: Int
-    let clusterEndMs: Int
-    let mergeAsWholeWord: Bool
-    private let isRTL: Bool
-    private let originInkX: CGFloat
-    private let totalSpan: CGFloat
-    private let feather: CGFloat
-    private let knots: [Knot]
+    let syllable: SGSpicySyllable
+    let placement: SpicySyllablePlacement
+    let fontSizePt: Double
+    let isBackground: Bool
+    let isRTL: Bool
 
-    init(views: [SpicySyllableView], isRTL: Bool, mergeAsWholeWord: Bool) {
-        self.views = views
+    private let mainFragment: SpicyGlyphFragmentView?
+    private var letterUnits: [LetterSpringTriplet] = []
+
+    private var scaleSpring: SpicySpringSimulation
+    private var yOffsetSpring: SpicySpringSimulation
+    private var glowSpring: SpicySpringSimulation
+
+    private let letterWindowStartMs: Double
+    private let letterWindowEndMs: Double
+
+    init(
+        syllable: SGSpicySyllable,
+        placement: SpicySyllablePlacement,
+        font: UIFont,
+        dimAlpha: CGFloat,
+        brightAlpha: CGFloat,
+        isBackground: Bool,
+        isRTL: Bool,
+        parentView: UIView
+    ) {
+        self.syllable = syllable
+        self.placement = placement
+        self.fontSizePt = Double(font.pointSize)
+        self.isBackground = isBackground
         self.isRTL = isRTL
-        self.mergeAsWholeWord = mergeAsWholeWord
 
-        let first = views[0]
-        let last = views[views.count - 1]
-        let sMs = first.syllable.startTimeMs
-        var eMs = sMs
-        for v in views where v.syllable.endTimeMs > eMs {
-            eMs = v.syllable.endTimeMs
+        let initScale = SpicyReference.wordScaleSpline.at(0.0)
+        let initY = SpicyReference.wordYOffsetSpline.at(0.0)
+        self.scaleSpring = SpicySpringSimulation(
+            startPosition: initScale,
+            frequency: SpicyReference.scaleFrequency,
+            damping: SpicyReference.scaleDamping
+        )
+        self.yOffsetSpring = SpicySpringSimulation(
+            startPosition: initY,
+            frequency: SpicyReference.yOffsetFrequency,
+            damping: SpicyReference.yOffsetDamping
+        )
+        self.glowSpring = SpicySpringSimulation(
+            startPosition: 0.0,
+            frequency: SpicyReference.glowFrequency,
+            damping: SpicyReference.glowDamping
+        )
+
+        if !placement.letterPlacements.isEmpty {
+            self.mainFragment = nil
+            let wStart = Double(syllable.startTimeMs)
+            let wEnd = max(wStart + 1.0, Double(syllable.endTimeMs - SpicyReference.letterTailTrimMs))
+            self.letterWindowStartMs = wStart
+            self.letterWindowEndMs = wEnd
+            let span = (wEnd - wStart) / Double(placement.letterPlacements.count)
+            let lInitScale = SpicyReference.letterScaleSpline.at(0.0)
+            let lInitY = SpicyReference.letterYOffsetSpline.at(0.0)
+
+            var builtLetters: [LetterSpringTriplet] = []
+            builtLetters.reserveCapacity(placement.letterPlacements.count)
+            for (idx, lp) in placement.letterPlacements.enumerated() {
+                let absFrame = lp.frame.offsetBy(dx: placement.frame.origin.x, dy: placement.frame.origin.y)
+                let lv = SpicyGlyphFragmentView(
+                    text: lp.char,
+                    frame: absFrame,
+                    glyphMinX: 0,
+                    glyphMaxX: absFrame.width,
+                    anchorX: 0.5,
+                    font: font,
+                    dimAlpha: dimAlpha,
+                    brightAlpha: brightAlpha,
+                    isRTL: false
+                )
+                parentView.addSubview(lv)
+                let ls = wStart + Double(idx) * span
+                let le = wStart + Double(idx + 1) * span
+                builtLetters.append(LetterSpringTriplet(
+                    startMs: ls,
+                    endMs: le,
+                    view: lv,
+                    scale: SpicySpringSimulation(startPosition: lInitScale, frequency: SpicyReference.scaleFrequency, damping: SpicyReference.scaleDamping),
+                    yOffset: SpicySpringSimulation(startPosition: lInitY, frequency: SpicyReference.yOffsetFrequency, damping: SpicyReference.yOffsetDamping),
+                    glow: SpicySpringSimulation(startPosition: 0.0, frequency: SpicyReference.glowFrequency, damping: SpicyReference.glowDamping)
+                ))
+            }
+            self.letterUnits = builtLetters
+        } else {
+            self.letterWindowStartMs = Double(syllable.startTimeMs)
+            self.letterWindowEndMs = Double(syllable.endTimeMs)
+            let frag = SpicyGlyphFragmentView(
+                text: syllable.text,
+                frame: placement.frame,
+                glyphMinX: placement.glyphMinX,
+                glyphMaxX: placement.glyphMaxX,
+                anchorX: placement.scaleAnchorX,
+                font: font,
+                dimAlpha: dimAlpha,
+                brightAlpha: brightAlpha,
+                isRTL: isRTL
+            )
+            parentView.addSubview(frag)
+            self.mainFragment = frag
         }
-        self.clusterStartMs = sMs
-        self.clusterEndMs = max(sMs, eMs)
+    }
+
+    var isLetterGroup: Bool { !letterUnits.isEmpty }
+
+    func applyWholeLineState(gradientPercent: Double, glowRadius: CGFloat, glowAlpha: Float) {
+        if isLetterGroup {
+            for i in 0..<letterUnits.count {
+                let lv = letterUnits[i].view
+                lv.applyGradientPosition(
+                    percent: gradientPercent,
+                    wordOriginGroupX: lv.baseFrame.origin.x,
+                    fullWordSpan: max(2.0, lv.baseFrame.width)
+                )
+                lv.applyPose(translateY: 0, scale: 1.0, glowRadius: glowRadius, glowAlpha: glowAlpha)
+            }
+        } else if let frag = mainFragment {
+            frag.applyGradientPosition(
+                percent: gradientPercent,
+                wordOriginGroupX: frag.baseFrame.origin.x,
+                fullWordSpan: max(2.0, frag.baseFrame.width)
+            )
+            frag.applyPose(translateY: 0, scale: 1.0, glowRadius: glowRadius, glowAlpha: glowAlpha)
+        }
+    }
+
+    func resetToState(
+        _ state: SpicyElementState,
+        standardMode: Bool,
+        effectStrength: Double,
+        wordOriginGroupX: CGFloat,
+        fullWordSpan: CGFloat
+    ) {
+        let grad: Double = (state == .sung) ? 100.0 : -20.0
+        let splineT: Double = (state == .sung) ? 1.0 : 0.0
+        let boost = standardMode ? 0.0 : effectStrength
+
+        if isLetterGroup {
+            let sVal = SpicyReference.letterScaleSpline.at(splineT)
+            let yVal = SpicyReference.letterYOffsetSpline.at(splineT)
+            for i in 0..<letterUnits.count {
+                letterUnits[i].scale.setGoal(sVal, replacePosition: true)
+                letterUnits[i].yOffset.setGoal(yVal, replacePosition: true)
+                letterUnits[i].glow.setGoal(0.0, replacePosition: true)
+                letterUnits[i].view.applyGradientPosition(
+                    percent: grad,
+                    wordOriginGroupX: letterUnits[i].view.baseFrame.origin.x,
+                    fullWordSpan: max(2.0, letterUnits[i].view.baseFrame.width)
+                )
+                let sc: CGFloat = standardMode ? 1.0 : SpicyReference.boostedScale(sVal, boost: boost)
+                let ty: CGFloat = standardMode ? 0.0 : CGFloat(SpicyReference.boostedLift(yVal, boost: boost) * fontSizePt * 2.0)
+                letterUnits[i].view.applyPose(translateY: ty, scale: sc, glowRadius: 0, glowAlpha: 0)
+            }
+        } else if let frag = mainFragment {
+            let sVal = SpicyReference.wordScaleSpline.at(splineT)
+            let yVal = SpicyReference.wordYOffsetSpline.at(splineT)
+            scaleSpring.setGoal(sVal, replacePosition: true)
+            yOffsetSpring.setGoal(yVal, replacePosition: true)
+            glowSpring.setGoal(0.0, replacePosition: true)
+            frag.applyGradientPosition(percent: grad, wordOriginGroupX: wordOriginGroupX, fullWordSpan: fullWordSpan)
+            let sc: CGFloat = standardMode ? 1.0 : SpicyReference.boostedScale(sVal, boost: boost)
+            let ty: CGFloat = standardMode ? 0.0 : CGFloat(SpicyReference.boostedLift(yVal, boost: boost) * fontSizePt * 2.1)
+            frag.applyPose(translateY: ty, scale: sc, glowRadius: 0, glowAlpha: 0)
+        }
+    }
+
+    /// Steps this syllable/held-word for one frame. Returns `true` when all springs have settled (`checkNextLine`).
+    @discardableResult
+    func stepFrame(
+        nowMs: Double,
+        dt: Double,
+        wordGradientPercent: Double,
+        wordOriginGroupX: CGFloat,
+        fullWordSpan: CGFloat,
+        rangeStartMs: Double,
+        rangeEndMs: Double,
+        forceFinalSungTargets: Bool,
+        standardMode: Bool,
+        effectStrength: Double
+    ) -> Bool {
+        // Lightweight Standard (Word-by-Word) mode or Effect Strength Off:
+        // full progressive word/syllable wipe with ZERO spring bounce and ZERO glow shadows!
+        if standardMode || effectStrength <= 0.001 {
+            let pct = forceFinalSungTargets ? 100.0 : wordGradientPercent
+            if isLetterGroup {
+                for i in 0..<letterUnits.count {
+                    letterUnits[i].view.applyGradientPosition(
+                        percent: pct,
+                        wordOriginGroupX: wordOriginGroupX,
+                        fullWordSpan: fullWordSpan
+                    )
+                    letterUnits[i].view.applyPose(translateY: 0, scale: 1.0, glowRadius: 0, glowAlpha: 0)
+                }
+            } else {
+                mainFragment?.applyGradientPosition(
+                    percent: pct,
+                    wordOriginGroupX: wordOriginGroupX,
+                    fullWordSpan: fullWordSpan
+                )
+                mainFragment?.applyPose(translateY: 0, scale: 1.0, glowRadius: 0, glowAlpha: 0)
+            }
+            return true
+        }
+
+        let cssPx = fontSizePt / SpicyReference.referenceDesktopLyricPx
+        let glowBoost = min(1.85, effectStrength)
+
+        // Held-word per-letter emphasis (LyricsAnimator.animateLetters & finalizeLetters)
+        if isLetterGroup {
+            return stepHeldLetters(
+                nowMs: nowMs,
+                dt: dt,
+                forceFinalSungTargets: forceFinalSungTargets,
+                effectStrength: effectStrength,
+                cssPx: cssPx,
+                glowBoost: glowBoost
+            )
+        }
+
+        guard let frag = mainFragment else { return true }
+        let grad = forceFinalSungTargets ? 100.0 : wordGradientPercent
+        frag.applyGradientPosition(percent: grad, wordOriginGroupX: wordOriginGroupX, fullWordSpan: fullWordSpan)
+
+        let targetScale: Double
+        let targetY: Double
+        let targetGlow: Double
+
+        if forceFinalSungTargets || nowMs > rangeEndMs {
+            targetScale = SpicyReference.wordScaleSpline.at(1.0)
+            targetY = SpicyReference.wordYOffsetSpline.at(1.0)
+            targetGlow = SpicyReference.wordGlowSpline.at(1.0)
+        } else if nowMs < rangeStartMs {
+            targetScale = SpicyReference.wordScaleSpline.at(0.0)
+            targetY = SpicyReference.wordYOffsetSpline.at(0.0)
+            targetGlow = SpicyReference.wordGlowSpline.at(0.0)
+        } else {
+            let dur = max(1.0, rangeEndMs - rangeStartMs)
+            let p = min(1.0, max(0.0, (nowMs - rangeStartMs) / dur))
+            targetScale = SpicyReference.wordScaleSpline.at(p)
+            targetY = SpicyReference.wordYOffsetSpline.at(p)
+            targetGlow = isBackground ? (SpicyReference.wordGlowSpline.at(p) * 0.45) : SpicyReference.wordGlowSpline.at(p)
+        }
+
+        scaleSpring.setGoal(targetScale)
+        yOffsetSpring.setGoal(targetY)
+        glowSpring.setGoal(targetGlow)
+
+        let curScale = scaleSpring.step(dt)
+        let curY = yOffsetSpring.step(dt)
+        let curGlow = max(0.0, glowSpring.step(dt))
+
+        let boostedSc = SpicyReference.boostedScale(curScale, boost: effectStrength)
+        let boostedTy = CGFloat(SpicyReference.boostedLift(curY, boost: effectStrength) * fontSizePt * 2.1)
+
+        // LyricsRenderer.kt lines 318-321: blurRadius = (4 + 2 * glow) * cssPx, alpha = glow * 0.35
+        let gAlpha: Float = curGlow > 0.015 ? Float(min(0.92, curGlow * 0.38 * glowBoost)) : 0
+        let gRadius = CGFloat((4.0 + 2.0 * curGlow) * cssPx * 1.65)
+
+        frag.applyPose(translateY: boostedTy, scale: boostedSc, glowRadius: gRadius, glowAlpha: gAlpha)
+
+        return scaleSpring.isAtRest() && yOffsetSpring.isAtRest(positionTolerance: 0.0008, velocityTolerance: 0.006) && curGlow < 0.015
+    }
+
+    private func stepHeldLetters(
+        nowMs: Double,
+        dt: Double,
+        forceFinalSungTargets: Bool,
+        effectStrength: Double,
+        cssPx: Double,
+        glowBoost: Double
+    ) -> Bool {
+        let count = letterUnits.count
+        var activeIdx = -1
+        var activePct = 0.0
+
+        if !forceFinalSungTargets && nowMs >= letterWindowStartMs && nowMs <= letterWindowEndMs {
+            for k in 0..<count {
+                let lu = letterUnits[k]
+                if nowMs >= lu.startMs && (nowMs <= lu.endMs || k == count - 1) {
+                    activeIdx = k
+                    activePct = min(1.0, max(0.0, (nowMs - lu.startMs) / max(1.0, lu.endMs - lu.startMs)))
+                    break
+                }
+            }
+        }
+
+        let baseActiveScale = activeIdx >= 0 ? SpicyReference.letterScaleSpline.at(activePct) : 1.0
+        let baseActiveY = activeIdx >= 0 ? SpicyReference.letterYOffsetSpline.at(activePct) : 0.0
+        let baseActiveGlow = activeIdx >= 0 ? SpicyReference.wordGlowSpline.at(activePct) : 0.0
+        let wordStillHoldingTail = !forceFinalSungTargets && nowMs > letterWindowEndMs && nowMs < Double(syllable.endTimeMs)
+
+        var allSettled = true
+
+        for k in 0..<count {
+            let lv = letterUnits[k].view
+            let lSpan = max(2.0, lv.baseFrame.width)
+
+            let grad: Double
+            let tScale: Double
+            let tY: Double
+            let tGlow: Double
+
+            if forceFinalSungTargets || nowMs >= Double(syllable.endTimeMs) {
+                grad = 100.0
+                tScale = 1.0
+                tY = 0.0
+                tGlow = 0.0
+            } else if nowMs < letterWindowStartMs {
+                grad = -20.0
+                tScale = SpicyReference.letterScaleSpline.at(0.0)
+                tY = SpicyReference.letterYOffsetSpline.at(0.0)
+                tGlow = 0.0
+            } else if activeIdx >= 0 {
+                if k < activeIdx {
+                    grad = 100.0
+                } else if k > activeIdx {
+                    grad = -20.0
+                } else {
+                    grad = -20.0 + 120.0 * SpicyReference.easeSinOut(activePct)
+                }
+                let dist = Double(abs(k - activeIdx))
+                let falloff = 1.0 / (1.0 + pow(dist, 2.8))
+                let glowFalloff = 1.0 / (1.0 + dist * 0.9)
+                tScale = 1.0 + (baseActiveScale - 1.0) * falloff
+                tY = baseActiveY * falloff
+                tGlow = baseActiveGlow * glowFalloff
+            } else {
+                // In the 250ms tail after the letter emphasis window while the singer finishes holding the note
+                grad = 100.0
+                tScale = 1.0
+                tY = 0.0
+                tGlow = wordStillHoldingTail ? SpicyReference.wordGlowSpline.at(SpicyReference.sungLetterGlowInput) : 0.0
+            }
+
+            lv.applyGradientPosition(percent: grad, wordOriginGroupX: lv.baseFrame.origin.x, fullWordSpan: lSpan)
+
+            letterUnits[k].scale.setGoal(tScale)
+            letterUnits[k].yOffset.setGoal(tY)
+            letterUnits[k].glow.setGoal(tGlow)
+
+            let curS = letterUnits[k].scale.step(dt)
+            let curY = letterUnits[k].yOffset.step(dt)
+            let curG = max(0.0, letterUnits[k].glow.step(dt))
+
+            let sc = SpicyReference.boostedScale(curS, boost: effectStrength)
+            // LyricsRenderer.kt line 445: letter yOffset is multiplied by 2 * lyricSizePx
+            let ty = CGFloat(SpicyReference.boostedLift(curY, boost: effectStrength) * fontSizePt * 2.0)
+
+            // LyricsRenderer.kt lines 400-402: blur = (4 + 12 * glow) * cssPx, alpha = glow * 1.85
+            let gAlpha: Float = curG > 0.015
+                ? Float(min(0.96, curG * 0.36 * SpicyReference.heldLetterGlowOpacityMultiplier * glowBoost))
+                : 0
+            let gRadius = CGFloat((4.0 + 12.0 * curG) * cssPx * 1.55)
+
+            lv.applyPose(translateY: ty, scale: sc, glowRadius: gRadius, glowAlpha: gAlpha)
+
+            if !letterUnits[k].scale.isAtRest() || !letterUnits[k].yOffset.isAtRest(positionTolerance: 0.0008, velocityTolerance: 0.006) || curG >= 0.015 {
+                allSettled = false
+            }
+        }
+
+        return allSettled
+    }
+}
+
+// MARK: - Word Run Coordinator (Exact -20..100% Wipe Across Joined Multi-Syllable Words)
+
+private final class SpicyWordRunCoordinator {
+    let units: [SpicySyllableUnit]
+    let runStartMs: Double
+    let runEndMs: Double
+    let mergeSyllables: Bool
+    private let isRTL: Bool
+    private let wordOriginGroupX: CGFloat
+    private let fullWordSpan: CGFloat
+    private let syllableEndRatios: [Double]
+
+    init(units: [SpicySyllableUnit], isRTL: Bool, mergeSyllables: Bool) {
+        self.units = units
+        self.isRTL = isRTL
+        self.mergeSyllables = mergeSyllables
+
+        let first = units[0]
+        let last = units[units.count - 1]
+        let sMs = Double(first.syllable.startTimeMs)
+        var eMs = sMs
+        for u in units {
+            eMs = max(eMs, Double(u.syllable.endTimeMs))
+        }
+        self.runStartMs = sMs
+        self.runEndMs = max(sMs, eMs)
 
         let origX: CGFloat
-        let endX: CGFloat
+        let farX: CGFloat
         if isRTL {
-            origX = first.baseFrame.origin.x + first.glyphMaxX
-            endX = last.baseFrame.origin.x + last.glyphMinX
-            self.originInkX = origX
-            self.totalSpan = max(1.0, origX - endX)
+            origX = first.placement.frame.origin.x + first.placement.glyphMaxX
+            farX = last.placement.frame.origin.x + last.placement.glyphMinX
+            self.wordOriginGroupX = origX
+            self.fullWordSpan = max(2.0, origX - farX)
         } else {
-            origX = first.baseFrame.origin.x + first.glyphMinX
-            endX = last.baseFrame.origin.x + last.glyphMaxX
-            self.originInkX = origX
-            self.totalSpan = max(1.0, endX - origX)
+            origX = first.placement.frame.origin.x + first.placement.glyphMinX
+            farX = last.placement.frame.origin.x + last.placement.glyphMaxX
+            self.wordOriginGroupX = origX
+            self.fullWordSpan = max(2.0, farX - origX)
         }
 
-        let adaptiveFeather = min(14.0, max(5.0, self.totalSpan * 0.34))
-        self.feather = adaptiveFeather
-        let halfF = Double(adaptiveFeather * 0.5)
-        let spanD = Double(self.totalSpan)
-
-        if mergeAsWholeWord || views.count == 1 {
-            let t0 = Double(sMs)
-            let t1 = Double(max(sMs + 1, self.clusterEndMs))
-            let slope = (spanD + Double(adaptiveFeather)) / max(1.0, t1 - t0)
-            self.knots = [
-                Knot(ms: t0, x: -halfF, slope: slope),
-                Knot(ms: t1, x: spanD + halfF, slope: slope),
-            ]
-            return
-        }
-
-        // Multi-syllable joined word cluster: build exact boundary knots in screen glyph space
-        var rawKnots: [Knot] = []
-        rawKnots.reserveCapacity(views.count * 2)
-
-        func appendKnot(ms: Double, x: Double) {
-            let clampedX = max(-halfF, min(spanD + halfF, x))
-            if let prev = rawKnots.last {
-                let safeX = max(prev.x, clampedX)
-                if ms <= prev.ms + 0.5 {
-                    rawKnots[rawKnots.count - 1].x = safeX
-                    return
-                }
-                rawKnots.append(Knot(ms: ms, x: safeX, slope: 0))
+        var ratios: [Double] = []
+        ratios.reserveCapacity(units.count)
+        let spanD = Double(self.fullWordSpan)
+        for (idx, u) in units.enumerated() {
+            if idx == units.count - 1 {
+                ratios.append(1.0)
             } else {
-                rawKnots.append(Knot(ms: ms, x: clampedX, slope: 0))
-            }
-        }
-
-        for k in 0..<views.count {
-            let v = views[k]
-            let startX: Double
-            if k == 0 {
-                startX = -halfF
-            } else {
-                let prev = views[k - 1]
-                let boundaryGroupX: CGFloat
+                let nxt = units[idx + 1]
+                let boundaryDist: CGFloat
                 if isRTL {
-                    let prevLeft = prev.baseFrame.origin.x + prev.glyphMinX
-                    let curRight = v.baseFrame.origin.x + v.glyphMaxX
-                    boundaryGroupX = (prevLeft + curRight) * 0.5
-                    startX = Double(origX - boundaryGroupX)
+                    let curLeft = u.placement.frame.origin.x + u.placement.glyphMinX
+                    let nxtRight = nxt.placement.frame.origin.x + nxt.placement.glyphMaxX
+                    boundaryDist = origX - (curLeft + nxtRight) * 0.5
                 } else {
-                    let prevRight = prev.baseFrame.origin.x + prev.glyphMaxX
-                    let curLeft = v.baseFrame.origin.x + v.glyphMinX
-                    boundaryGroupX = (prevRight + curLeft) * 0.5
-                    startX = Double(boundaryGroupX - origX)
+                    let curRight = u.placement.frame.origin.x + u.placement.glyphMaxX
+                    let nxtLeft = nxt.placement.frame.origin.x + nxt.placement.glyphMinX
+                    boundaryDist = (curRight + nxtLeft) * 0.5 - origX
                 }
-            }
-
-            let finishX: Double
-            if k == views.count - 1 {
-                finishX = spanD + halfF
-            } else {
-                let nxt = views[k + 1]
-                let boundaryGroupX: CGFloat
-                if isRTL {
-                    let curLeft = v.baseFrame.origin.x + v.glyphMinX
-                    let nxtRight = nxt.baseFrame.origin.x + nxt.glyphMaxX
-                    boundaryGroupX = (curLeft + nxtRight) * 0.5
-                    finishX = Double(origX - boundaryGroupX)
-                } else {
-                    let curRight = v.baseFrame.origin.x + v.glyphMaxX
-                    let nxtLeft = nxt.baseFrame.origin.x + nxt.glyphMinX
-                    boundaryGroupX = (curRight + nxtLeft) * 0.5
-                    finishX = Double(boundaryGroupX - origX)
-                }
-            }
-
-            let kStartMs = Double(v.syllable.startTimeMs)
-            let kEndMs = Double(max(v.syllable.startTimeMs, v.syllable.endTimeMs))
-            appendKnot(ms: kStartMs, x: startX)
-            appendKnot(ms: kEndMs, x: finishX)
-        }
-
-        let n = rawKnots.count
-        if n >= 2 {
-            func secant(_ idx: Int) -> Double {
-                let dt = max(1.0, rawKnots[idx + 1].ms - rawKnots[idx].ms)
-                return max(0.0, (rawKnots[idx + 1].x - rawKnots[idx].x) / dt)
-            }
-            for k in 0..<n {
-                if k == 0 {
-                    rawKnots[k].slope = secant(0)
-                } else if k == n - 1 {
-                    rawKnots[k].slope = secant(n - 2)
-                } else {
-                    let s0 = secant(k - 1)
-                    let s1 = secant(k)
-                    if s0 <= 0.0 || s1 <= 0.0 {
-                        rawKnots[k].slope = 0.0
-                    } else {
-                        let h0 = max(1.0, rawKnots[k].ms - rawKnots[k - 1].ms)
-                        let h1 = max(1.0, rawKnots[k + 1].ms - rawKnots[k].ms)
-                        let weighted = (s0 * h1 + s1 * h0) / (h0 + h1)
-                        rawKnots[k].slope = max(0.0, min(min(2.0 * s0, 2.0 * s1), weighted))
-                    }
-                }
+                ratios.append(min(1.0, max(0.0, Double(boundaryDist) / spanD)))
             }
         }
-        self.knots = rawKnots
+        self.syllableEndRatios = ratios
     }
 
-    private func cursor(atMs ms: Double) -> CGFloat {
-        guard !knots.isEmpty else { return -feather * 0.5 }
-        if ms <= knots[0].ms { return CGFloat(knots[0].x) }
-        if knots.count == 1 || ms >= knots[knots.count - 1].ms {
-            return CGFloat(knots[knots.count - 1].x)
+    private func gradientPercent(at nowMs: Double) -> Double {
+        if nowMs < runStartMs { return -20.0 }
+        if nowMs >= runEndMs { return 100.0 }
+
+        if mergeSyllables || units.count == 1 {
+            let pct = (nowMs - runStartMs) / max(1.0, runEndMs - runStartMs)
+            return -20.0 + 120.0 * min(1.0, max(0.0, pct))
         }
-        var lo = 0
-        var hi = knots.count - 1
-        while lo + 1 < hi {
-            let mid = (lo + hi) >> 1
-            if knots[mid].ms <= ms { lo = mid } else { hi = mid }
+
+        // Piece-accurate continuous progress across multi-syllable joined word
+        var prevRatio = 0.0
+        for (idx, u) in units.enumerated() {
+            let s = Double(u.syllable.startTimeMs)
+            let e = Double(u.syllable.endTimeMs)
+            let endRatio = syllableEndRatios[idx]
+            if nowMs < s {
+                return -20.0 + 120.0 * prevRatio
+            }
+            if nowMs <= e {
+                let local = (nowMs - s) / max(1.0, e - s)
+                let ratio = prevRatio + (endRatio - prevRatio) * min(1.0, max(0.0, local))
+                return -20.0 + 120.0 * ratio
+            }
+            prevRatio = endRatio
         }
-        let a = knots[lo]
-        let b = knots[lo + 1]
-        let h = max(1.0, b.ms - a.ms)
-        let u = (ms - a.ms) / h
-        let u2 = u * u
-        let u3 = u2 * u
-        let val = (2 * u3 - 3 * u2 + 1) * a.x
-                + (u3 - 2 * u2 + u) * h * a.slope
-                + (3 * u2 - 2 * u3) * b.x
-                + (u3 - u2) * h * b.slope
-        return CGFloat(val)
+        return 100.0
     }
 
-    func prepareForActiveLine() {
-        for v in views {
-            v.layer.removeAllAnimations()
-            v.setLitAlpha(1.0)
-            v.setUnsungWaitingState()
-        }
-    }
-
-    func tick(nowMs: Double, effectStrength: Double, reduceMotion: Bool, throttled: Bool) {
-        // Keep unsung words strictly dimmed (~0.35) and unmasked until their vocal cue begins
-        let leadInWindow = 36.0
-        if nowMs < Double(clusterStartMs) - leadInWindow {
-            for v in views {
-                v.setUnsungWaitingState()
-            }
-            return
-        }
-
-        let sweepStarted = nowMs >= Double(clusterStartMs)
-        let fullyFilled = nowMs >= Double(clusterEndMs)
-        let xCluster = sweepStarted ? cursor(atMs: nowMs) : (-feather * 0.5)
-        let frontierGroupX = isRTL ? (originInkX - xCluster) : (originInkX + xCluster)
-        let wordRange: (Double, Double)? = mergeAsWholeWord ? (Double(clusterStartMs), Double(clusterEndMs)) : nil
-
-        for v in views {
-            if sweepStarted {
-                v.setLitVisible(true)
-                v.updateSweepFrontier(groupFrontierX: frontierGroupX, feather: feather, fullyFilled: fullyFilled)
-            } else {
-                v.setLitVisible(false)
-            }
-            v.updateChoreography(
-                nowMs: nowMs,
-                rangeOverride: wordRange,
-                isWholeLine: false,
+    func resetToState(_ state: SpicyElementState, standardMode: Bool, effectStrength: Double) {
+        for u in units {
+            u.resetToState(
+                state,
+                standardMode: standardMode,
                 effectStrength: effectStrength,
-                reduceMotion: reduceMotion,
-                throttled: throttled
+                wordOriginGroupX: wordOriginGroupX,
+                fullWordSpan: fullWordSpan
             )
         }
     }
+
+    func stepFrame(
+        nowMs: Double,
+        dt: Double,
+        forceFinalSungTargets: Bool,
+        standardMode: Bool,
+        effectStrength: Double
+    ) -> Bool {
+        let gradPct = forceFinalSungTargets ? 100.0 : gradientPercent(at: nowMs)
+        var settled = true
+        for u in units {
+            let rStart = mergeSyllables ? runStartMs : Double(u.syllable.startTimeMs)
+            let rEnd = mergeSyllables ? runEndMs : Double(u.syllable.endTimeMs)
+            let unitSettled = u.stepFrame(
+                nowMs: nowMs,
+                dt: dt,
+                wordGradientPercent: gradPct,
+                wordOriginGroupX: wordOriginGroupX,
+                fullWordSpan: fullWordSpan,
+                rangeStartMs: rStart,
+                rangeEndMs: rEnd,
+                forceFinalSungTargets: forceFinalSungTargets,
+                standardMode: standardMode,
+                effectStrength: effectStrength
+            )
+            if !unitSettled {
+                settled = false
+            }
+        }
+        return settled
+    }
 }
 
-// MARK: - Vocal Group Track (Coordinates Word-Cluster Sweeps or Whole-Line Highlight)
+// MARK: - Vocal Group Track (Coordinates Word Runs or Whole-Line Sync Mode)
 
-private final class SpicyVocalSweepTrack {
-    let allViews: [SpicySyllableView]
-    let wholeRangeMs: (startMs: Double, endMs: Double)?
-    private let clusters: [SpicyWordClusterSweep]
+private final class SpicyVocalGroupTrack {
+    private let units: [SpicySyllableUnit]
+    private let wordRuns: [SpicyWordRunCoordinator]
+    private let wholeLineRangeMs: (start: Double, end: Double)?
+    private var lineGlowSpring = SpicySpringSimulation(
+        startPosition: 0.0,
+        frequency: SpicyReference.lineGlowFrequency,
+        damping: SpicyReference.lineGlowDamping
+    )
 
     init(
-        views: [SpicySyllableView],
+        units: [SpicySyllableUnit],
         isRTL: Bool,
-        wholeRangeMs: (startMs: Double, endMs: Double)?,
-        mergeWords: Bool
+        wholeLineRangeMs: (start: Double, end: Double)?,
+        mergeSyllables: Bool
     ) {
-        self.allViews = views
-        self.wholeRangeMs = wholeRangeMs
-        if wholeRangeMs != nil || views.isEmpty {
-            self.clusters = []
+        self.units = units
+        self.wholeLineRangeMs = wholeLineRangeMs
+        if wholeLineRangeMs != nil || units.isEmpty {
+            self.wordRuns = []
             return
         }
 
-        var builtClusters: [SpicyWordClusterSweep] = []
-        var bucket: [SpicySyllableView] = []
-        var activeCid = views[0].clusterId
+        var built: [SpicyWordRunCoordinator] = []
+        var bucket: [SpicySyllableUnit] = []
+        var currentRunId = units[0].placement.wordRunId
 
-        for v in views {
-            if v.clusterId != activeCid && !bucket.isEmpty {
-                builtClusters.append(SpicyWordClusterSweep(views: bucket, isRTL: isRTL, mergeAsWholeWord: mergeWords))
+        for u in units {
+            if u.placement.wordRunId != currentRunId && !bucket.isEmpty {
+                built.append(SpicyWordRunCoordinator(units: bucket, isRTL: isRTL, mergeSyllables: mergeSyllables))
                 bucket.removeAll(keepingCapacity: true)
             }
-            activeCid = v.clusterId
-            bucket.append(v)
+            currentRunId = u.placement.wordRunId
+            bucket.append(u)
         }
         if !bucket.isEmpty {
-            builtClusters.append(SpicyWordClusterSweep(views: bucket, isRTL: isRTL, mergeAsWholeWord: mergeWords))
+            built.append(SpicyWordRunCoordinator(units: bucket, isRTL: isRTL, mergeSyllables: mergeSyllables))
         }
-        self.clusters = builtClusters
+        self.wordRuns = built
     }
 
-    func activate(animated: Bool, wholeViewsCollector: inout [SpicySyllableView]) {
-        if wholeRangeMs != nil {
-            for sv in allViews {
-                sv.layer.removeAllAnimations()
-                sv.setLitVisible(true)
-                sv.updateSweepFrontier(groupFrontierX: .greatestFiniteMagnitude, feather: 8.0, fullyFilled: true)
-                sv.setLitAlpha(animated ? 0.0 : 1.0)
-                wholeViewsCollector.append(sv)
-            }
-        } else {
-            for cluster in clusters {
-                cluster.prepareForActiveLine()
-            }
-        }
-    }
-
-    func tick(nowMs: Double, effectStrength: Double, reduceMotion: Bool, throttled: Bool) {
-        if let whole = wholeRangeMs {
-            for v in allViews {
-                v.updateChoreography(
-                    nowMs: nowMs,
-                    rangeOverride: whole,
-                    isWholeLine: true,
-                    effectStrength: effectStrength,
-                    reduceMotion: reduceMotion,
-                    throttled: throttled
+    func resetToState(_ state: SpicyElementState, standardMode: Bool, effectStrength: Double) {
+        lineGlowSpring.setGoal(0.0, replacePosition: true)
+        if wholeLineRangeMs != nil {
+            for u in units {
+                u.resetToState(
+                    state,
+                    standardMode: true,
+                    effectStrength: 0.0,
+                    wordOriginGroupX: u.placement.frame.origin.x,
+                    fullWordSpan: max(2.0, u.placement.frame.width)
                 )
             }
-            return
+        } else {
+            for run in wordRuns {
+                run.resetToState(state, standardMode: standardMode, effectStrength: effectStrength)
+            }
         }
-        for cluster in clusters {
-            cluster.tick(nowMs: nowMs, effectStrength: effectStrength, reduceMotion: reduceMotion, throttled: throttled)
+    }
+
+    func stepFrame(
+        nowMs: Double,
+        dt: Double,
+        forceFinalSungTargets: Bool,
+        standardMode: Bool,
+        effectStrength: Double
+    ) -> Bool {
+        if let whole = wholeLineRangeMs {
+            let lit = forceFinalSungTargets || nowMs >= whole.start
+            let grad = lit ? 100.0 : -20.0
+
+            let targetGlow: Double
+            if standardMode || effectStrength <= 0.001 || forceFinalSungTargets || nowMs > whole.end || nowMs < whole.start {
+                targetGlow = 0.0
+            } else {
+                let p = min(1.0, max(0.0, (nowMs - whole.start) / max(1.0, whole.end - whole.start)))
+                targetGlow = SpicyReference.lineGlowSpline.at(p)
+            }
+            lineGlowSpring.setGoal(targetGlow)
+            let curGlow = (standardMode || effectStrength <= 0.001) ? 0.0 : max(0.0, lineGlowSpring.step(dt))
+            let gAlpha: Float = curGlow > 0.015 ? Float(min(0.85, curGlow * 0.34 * min(1.8, effectStrength))) : 0
+            let cssPx = (units.first?.fontSizePt ?? 30.0) / SpicyReference.referenceDesktopLyricPx
+            let gRadius = CGFloat((4.0 + 4.0 * curGlow) * cssPx * 1.5)
+
+            for u in units {
+                u.applyWholeLineState(gradientPercent: grad, glowRadius: gRadius, glowAlpha: gAlpha)
+            }
+            return curGlow < 0.015
         }
+
+        var allSettled = true
+        for run in wordRuns {
+            let s = run.stepFrame(
+                nowMs: nowMs,
+                dt: dt,
+                forceFinalSungTargets: forceFinalSungTargets,
+                standardMode: standardMode,
+                effectStrength: effectStrength
+            )
+            if !s { allSettled = false }
+        }
+        return allSettled
     }
 }
 
-// MARK: - Line View (Lead + Romanization + Tucked Background Vocals + Translation + Wave Offset)
+// MARK: - Line View (3-State Lifecycle: NotSung 0.51 -> Active 1.0 -> Sung 0.497 + checkNextLine Settle)
 
 private final class SpicyLineView: UIView {
     let lineIndex: Int
@@ -1259,42 +2100,41 @@ private final class SpicyLineView: UIView {
     let alignRight: Bool
 
     private var baseLayerPosition: CGPoint = .zero
-    private let isNormalMode: Bool
-    private var sweepTracks: [SpicyVocalSweepTrack] = []
-    private var allSyllableViews: [SpicySyllableView] = []
+    private var tracks: [SpicyVocalGroupTrack] = []
     private var staticAuxLabels: [UILabel] = []
-    private var isActiveState = false
-    private var activeGeneration = 0
-    private var currentDistanceAlpha: CGFloat = -1
-    private var currentDistanceScale: CGFloat = -1
+
+    private(set) var elementState: SpicyElementState = .notSung
+    private(set) var needsSungSettle: Bool = false
+
+    private var opacityFrom: CGFloat = SpicyReference.lineOpacityNotSung
+    private var opacityTo: CGFloat = SpicyReference.lineOpacityNotSung
+    private var opacityElapsed: Double = SpicyReference.lineTransitionSec
+    private var currentOpacity: CGFloat = SpicyReference.lineOpacityNotSung
+    private var isUserBrowsing: Bool = false
     private var appliedVerticalShift: CGFloat = 0
-    var smoothedWaveDelay: Double = -1
 
     init(
         lineIndex: Int,
         line: SGSpicyLyricLine,
         layout: SpicyLineLayout,
-        margin: CGFloat,
-        maxWidth: CGFloat,
         config: SpicyChoreographyConfig,
-        isStaticDocument: Bool
+        isStaticDocument: Bool,
+        initialStandardMode: Bool
     ) {
         self.lineIndex = lineIndex
         self.line = line
         self.alignRight = layout.alignRight
-        self.isNormalMode = (config.rendererStyle == .normal)
-        let targetFrame = CGRect(x: margin, y: layout.top, width: maxWidth, height: layout.height)
+        let targetFrame = CGRect(x: layout.slotX, y: layout.top, width: layout.slotWidth, height: layout.height)
         super.init(frame: targetFrame)
 
-        // Set horizontal anchor to the aligned edge so inactive lines scale cleanly toward their vocal side.
         let anchorX: CGFloat = layout.alignRight ? 1.0 : 0.0
         layer.anchorPoint = CGPoint(x: anchorX, y: 0.5)
-        frame = targetFrame
+        self.frame = targetFrame
         self.baseLayerPosition = layer.position
 
         let sweepEnabled: Bool
         let mergeWords: Bool
-        if isNormalMode || config.syncPriority == .line {
+        if config.syncPriority == .line {
             sweepEnabled = false
             mergeWords = false
         } else if line.syncType == .syllable {
@@ -1315,14 +2155,14 @@ private final class SpicyLineView: UIView {
             topOffset: layout.leadTop,
             leadFont: layout.leadFont,
             romanFont: layout.romanFont,
-            isBackground: !isNormalMode && line.isBackgroundLine,
+            isBackground: line.isBackgroundLine,
             alignRight: layout.alignRight,
             sweepEnabled: sweepEnabled,
             mergeWords: mergeWords,
             isStaticDocument: isStaticDocument
         )
 
-        // 2. Attached tucked background vocal tracks (x-bg)
+        // 2. Attached x-bg vocal tracks
         for (bIdx, bgEntry) in layout.bgLayouts.enumerated() where bIdx < line.backgrounds.count {
             mountVocalGroup(
                 group: line.backgrounds[bIdx],
@@ -1343,7 +2183,7 @@ private final class SpicyLineView: UIView {
             let lbl = UILabel(frame: transFrame)
             lbl.numberOfLines = 0
             lbl.font = tFont
-            lbl.textColor = UIColor(white: 1.0, alpha: isStaticDocument ? 0.68 : 0.35)
+            lbl.textColor = UIColor(white: 1.0, alpha: isStaticDocument ? 0.72 : 0.62)
             lbl.textAlignment = layout.alignRight ? .right : .left
             lbl.text = trans
             addSubview(lbl)
@@ -1351,11 +2191,18 @@ private final class SpicyLineView: UIView {
         }
 
         if isStaticDocument {
-            for sv in allSyllableViews {
-                sv.setLitVisible(true)
-                sv.setLitAlpha(1.0)
-                sv.updateSweepFrontier(groupFrontierX: .greatestFiniteMagnitude, feather: 8.0, fullyFilled: true)
+            for track in tracks {
+                track.resetToState(.sung, standardMode: true, effectStrength: 0)
             }
+            alpha = 0.92
+            currentOpacity = 0.92
+            opacityFrom = 0.92
+            opacityTo = 0.92
+        } else {
+            for track in tracks {
+                track.resetToState(.notSung, standardMode: initialStandardMode, effectStrength: config.effectStrength)
+            }
+            alpha = SpicyReference.lineOpacityNotSung
         }
     }
 
@@ -1374,80 +2221,88 @@ private final class SpicyLineView: UIView {
         mergeWords: Bool,
         isStaticDocument: Bool
     ) {
-        var views: [SpicySyllableView] = []
-        views.reserveCapacity(group.syllables.count)
+        let dimAlpha: CGFloat = isBackground
+            ? SpicyReference.backgroundAlphaDim
+            : (sweepEnabled ? SpicyReference.gradientAlphaDim : SpicyReference.lineModeAlphaDim)
+        let brightAlpha: CGFloat = isBackground
+            ? SpicyReference.backgroundAlphaBright
+            : SpicyReference.gradientAlphaBright
+
+        var units: [SpicySyllableUnit] = []
+        units.reserveCapacity(group.syllables.count)
         for (i, syl) in group.syllables.enumerated() where i < groupLayout.syllablePlacements.count {
-            var p = groupLayout.syllablePlacements[i]
-            p = SpicySyllablePlacement(
-                frame: p.frame.offsetBy(dx: 0, dy: topOffset),
-                glyphMinX: p.glyphMinX,
-                glyphMaxX: p.glyphMaxX,
-                clusterId: p.clusterId
+            let rawP = groupLayout.syllablePlacements[i]
+            let p = SpicySyllablePlacement(
+                frame: rawP.frame.offsetBy(dx: 0, dy: topOffset),
+                glyphMinX: rawP.glyphMinX,
+                glyphMaxX: rawP.glyphMaxX,
+                wordRunId: rawP.wordRunId,
+                scaleAnchorX: rawP.scaleAnchorX,
+                letterPlacements: rawP.letterPlacements
             )
-            let sv = SpicySyllableView(
+            units.append(SpicySyllableUnit(
                 syllable: syl,
                 placement: p,
                 font: leadFont,
-                isRTL: groupLayout.isRTL,
+                dimAlpha: dimAlpha,
+                brightAlpha: brightAlpha,
                 isBackground: isBackground,
-                isNormalMode: isNormalMode
-            )
-            addSubview(sv)
-            views.append(sv)
-            allSyllableViews.append(sv)
+                isRTL: groupLayout.isRTL,
+                parentView: self
+            ))
         }
-        if !views.isEmpty && !isStaticDocument {
-            let wholeRange: (Double, Double)? = sweepEnabled
+        if !units.isEmpty {
+            let wholeRange: (Double, Double)? = (!isStaticDocument && sweepEnabled)
                 ? nil
                 : (Double(group.startTimeMs), Double(max(group.startTimeMs + 300, group.endTimeMs)))
-            sweepTracks.append(SpicyVocalSweepTrack(
-                views: views,
+            tracks.append(SpicyVocalGroupTrack(
+                units: units,
                 isRTL: groupLayout.isRTL,
-                wholeRangeMs: wholeRange,
-                mergeWords: mergeWords
+                wholeLineRangeMs: wholeRange,
+                mergeSyllables: mergeWords
             ))
         }
 
-        // Romanization sub-row
         if let rFont = romanFont {
             if !group.romanizedSyllables.isEmpty && groupLayout.romanPlacements.count == group.romanizedSyllables.count {
-                var rViews: [SpicySyllableView] = []
+                var rUnits: [SpicySyllableUnit] = []
                 for (i, rs) in group.romanizedSyllables.enumerated() {
-                    var rp = groupLayout.romanPlacements[i]
-                    rp = SpicySyllablePlacement(
-                        frame: rp.frame.offsetBy(dx: 0, dy: topOffset),
-                        glyphMinX: rp.glyphMinX,
-                        glyphMaxX: rp.glyphMaxX,
-                        clusterId: rp.clusterId
+                    let rawRP = groupLayout.romanPlacements[i]
+                    let rp = SpicySyllablePlacement(
+                        frame: rawRP.frame.offsetBy(dx: 0, dy: topOffset),
+                        glyphMinX: rawRP.glyphMinX,
+                        glyphMaxX: rawRP.glyphMaxX,
+                        wordRunId: rawRP.wordRunId,
+                        scaleAnchorX: rawRP.scaleAnchorX,
+                        letterPlacements: []
                     )
-                    let rv = SpicySyllableView(
+                    rUnits.append(SpicySyllableUnit(
                         syllable: rs,
                         placement: rp,
                         font: rFont,
-                        isRTL: false,
+                        dimAlpha: SpicyReference.backgroundAlphaDim,
+                        brightAlpha: SpicyReference.backgroundAlphaBright,
                         isBackground: true,
-                        isNormalMode: isNormalMode
-                    )
-                    addSubview(rv)
-                    rViews.append(rv)
-                    allSyllableViews.append(rv)
+                        isRTL: false,
+                        parentView: self
+                    ))
                 }
-                if !rViews.isEmpty && !isStaticDocument {
-                    let wholeRange: (Double, Double)? = sweepEnabled
+                if !rUnits.isEmpty {
+                    let wholeRange: (Double, Double)? = (!isStaticDocument && sweepEnabled)
                         ? nil
                         : (Double(group.startTimeMs), Double(max(group.startTimeMs + 300, group.endTimeMs)))
-                    sweepTracks.append(SpicyVocalSweepTrack(
-                        views: rViews,
+                    tracks.append(SpicyVocalGroupTrack(
+                        units: rUnits,
                         isRTL: false,
-                        wholeRangeMs: wholeRange,
-                        mergeWords: mergeWords
+                        wholeLineRangeMs: wholeRange,
+                        mergeSyllables: mergeWords
                     ))
                 }
             } else if let plainRect = groupLayout.romanPlainFrame, let rPlain = group.romanizedPlain {
                 let lbl = UILabel(frame: plainRect.offsetBy(dx: 0, dy: topOffset))
                 lbl.numberOfLines = 0
                 lbl.font = rFont
-                lbl.textColor = UIColor(white: 1.0, alpha: isStaticDocument ? 0.68 : 0.35)
+                lbl.textColor = UIColor(white: 1.0, alpha: isStaticDocument ? 0.72 : 0.62)
                 lbl.textAlignment = alignRight ? .right : .left
                 lbl.text = rPlain
                 addSubview(lbl)
@@ -1456,8 +2311,122 @@ private final class SpicyLineView: UIView {
         }
     }
 
-    /// Applies combined vertical wave stagger + active instrumental 3-dot collapse push via `layer.position.y`,
-    /// completely independent of `UIView.transform` scale animations.
+    private func targetOpacity(for state: SpicyElementState, browsing: Bool) -> CGFloat {
+        if browsing && state != .active {
+            return 0.85
+        }
+        switch state {
+        case .active:  return SpicyReference.lineOpacityActive
+        case .notSung: return SpicyReference.lineOpacityNotSung
+        case .sung:    return SpicyReference.lineOpacitySung
+        }
+    }
+
+    func transitionToState(
+        _ newState: SpicyElementState,
+        userBrowsing: Bool,
+        animated: Bool,
+        standardMode: Bool,
+        effectStrength: Double
+    ) {
+        let stateChanged = (newState != elementState)
+        let browsingChanged = (userBrowsing != isUserBrowsing)
+        guard stateChanged || browsingChanged || !animated else { return }
+
+        let prevState = elementState
+        elementState = newState
+        isUserBrowsing = userBrowsing
+
+        if stateChanged {
+            switch newState {
+            case .notSung:
+                needsSungSettle = false
+                for track in tracks {
+                    track.resetToState(.notSung, standardMode: standardMode, effectStrength: effectStrength)
+                }
+            case .active:
+                needsSungSettle = false
+                if prevState == .sung {
+                    // Backward seek into active line: reset to NotSung baseline before stepping to nowMs
+                    for track in tracks {
+                        track.resetToState(.notSung, standardMode: standardMode, effectStrength: effectStrength)
+                    }
+                }
+            case .sung:
+                if animated && !standardMode && effectStrength > 0.001 && prevState == .active {
+                    // LyricsAnimator checkNextLine pass: keep stepping springs until settled at 1.0 / 0.0 / 0.0!
+                    needsSungSettle = true
+                } else {
+                    needsSungSettle = false
+                    for track in tracks {
+                        track.resetToState(.sung, standardMode: standardMode, effectStrength: effectStrength)
+                    }
+                }
+            }
+        }
+
+        let goalAlpha = targetOpacity(for: newState, browsing: userBrowsing)
+        if !animated {
+            opacityFrom = goalAlpha
+            opacityTo = goalAlpha
+            opacityElapsed = SpicyReference.lineTransitionSec
+            currentOpacity = goalAlpha
+            alpha = goalAlpha
+        } else if abs(goalAlpha - opacityTo) > 0.002 {
+            opacityFrom = currentOpacity
+            opacityTo = goalAlpha
+            opacityElapsed = 0.0
+        }
+    }
+
+    func stepLineOpacity(dt: Double) {
+        guard opacityElapsed < SpicyReference.lineTransitionSec else { return }
+        opacityElapsed = min(SpicyReference.lineTransitionSec, opacityElapsed + dt)
+        let u = opacityElapsed / SpicyReference.lineTransitionSec
+        let eased = CGFloat(SpicyReference.lineOpacityEasing.transform(u))
+        let nextAlpha = opacityFrom + (opacityTo - opacityFrom) * eased
+        currentOpacity = nextAlpha
+        if abs(alpha - nextAlpha) > 0.003 {
+            alpha = nextAlpha
+        }
+    }
+
+    func stepAnimation(
+        nowMs: Double,
+        dt: Double,
+        standardMode: Bool,
+        effectStrength: Double
+    ) {
+        stepLineOpacity(dt: dt)
+
+        if elementState == .active {
+            for track in tracks {
+                _ = track.stepFrame(
+                    nowMs: nowMs,
+                    dt: dt,
+                    forceFinalSungTargets: false,
+                    standardMode: standardMode,
+                    effectStrength: effectStrength
+                )
+            }
+        } else if elementState == .sung && needsSungSettle {
+            var allDone = true
+            for track in tracks {
+                let done = track.stepFrame(
+                    nowMs: nowMs,
+                    dt: dt,
+                    forceFinalSungTargets: true,
+                    standardMode: standardMode,
+                    effectStrength: effectStrength
+                )
+                if !done { allDone = false }
+            }
+            if allDone {
+                needsSungSettle = false
+            }
+        }
+    }
+
     func applyDynamicVerticalShift(_ shiftY: CGFloat) {
         guard abs(shiftY - appliedVerticalShift) > 0.04 else { return }
         appliedVerticalShift = shiftY
@@ -1466,163 +2435,81 @@ private final class SpicyLineView: UIView {
         layer.position = CGPoint(x: baseLayerPosition.x, y: baseLayerPosition.y + shiftY)
         CATransaction.commit()
     }
-
-    func setActive(_ active: Bool, animated: Bool) {
-        guard active != isActiveState else { return }
-        isActiveState = active
-        activeGeneration &+= 1
-        let gen = activeGeneration
-
-        let auxAlpha: CGFloat = active ? 0.72 : 0.35
-        if animated {
-            UIView.animate(withDuration: active ? 0.26 : 0.42, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-                for lbl in self.staticAuxLabels {
-                    lbl.textColor = UIColor(white: 1.0, alpha: auxAlpha)
-                }
-            }
-        } else {
-            for lbl in staticAuxLabels {
-                lbl.textColor = UIColor(white: 1.0, alpha: auxAlpha)
-            }
-        }
-
-        if active {
-            var wholeViews: [SpicySyllableView] = []
-            for track in sweepTracks {
-                track.activate(animated: animated, wholeViewsCollector: &wholeViews)
-            }
-            if animated && !wholeViews.isEmpty {
-                UIView.animate(withDuration: isNormalMode ? 0.18 : 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                    for sv in wholeViews { sv.setLitAlpha(1.0) }
-                }
-            }
-        } else {
-            if !animated {
-                for sv in allSyllableViews {
-                    sv.resetTransformAndGlow()
-                    sv.setLitAlpha(1.0)
-                    sv.setUnsungWaitingState()
-                }
-                return
-            }
-            UIView.animate(
-                withDuration: 0.58,
-                delay: 0,
-                usingSpringWithDamping: 0.94,
-                initialSpringVelocity: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                for sv in self.allSyllableViews { sv.resetTransformAndGlow() }
-            }
-            UIView.animate(withDuration: 0.36, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                for sv in self.allSyllableViews { sv.setLitAlpha(0.0) }
-            } completion: { _ in
-                guard gen == self.activeGeneration, !self.isActiveState else { return }
-                for sv in self.allSyllableViews {
-                    sv.setLitAlpha(1.0)
-                    sv.setUnsungWaitingState()
-                }
-            }
-        }
-    }
-
-    /// Smooth dim + scale falloff (1.0x active -> 0.94x -> 0.91x -> 0.88x on surrounding lines;
-    /// flat 1.0x in Normal stock Spotify mode) with zero per-line blur layers!
-    func applyDistanceStyle(distance: Int, userBrowsing: Bool, animated: Bool) {
-        let targetAlpha: CGFloat
-        let targetScale: CGFloat
-
-        if isNormalMode {
-            targetAlpha = (distance == 0 || userBrowsing) ? 1.0 : 0.90
-            targetScale = 1.0
-        } else if userBrowsing {
-            targetAlpha = (distance == 0) ? 1.0 : 0.92
-            targetScale = (distance == 0) ? 1.0 : 0.965
-        } else {
-            switch distance {
-            case 0:
-                targetAlpha = 1.0
-                targetScale = 1.0
-            case 1:
-                targetAlpha = 0.84
-                targetScale = 0.94
-            case 2:
-                targetAlpha = 0.62
-                targetScale = 0.91
-            default:
-                targetAlpha = 0.42
-                targetScale = 0.88
-            }
-        }
-
-        guard abs(targetAlpha - currentDistanceAlpha) > 0.005 || abs(targetScale - currentDistanceScale) > 0.002 else {
-            return
-        }
-        currentDistanceAlpha = targetAlpha
-        currentDistanceScale = targetScale
-        let targetTransform = (targetScale == 1.0) ? CGAffineTransform.identity : CGAffineTransform(scaleX: targetScale, y: targetScale)
-
-        if animated {
-            UIView.animate(
-                withDuration: 0.56,
-                delay: 0,
-                usingSpringWithDamping: 0.92,
-                initialSpringVelocity: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.alpha = targetAlpha
-                self.transform = targetTransform
-            }
-        } else {
-            alpha = targetAlpha
-            transform = targetTransform
-        }
-    }
-
-    func tickActive(nowMs: Double, effectStrength: Double, reduceMotion: Bool, throttled: Bool) {
-        guard isActiveState else { return }
-        for track in sweepTracks {
-            track.tick(nowMs: nowMs, effectStrength: effectStrength, reduceMotion: reduceMotion, throttled: throttled)
-        }
-    }
 }
 
-// MARK: - Progressive 3-Dot Instrumental Indicator (Sequential Illumination + Wave Bobbing + Smooth 350ms Collapse)
+// MARK: - 1:1 Port of 3-Dot Interlude Indicator (DotSprings + PRE_HIDDEN_DOT_LINE_MS 400ms Collapse)
 
 private final class SpicyBreakDotsView: UIView {
+    private struct DotSpringQuad {
+        var scale: SpicySpringSimulation
+        var yOffset: SpicySpringSimulation
+        var glow: SpicySpringSimulation
+        var opacity: SpicySpringSimulation
+    }
+
     private let dotLayers: [CALayer]
     private let groupLayer = CALayer()
+    private let fontSizePt: Double
     private let dotSide: CGFloat
     private let dotGap: CGFloat
+    private var dotSprings: [DotSpringQuad] = []
+    private var activeSlotStartMs: Int = -1
 
     var alignRight = false {
         didSet { if oldValue != alignRight { setNeedsLayout() } }
     }
 
     init(fontSize: CGFloat) {
-        let side = max(8.0, round(fontSize * 0.38))
-        let gap = max(6.0, round(fontSize * 0.28))
+        self.fontSizePt = Double(fontSize)
+        let side = max(8.0, round(fontSize * 0.36))
+        let gap = max(6.0, round(fontSize * 0.26))
         self.dotSide = side
         self.dotGap = gap
 
-        var created: [CALayer] = []
+        var layers: [CALayer] = []
+        var quads: [DotSpringQuad] = []
         for i in 0..<3 {
             let dot = CALayer()
             dot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
             dot.position = CGPoint(x: side * 0.5 + CGFloat(i) * (side + gap), y: side * 0.5)
             dot.cornerRadius = side * 0.5
             dot.backgroundColor = UIColor.white.cgColor
-            dot.opacity = 0.25
+            dot.opacity = 0.35
             dot.shadowColor = UIColor.white.cgColor
             dot.shadowOffset = .zero
             dot.shadowOpacity = 0
             dot.shadowRadius = 4
             groupLayer.addSublayer(dot)
-            created.append(dot)
+            layers.append(dot)
+
+            quads.append(DotSpringQuad(
+                scale: SpicySpringSimulation(
+                    startPosition: SpicyReference.dotScaleSpline.at(0.0),
+                    frequency: SpicyReference.dotScaleFrequency,
+                    damping: SpicyReference.dotScaleDamping
+                ),
+                yOffset: SpicySpringSimulation(
+                    startPosition: SpicyReference.dotYOffsetSpline.at(0.0),
+                    frequency: SpicyReference.dotYOffsetFrequency,
+                    damping: SpicyReference.dotYOffsetDamping
+                ),
+                glow: SpicySpringSimulation(
+                    startPosition: 0.0,
+                    frequency: SpicyReference.dotGlowFrequency,
+                    damping: SpicyReference.dotGlowDamping
+                ),
+                opacity: SpicySpringSimulation(
+                    startPosition: SpicyReference.dotOpacitySpline.at(0.0),
+                    frequency: SpicyReference.dotOpacityFrequency,
+                    damping: SpicyReference.dotOpacityDamping
+                )
+            ))
         }
-        self.dotLayers = created
+        self.dotLayers = layers
+        self.dotSprings = quads
         super.init(frame: CGRect(x: 0, y: 0, width: 120, height: ceil(fontSize * 1.2)))
         isUserInteractionEnabled = false
+
         groupLayer.bounds = CGRect(x: 0, y: 0, width: side * 3 + gap * 2, height: side)
         groupLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         layer.addSublayer(groupLayer)
@@ -1631,59 +2518,73 @@ private final class SpicyBreakDotsView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        positionGroupLayer(visibleHeight: bounds.height)
+    private func resetDotSprings() {
+        for i in 0..<3 {
+            dotSprings[i].scale.setGoal(SpicyReference.dotScaleSpline.at(0.0), replacePosition: true)
+            dotSprings[i].yOffset.setGoal(SpicyReference.dotYOffsetSpline.at(0.0), replacePosition: true)
+            dotSprings[i].glow.setGoal(0.0, replacePosition: true)
+            dotSprings[i].opacity.setGoal(SpicyReference.dotOpacitySpline.at(0.0), replacePosition: true)
+        }
     }
 
-    private func positionGroupLayer(visibleHeight: CGFloat) {
+    override func layoutSubviews() {
+        super.layoutSubviews()
         let gw = groupLayer.bounds.width
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         groupLayer.position = CGPoint(
             x: alignRight ? (bounds.width - gw * 0.5) : (gw * 0.5),
-            y: max(dotSide * 0.5, visibleHeight * 0.48)
+            y: max(dotSide * 0.5, bounds.height * 0.48)
         )
         CATransaction.commit()
     }
 
-    func update(
-        nowMs: Double,
-        startMs: Int,
-        endMs: Int,
-        collapsedRowHeight: CGFloat,
-        effectStrength: Double,
-        reduceMotion: Bool,
-        throttled: Bool
-    ) {
-        let totalGap = Double(max(1, endMs - startMs))
+    static func computeGroupScale(nowMs: Double, startMs: Int, endMs: Int) -> Double {
         let elapsed = max(0.0, nowMs - Double(startMs))
         let remain = max(0.0, Double(endMs) - nowMs)
 
-        // Smooth entrance over 280ms (instant when waiting at 0:00 intro)
-        let enterT = (startMs == 0 && elapsed < 360.0) ? 1.0 : min(1.0, elapsed / 280.0)
-        let enterEase = 1.0 - pow(1.0 - enterT, 3.0)
+        let enterScale: Double
+        if startMs == 0 && elapsed < SpicyReference.dotGroupExpansionMs {
+            enterScale = 1.0
+        } else if elapsed < SpicyReference.dotGroupExpansionMs {
+            enterScale = SpicyReference.dotExpandEasing.transform(elapsed / SpicyReference.dotGroupExpansionMs)
+        } else {
+            enterScale = 1.0
+        }
 
-        // Final ~350ms smooth shrink (1.0x -> 0.0x) and fade (alpha -> 0) into incoming line
-        let collapseWindow = 350.0
-        let collapseT = remain < collapseWindow ? min(1.0, max(0.0, (collapseWindow - remain) / collapseWindow)) : 0.0
-        let collapseEase = collapseT * collapseT * (3.0 - 2.0 * collapseT)
+        if remain <= SpicyReference.preHiddenDotLineMs {
+            let collapseProgress = min(1.0, max(0.0, (SpicyReference.preHiddenDotLineMs - remain) / SpicyReference.dotGroupCollapseMs))
+            let collapseScale = max(0.0, 1.0 - SpicyReference.dotGroupCollapseEasing(collapseProgress))
+            return enterScale * collapseScale
+        }
+        return enterScale
+    }
 
-        let groupAlpha = Float(enterEase * (1.0 - collapseEase))
-        let enterScale = 0.72 + 0.28 * enterEase
-        let exitScale = max(0.001, 1.0 - collapseEase)
-        let groupScale = CGFloat(enterScale * exitScale)
+    func update(
+        nowMs: Double,
+        dt: Double,
+        startMs: Int,
+        endMs: Int,
+        collapsedRowHeight: CGFloat,
+        standardMode: Bool,
+        effectStrength: Double
+    ) {
+        if startMs != activeSlotStartMs {
+            activeSlotStartMs = startMs
+            resetDotSprings()
+        }
 
-        // Progressive left-to-right illumination across the active waiting span (dot 1 -> dot 2 -> dot 3)
-        let activeFillSpan = max(350.0, totalGap - collapseWindow)
-        let fillProgress = min(1.0, max(0.0, elapsed / activeFillSpan))
+        let groupScaleRaw = Self.computeGroupScale(nowMs: nowMs, startMs: startMs, endMs: endMs)
+        let groupOpacity = Float(min(1.0, max(0.0, groupScaleRaw)))
+        let groupScale = CGFloat(max(0.001, groupScaleRaw))
 
-        let tSec = nowMs / 1000.0
-        let waveSpeed = 3.3
-        let bobAmp: CGFloat = (reduceMotion || throttled)
-            ? 0.0
-            : CGFloat(2.4 + 1.2 * min(1.5, max(0.25, effectStrength)))
-        let allowGlow = !reduceMotion && !throttled && effectStrength > 0.01
+        // LyricsTimelineBuilder.kt: INTERLUDE_TIME_PADDING_MS = -550ms across 3 dots
+        let rawSpan = Double(max(1, endMs - startMs))
+        let activeSpan = max(400.0, rawSpan - SpicyReference.interludeTimePaddingMs)
+        let perDotMs = activeSpan / 3.0
+        let elapsed = max(0.0, nowMs - Double(startMs))
+        let cssPx = fontSizePt / SpicyReference.referenceDesktopLyricPx
+        let allowMotionAndGlow = !standardMode && effectStrength > 0.001
 
         let gw = groupLayer.bounds.width
         CATransaction.begin()
@@ -1692,31 +2593,54 @@ private final class SpicyBreakDotsView: UIView {
             x: alignRight ? (bounds.width - gw * 0.5) : (gw * 0.5),
             y: max(dotSide * 0.35, collapsedRowHeight * 0.46)
         )
-        groupLayer.opacity = groupAlpha
+        groupLayer.opacity = groupOpacity
         groupLayer.setAffineTransform(CGAffineTransform(scaleX: groupScale, y: groupScale))
 
         for i in 0..<3 {
-            // Sequential left-to-right fill: dot 0 [0..1/3], dot 1 [1/3..2/3], dot 2 [2/3..1]
-            let rawSeg = min(1.0, max(0.0, fillProgress * 3.0 - Double(i)))
-            let lit = rawSeg * rawSeg * (3.0 - 2.0 * rawSeg)
-            let crest = sin(rawSeg * .pi) * 0.12
-
-            let dotOpacity = Float(0.24 + 0.76 * lit)
-            let dotScale = CGFloat(0.86 + 0.18 * lit + crest)
-            let bobY = bobAmp * CGFloat(sin(tSec * waveSpeed - Double(i) * 0.9))
+            let dStart = Double(i) * perDotMs
+            let dEnd = Double(i + 1) * perDotMs
+            let segT: Double
+            if elapsed <= dStart {
+                segT = 0.0
+            } else if elapsed >= dEnd {
+                segT = 1.0
+            } else {
+                segT = (elapsed - dStart) / max(1.0, perDotMs)
+            }
 
             let dot = dotLayers[i]
-            dot.opacity = dotOpacity
+            if !allowMotionAndGlow {
+                // Lightweight Standard / Low Power 3-dot fill: clean progressive illumination without bounce or glow
+                let smooth = segT * segT * (3.0 - 2.0 * segT)
+                dot.opacity = Float(0.35 + 0.65 * smooth)
+                dot.position = CGPoint(x: dotSide * 0.5 + CGFloat(i) * (dotSide + dotGap), y: dotSide * 0.5)
+                dot.setAffineTransform(.identity)
+                dot.shadowOpacity = 0
+                continue
+            }
+
+            dotSprings[i].scale.setGoal(SpicyReference.dotScaleSpline.at(segT))
+            dotSprings[i].yOffset.setGoal(SpicyReference.dotYOffsetSpline.at(segT))
+            dotSprings[i].glow.setGoal(SpicyReference.dotGlowSpline.at(segT))
+            dotSprings[i].opacity.setGoal(SpicyReference.dotOpacitySpline.at(segT))
+
+            let curScale = CGFloat(max(0.1, dotSprings[i].scale.step(dt)))
+            let curY = CGFloat(dotSprings[i].yOffset.step(dt) * fontSizePt * min(1.5, max(0.8, effectStrength)))
+            let curGlow = max(0.0, dotSprings[i].glow.step(dt))
+            let curOpacity = Float(min(1.0, max(0.1, dotSprings[i].opacity.step(dt))))
+
+            dot.opacity = curOpacity
             dot.position = CGPoint(
                 x: dotSide * 0.5 + CGFloat(i) * (dotSide + dotGap),
-                y: dotSide * 0.5 + bobY
+                y: dotSide * 0.5 + curY
             )
-            dot.setAffineTransform(CGAffineTransform(scaleX: dotScale, y: dotScale))
+            dot.setAffineTransform(CGAffineTransform(scaleX: curScale, y: curScale))
 
-            if allowGlow && lit > 0.02 {
-                let glowStrength = lit * min(1.6, effectStrength)
-                dot.shadowOpacity = Float(min(0.88, 0.58 * glowStrength))
-                dot.shadowRadius = CGFloat(3.5 + 6.5 * glowStrength)
+            // LyricsRenderer.kt lines 265-268: haloRadius = (4 + 6 * dotGlow) * cssPx, alpha = dotGlow * 0.9
+            if curGlow > 0.015 {
+                let gMul = min(1.6, effectStrength)
+                dot.shadowOpacity = Float(min(0.92, curGlow * 0.72 * gMul))
+                dot.shadowRadius = CGFloat((4.0 + 6.0 * curGlow) * cssPx * 1.55)
             } else {
                 dot.shadowOpacity = 0
             }
@@ -1862,67 +2786,6 @@ private final class SpicyLoadingIndicatorView: UIView {
     }
 }
 
-// MARK: - Scroll History Ring Buffer (Drives Continuous ~35ms Per-Row Wave Stagger)
-
-private struct SpicyScrollHistoryBuffer {
-    private static let capacity = 128
-    private var times = Array(repeating: CFTimeInterval(0), count: capacity)
-    private var offsets = Array(repeating: CGFloat(0), count: capacity)
-    private var head = 0
-    private var count = 0
-
-    mutating func reset(to y: CGFloat, at timestamp: CFTimeInterval) {
-        head = 0
-        count = 1
-        times[0] = timestamp
-        offsets[0] = y
-    }
-
-    mutating func record(y: CGFloat, at timestamp: CFTimeInterval) {
-        if count == 0 {
-            reset(to: y, at: timestamp)
-            return
-        }
-        let lastIdx = (head + count - 1) % Self.capacity
-        if timestamp <= times[lastIdx] {
-            offsets[lastIdx] = y
-            return
-        }
-        if count < Self.capacity {
-            let writeIdx = (head + count) % Self.capacity
-            times[writeIdx] = timestamp
-            offsets[writeIdx] = y
-            count += 1
-        } else {
-            times[head] = timestamp
-            offsets[head] = y
-            head = (head + 1) % Self.capacity
-        }
-    }
-
-    func sample(at queryTime: CFTimeInterval, fallback: CGFloat) -> CGFloat {
-        guard count > 0 else { return fallback }
-        let oldestIdx = head
-        let newestIdx = (head + count - 1) % Self.capacity
-        if queryTime <= times[oldestIdx] { return offsets[oldestIdx] }
-        if queryTime >= times[newestIdx] { return offsets[newestIdx] }
-
-        var lo = 0
-        var hi = count - 1
-        while lo + 1 < hi {
-            let mid = (lo + hi) >> 1
-            let idx = (head + mid) % Self.capacity
-            if times[idx] <= queryTime { lo = mid } else { hi = mid }
-        }
-        let idxA = (head + lo) % Self.capacity
-        let idxB = (head + hi) % Self.capacity
-        let dt = times[idxB] - times[idxA]
-        guard dt > 0.00001 else { return offsets[idxB] }
-        let t = CGFloat((queryTime - times[idxA]) / dt)
-        return offsets[idxA] + (offsets[idxB] - offsets[idxA]) * t
-    }
-}
-
 // MARK: - Main View: SGRSpicyLyricsView
 
 @objc(SGRSpicyLyricsView)
@@ -1945,7 +2808,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var currentDocument: SGSpicyLyricDocument?
     private var docLayout: SpicyDocumentLayout?
     private var activeConfig = SpicyChoreographyConfig(
-        rendererStyle: .spicy,
+        rendererMode: .spicy,
         syncPriority: .syllable,
         scrollPreset: .slowGraceful,
         effectStrength: 1.0,
@@ -1954,29 +2817,37 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     )
     private var layoutGeneration = 0
     private var lastBuiltSize: CGSize = .zero
+    private var lastKnownThrottled = false
 
-    // Strictly virtualized visible line views (~5-7 on screen)
+    // Strictly virtualized visible line views (~5–7 mounted in viewport)
     private var mountedLines: [Int: SpicyLineView] = [:]
     private var activeIndices: [Int] = []
+    private var lastStartedLineIndex: Int = -1
     private var focusLineIndex: Int = -1
     private var activeBreakIndex: Int = -1
+    private var activeBreakPreHidden: Bool = false
     private var lastEvaluatedBreakIndex: Int = -1
+    private var lastEvaluatedPreHidden: Bool = false
     private var activeBreakBeforeLine: Int = Int.max
     private var activeBreakPushHeight: CGFloat = 0
     private var isShowingLyrics = false
     private var isShowingLoading = false
     private var isShowingEmpty = false
 
-    // Smooth clock prediction, graceful critically-damped auto-scroll & per-line wave stagger
+    // Smoothed playback clock, ScrollManager (spring + cubic-bezier glide) & RippleScroll per-row stagger
     private var predictedClockMs: Double = 0
     private var lastReportedRawMs: Int = -1
     private var lastClockTimestamp: CFTimeInterval = 0
 
     private var targetScrollOffsetY: CGFloat = 0
-    private var springScrollY: CGFloat = 0
-    private var springScrollVelocity: CGFloat = 0
-    private var scrollHistory = SpicyScrollHistoryBuffer()
-    private var waveSettleDeadline: CFTimeInterval = 0
+    private var currentAutoScrollY: CGFloat = 0
+    private var scrollSpring = SpicySpringSimulation(startPosition: 0.0, frequency: 1.0, damping: 1.0)
+    private var glideFromY: CGFloat = 0
+    private var glideToY: CGFloat = 0
+    private var glideElapsed: Double = 0
+    private var glideDuration: Double = 0
+    private var rippleScroll = SpicyRippleScroll()
+
     private var isAutoScrollAnimating = false
     private var isUserScrolling = false
     private var manualScrollIdleDeadline: CFTimeInterval = 0
@@ -1988,7 +2859,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         isHidden = true
         backgroundColor = .clear
 
-        // Fixed container holds the top/bottom edge fade mask so the mask never needs per-frame relocation
         maskContainerView.frame = bounds
         maskContainerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         maskContainerView.backgroundColor = .clear
@@ -2012,10 +2882,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scrollView.delegate = self
         maskContainerView.addSubview(scrollView)
 
-        // Subtle source & community mapper credit footer at the bottom of the lyrics scroll view
         attributionLabel.numberOfLines = 0
         attributionLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        attributionLabel.textColor = UIColor(white: 1.0, alpha: 0.42)
+        attributionLabel.textColor = UIColor(white: 1.0, alpha: 0.46)
         attributionLabel.textAlignment = .left
         attributionLabel.isHidden = true
         scrollView.addSubview(attributionLabel)
@@ -2049,8 +2918,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         displayLink?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
-
-    // MARK: - UI Setup (Extras Menu, Gestures, Notifications)
 
     private func setupGestures() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
@@ -2093,6 +2960,16 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             name: Notification.Name("spotifyglass.lyricsChoreographyDidChange"),
             object: nil
         )
+    }
+
+    // MARK: - Effective Standard (Word-by-Word) Check (Manual Setting OR Power Throttling)
+
+    private func isEffectiveStandardMode(throttled: Bool? = nil) -> Bool {
+        if activeConfig.rendererMode == .standard { return true }
+        let pwr = throttled ?? (hostDelegate?.spicyLyricsIsPowerThrottled() ?? false)
+        if pwr { return true }
+        if hostDelegate?.spicyLyricsIsReduceMotionEnabled() == true { return true }
+        return false
     }
 
     // MARK: - Public Host Interface
@@ -2199,19 +3076,19 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
     }
 
-    // MARK: - Layout & Adaptive Sizing
+    // MARK: - Layout & Adaptive Sizing (LyricsLayoutMetrics.kt)
 
     private var currentMargin: CGFloat {
-        bounds.width < 360 ? 18.0 : 24.0
+        bounds.width < 360 ? 18.0 : 22.0
     }
 
     private var currentBaseFontSize: CGFloat {
-        // Inline compact stage vs full-screen lyrics view
         bounds.height < 430 ? 24.0 : 30.0
     }
 
     private var currentLineGap: CGFloat {
-        bounds.height < 430 ? 18.0 : 24.0
+        // LyricsLayoutMetrics.kt: SPRING_GAP_EM ≈ 0.58 * fontSize (distinct separation between lines vs wrapped rows)
+        bounds.height < 430 ? 17.0 : 22.0
     }
 
     public override func didMoveToWindow() {
@@ -2278,6 +3155,19 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         if note.name == UIApplication.didBecomeActiveNotification || note.name == UIApplication.willEnterForegroundNotification {
             refreshLyricsIfNeeded()
         }
+        if note.name.rawValue == "spotifyglass.power.throttleDidChange" {
+            let nowThrottled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
+            if nowThrottled != lastKnownThrottled {
+                lastKnownThrottled = nowThrottled
+                if let layout = docLayout {
+                    rippleScroll.clear(at: scrollView.contentOffset.y, lineCount: layout.lines.count)
+                    for (idx, lv) in mountedLines {
+                        let pushY: CGFloat = idx >= activeBreakBeforeLine ? activeBreakPushHeight : 0
+                        lv.applyDynamicVerticalShift(pushY)
+                    }
+                }
+            }
+        }
         scheduleDisplayLink()
     }
 
@@ -2326,8 +3216,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         guard canRunDisplayLink(), displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         let throttled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
-        // Never cap at 60 Hz when unthrottled so 120 Hz ProMotion transitions stay fluid;
-        // on 60 Hz devices (e.g. iPhone 12 Pro) CAFrameRateRange(60, 120, 120) runs cleanly at native 60 Hz.
+        lastKnownThrottled = throttled
         link.preferredFrameRateRange = throttled
             ? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
             : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -2344,6 +3233,20 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
     }
 
+    private func configureScrollSpringFrequency() {
+        switch activeConfig.scrollPreset {
+        case .slowGraceful:
+            scrollSpring.frequency = 1.0    // Exact ScrollManager.SMOOTH_SCROLL_FREQUENCY = 1.0 Hz (~0.8s)
+            scrollSpring.damping = 1.0
+        case .balanced:
+            scrollSpring.frequency = 1.45   // ~0.55s critically-damped glide
+            scrollSpring.damping = 1.0
+        case .snappy:
+            scrollSpring.frequency = 2.1
+            scrollSpring.damping = 1.0
+        }
+    }
+
     private func resetDocumentViews() {
         for v in mountedLines.values { v.removeFromSuperview() }
         mountedLines.removeAll()
@@ -2352,12 +3255,17 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         attributionLabel.isHidden = true
         docLayout = nil
         activeIndices.removeAll()
+        lastStartedLineIndex = -1
         focusLineIndex = -1
         activeBreakIndex = -1
+        activeBreakPreHidden = false
         lastEvaluatedBreakIndex = -1
+        lastEvaluatedPreHidden = false
         activeBreakBeforeLine = Int.max
         activeBreakPushHeight = 0
-        waveSettleDeadline = 0
+        rippleScroll.clear(at: 0)
+        glideElapsed = 0
+        glideDuration = 0
         autoResumeWorkItem?.cancel()
         autoResumeWorkItem = nil
         manualScrollIdleDeadline = 0
@@ -2371,6 +3279,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         resetDocumentViews()
         lastBuiltSize = bounds.size
         activeConfig = SpicyChoreographyConfig.current(from: hostDelegate)
+        configureScrollSpringFrequency()
         let cfg = activeConfig
         let gen = layoutGeneration
 
@@ -2384,12 +3293,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let order = orderNums.map(\.intValue)
 
         let showCredit = hostDelegate?.spicyLyricsShouldShowAttribution() ?? true
-        let attrText: String?
-        if showCredit {
-            attrText = hostDelegate?.spicyLyricsAttribution(forTrackID: currentTrackID ?? "") ?? doc.attributionFooterText
-        } else {
-            attrText = nil
-        }
+        let attrText: String? = showCredit
+            ? (hostDelegate?.spicyLyricsAttribution(forTrackID: currentTrackID ?? "") ?? doc.attributionFooterText)
+            : nil
 
         refreshExtrasMenu()
 
@@ -2403,8 +3309,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 showPronunciation: showPron,
                 showTranslation: showTrans,
                 textOrder: order,
-                showInstrumentalDots: cfg.showInstrumentalDots,
-                isNormalMode: cfg.rendererStyle == .normal,
+                config: cfg,
                 attributionText: attrText
             )
             DispatchQueue.main.async {
@@ -2419,44 +3324,32 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         updateContentSizeAndFooter(built: built, attributionText: attributionText, extraPush: 0)
         updateStatusOverlay(trackID: currentTrackID)
 
-        // Snap immediately to current playback position on initial layout
         if let doc = currentDocument, doc.syncType != .none {
             let rawMs = hostDelegate?.spicyLyricsCurrentPositionMs() ?? 0
             predictedClockMs = Double(max(0, rawMs))
             lastReportedRawMs = rawMs
             let nowTs = CACurrentMediaTime()
             lastClockTimestamp = nowTs
-            updateBreakProgress(nowMs: predictedClockMs)
-            evaluateActiveLines(nowMs: predictedClockMs, initialSnap: true, frameTimestamp: nowTs)
-            applyDynamicOffsetsToMountedLines(frameTimestamp: nowTs, dt: 1.0 / 60.0, snap: true)
-            let reduceMotion = hostDelegate?.spicyLyricsIsReduceMotionEnabled() ?? false
-            let throttled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
+            let standard = isEffectiveStandardMode()
+            updateBreakProgress(nowMs: predictedClockMs, dt: 1.0 / 60.0, standardMode: standard)
+            evaluateActiveLines(nowMs: predictedClockMs, initialSnap: true, standardMode: standard)
+            rippleScroll.clear(at: scrollView.contentOffset.y, lineCount: built.lines.count)
+            applyDynamicOffsetsToMountedLines()
             for idx in activeIndices {
-                mountedLines[idx]?.tickActive(
+                mountedLines[idx]?.stepAnimation(
                     nowMs: predictedClockMs,
-                    effectStrength: activeConfig.effectStrength,
-                    reduceMotion: reduceMotion,
-                    throttled: throttled
-                )
-            }
-            if activeBreakIndex >= 0, activeBreakIndex < built.breakSlots.count, let dots = breakDotsView {
-                let slot = built.breakSlots[activeBreakIndex]
-                dots.update(
-                    nowMs: predictedClockMs,
-                    startMs: slot.startMs,
-                    endMs: slot.endMs,
-                    collapsedRowHeight: max(12.0, activeBreakPushHeight),
-                    effectStrength: activeConfig.effectStrength,
-                    reduceMotion: reduceMotion,
-                    throttled: throttled
+                    dt: 1.0 / 60.0,
+                    standardMode: standard,
+                    effectStrength: activeConfig.effectStrength
                 )
             }
         } else {
             scrollView.contentOffset = .zero
-            springScrollY = 0
+            currentAutoScrollY = 0
             targetScrollOffsetY = 0
-            scrollHistory.reset(to: 0, at: CACurrentMediaTime())
-            virtualizeVisibleLines(animatedStyle: false)
+            scrollSpring.setGoal(0.0, replacePosition: true)
+            rippleScroll.clear(at: 0, lineCount: built.lines.count)
+            virtualizeVisibleLines(animatedStyle: false, standardMode: true)
         }
     }
 
@@ -2525,23 +3418,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         setNeedsLayout()
     }
 
-    // MARK: - Strict Viewport Virtualization (~5-7 Visible Lines Mounted & Ticked)
+    // MARK: - Strict Viewport Virtualization (~5–7 Visible Lines Mounted & Ticked)
 
-    private func lineDistance(of index: Int) -> Int {
-        guard let doc = currentDocument, doc.syncType != .none else { return 0 }
-        if activeBreakIndex >= 0, let layout = docLayout, activeBreakIndex < layout.breakSlots.count {
-            let bLine = layout.breakSlots[activeBreakIndex].beforeLine
-            return index >= bLine ? (index - bLine + 1) : (bLine - index)
-        }
-        if activeIndices.isEmpty {
-            return focusLineIndex >= 0 ? abs(index - focusLineIndex) : index
-        }
-        var nearest = Int.max
-        for a in activeIndices {
-            let d = abs(index - a)
-            if d < nearest { nearest = d }
-        }
-        return nearest
+    private func elementStateForLine(_ index: Int) -> SpicyElementState {
+        if activeIndices.contains(index) { return .active }
+        if index <= lastStartedLineIndex { return .sung }
+        return .notSung
     }
 
     private func visualTop(for index: Int, in layout: SpicyDocumentLayout) -> CGFloat {
@@ -2549,24 +3431,22 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         return index >= activeBreakBeforeLine ? (baseTop + activeBreakPushHeight) : baseTop
     }
 
-    private func virtualizeVisibleLines(animatedStyle: Bool) {
+    private func virtualizeVisibleLines(animatedStyle: Bool, standardMode: Bool) {
         guard let doc = currentDocument, let layout = docLayout, !layout.lines.isEmpty else { return }
 
         let viewH = max(1, scrollView.bounds.height)
         let offsetY = scrollView.contentOffset.y
-        // Tight viewport buffer (~85pt above/below) so only ~5-7 visible lines stay live in memory
-        let mountMinY = offsetY - 85.0
-        let mountMaxY = offsetY + viewH + 85.0
+        let mountMinY = offsetY - 90.0
+        let mountMaxY = offsetY + viewH + 90.0
         let unmountSlack: CGFloat = 55.0
 
-        // Unmount offscreen inactive lines to freeze them completely
         var toRemove: [Int] = []
-        for idx in mountedLines.keys {
+        for (idx, lv) in mountedLines {
             let l = layout.lines[idx]
             let vTop = visualTop(for: idx, in: layout)
             let bottom = vTop + l.height
-            let isCurrentlyActive = activeIndices.contains(idx)
-            if !isCurrentlyActive && (bottom < mountMinY - unmountSlack || vTop > mountMaxY + unmountSlack) {
+            let keepMounted = activeIndices.contains(idx) || lv.needsSungSettle
+            if !keepMounted && (bottom < mountMinY - unmountSlack || vTop > mountMaxY + unmountSlack) {
                 toRemove.append(idx)
             }
         }
@@ -2576,23 +3456,27 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         let isStatic = (doc.syncType == .none)
-        let margin = currentMargin
-        let maxW = max(120, layout.width - margin * 2)
-
-        // Mount lines entering the visible band (up to 5 per frame to avoid hitching during fast flicks)
+        let strength = activeConfig.effectStrength
         var createdThisFrame = 0
+
         for idx in 0..<layout.lines.count {
             let l = layout.lines[idx]
             let vTop = visualTop(for: idx, in: layout)
             let bottom = vTop + l.height
             if bottom < mountMinY || vTop > mountMaxY { continue }
 
+            let desiredState = elementStateForLine(idx)
+
             if let existing = mountedLines[idx] {
-                existing.applyDistanceStyle(
-                    distance: lineDistance(of: idx),
-                    userBrowsing: isUserScrolling,
-                    animated: animatedStyle
-                )
+                if !isStatic {
+                    existing.transitionToState(
+                        desiredState,
+                        userBrowsing: isUserScrolling,
+                        animated: animatedStyle,
+                        standardMode: standardMode,
+                        effectStrength: strength
+                    )
+                }
                 continue
             }
 
@@ -2603,35 +3487,37 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 lineIndex: idx,
                 line: doc.lines[idx],
                 layout: l,
-                margin: margin,
-                maxWidth: maxW,
                 config: activeConfig,
-                isStaticDocument: isStatic
+                isStaticDocument: isStatic,
+                initialStandardMode: standardMode
             )
             let pushY: CGFloat = idx >= activeBreakBeforeLine ? activeBreakPushHeight : 0
-            view.applyDynamicVerticalShift(pushY)
+            let rippleY: CGFloat = (!standardMode && !isUserScrolling) ? rippleScroll.contentYShift(for: idx) : 0
+            view.applyDynamicVerticalShift(pushY + rippleY)
             scrollView.addSubview(view)
             mountedLines[idx] = view
 
-            let isActive = activeIndices.contains(idx)
-            if isActive && !isStatic {
-                view.setActive(true, animated: false)
-                view.tickActive(
-                    nowMs: predictedClockMs,
-                    effectStrength: activeConfig.effectStrength,
-                    reduceMotion: hostDelegate?.spicyLyricsIsReduceMotionEnabled() ?? false,
-                    throttled: hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
+            if !isStatic {
+                view.transitionToState(
+                    desiredState,
+                    userBrowsing: isUserScrolling,
+                    animated: false,
+                    standardMode: standardMode,
+                    effectStrength: strength
                 )
+                if desiredState == .active {
+                    view.stepAnimation(
+                        nowMs: predictedClockMs,
+                        dt: 1.0 / 60.0,
+                        standardMode: standardMode,
+                        effectStrength: strength
+                    )
+                }
             }
-            view.applyDistanceStyle(
-                distance: lineDistance(of: idx),
-                userBrowsing: isUserScrolling,
-                animated: false
-            )
         }
     }
 
-    // MARK: - Frame Tick, Clock Smoothing, Wave-Staggered Glide & 3-Dot Collapse
+    // MARK: - Frame Tick, Smoothed Clock, ScrollManager + RippleScroll & 3-Dot Collapse
 
     private func advanceSmoothedClock(link: CADisplayLink) -> Double {
         let rawMs = hostDelegate?.spicyLyricsCurrentPositionMs() ?? -1
@@ -2656,11 +3542,10 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         return predictedClockMs
     }
 
-    /// Evaluates active >= 2.2s instrumental break slot and computes smooth row-height expansion/collapse
-    /// so the final ~350ms shrink collapses seamlessly into the incoming vocal line without any scroll jump.
-    private func updateBreakProgress(nowMs: Double) {
-        guard let layout = docLayout, activeConfig.showInstrumentalDots, activeConfig.rendererStyle == .spicy else {
+    private func updateBreakProgress(nowMs: Double, dt: Double, standardMode: Bool) {
+        guard let layout = docLayout, activeConfig.showInstrumentalDots else {
             activeBreakIndex = -1
+            activeBreakPreHidden = false
             activeBreakBeforeLine = Int.max
             activeBreakPushHeight = 0
             breakDotsView?.removeFromSuperview()
@@ -2678,6 +3563,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         guard foundIdx >= 0 else {
             if activeBreakIndex != -1 || activeBreakPushHeight > 0 {
                 activeBreakIndex = -1
+                activeBreakPreHidden = false
                 activeBreakBeforeLine = Int.max
                 activeBreakPushHeight = 0
                 breakDotsView?.removeFromSuperview()
@@ -2687,77 +3573,107 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         let slot = layout.breakSlots[foundIdx]
-        let elapsed = max(0.0, nowMs - Double(slot.startMs))
         let remain = max(0.0, Double(slot.endMs) - nowMs)
+        let groupScaleRaw = SpicyBreakDotsView.computeGroupScale(nowMs: nowMs, startMs: slot.startMs, endMs: slot.endMs)
+        // LyricsView.kt line 473: accumulatedY += interludeRoom * scale.coerceIn(0f, 1f)
+        let openRoomFraction = CGFloat(min(1.0, max(0.0, groupScaleRaw)))
 
-        let enterT = (slot.startMs == 0 && elapsed < 360.0) ? 1.0 : min(1.0, elapsed / 280.0)
-        let enterEase = 1.0 - pow(1.0 - enterT, 3.0)
-        let collapseT = remain < 350.0 ? min(1.0, max(0.0, (350.0 - remain) / 350.0)) : 0.0
-        let collapseEase = collapseT * collapseT * (3.0 - 2.0 * collapseT)
-
-        let openFraction = CGFloat(enterEase * (1.0 - collapseEase))
         activeBreakIndex = foundIdx
+        activeBreakPreHidden = (remain <= SpicyReference.preHiddenDotLineMs)
         activeBreakBeforeLine = slot.beforeLine
-        activeBreakPushHeight = slot.rowHeight * openFraction
+        activeBreakPushHeight = slot.rowHeight * openRoomFraction
 
         if breakDotsView == nil {
             breakDotsView = SpicyBreakDotsView(fontSize: currentBaseFontSize)
         }
         if let dots = breakDotsView {
-            let margin = currentMargin
             dots.alignRight = slot.alignRight
             dots.frame = CGRect(
-                x: margin,
+                x: slot.slotX,
                 y: slot.baseY,
-                width: max(120, layout.width - margin * 2),
+                width: slot.slotWidth,
                 height: max(1.0, slot.rowHeight)
             )
             if dots.superview !== scrollView {
                 scrollView.addSubview(dots)
             }
+            let viewH = scrollView.bounds.height
+            let visMinY = scrollView.contentOffset.y - 50.0
+            let visMaxY = scrollView.contentOffset.y + viewH + 50.0
+            if dots.frame.maxY >= visMinY && dots.frame.minY <= visMaxY {
+                dots.update(
+                    nowMs: nowMs,
+                    dt: dt,
+                    startMs: slot.startMs,
+                    endMs: slot.endMs,
+                    collapsedRowHeight: max(12.0, activeBreakPushHeight),
+                    standardMode: standardMode,
+                    effectStrength: activeConfig.effectStrength
+                )
+            }
         }
         updateContentSizeAndFooter(built: layout, attributionText: nil, extraPush: activeBreakPushHeight)
     }
 
-    private func applyDynamicOffsetsToMountedLines(frameTimestamp: CFTimeInterval, dt: Double, snap: Bool) {
-        let reduceMotion = hostDelegate?.spicyLyricsIsReduceMotionEnabled() ?? false
-        let throttled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
-        let strength = activeConfig.effectStrength
-        let waveActive = !snap && !isUserScrolling && !reduceMotion && !throttled
-            && activeConfig.rendererStyle == .spicy && strength > 0.01
-            && (isAutoScrollAnimating || frameTimestamp <= waveSettleDeadline)
+    private func stepAutoScroll(dt: Double, reduceMotion: Bool) {
+        guard !isUserScrolling && isAutoScrollAnimating else { return }
 
-        // ~35ms per visible row at default Spicy strength (scaled gently by Effects & Glow Strength)
-        let staggerPerRowSec: Double = waveActive ? (0.035 * min(1.38, max(0.42, strength))) : 0.0
-        let originRow = max(0, focusLineIndex - 1)
-        let easeAlpha = min(1.0, dt * 11.0)
+        if reduceMotion {
+            currentAutoScrollY = targetScrollOffsetY
+            scrollSpring.setGoal(Double(targetScrollOffsetY), replacePosition: true)
+            isAutoScrollAnimating = false
+            scrollView.contentOffset = CGPoint(x: 0, y: currentAutoScrollY)
+            return
+        }
 
+        if activeConfig.scrollPreset == .snappy {
+            // Exact ScrollManager.kt Chromium programmatic smooth scroll: cubic-bezier(0.4, 0, 0, 1)
+            // over min(sqrt(referencePx), 90) / 60 seconds
+            if abs(targetScrollOffsetY - glideToY) > 0.5 {
+                glideFromY = currentAutoScrollY
+                glideToY = targetScrollOffsetY
+                glideElapsed = 0.0
+                let pxScale = Double(currentBaseFontSize) / SpicyReference.referenceDesktopLyricPx
+                let refPx = Double(abs(glideToY - glideFromY)) / max(0.2, pxScale)
+                glideDuration = max(0.18, min(sqrt(refPx), 90.0) / 60.0 * 0.72)
+            }
+            glideElapsed += dt
+            if glideElapsed >= glideDuration {
+                currentAutoScrollY = glideToY
+                isAutoScrollAnimating = false
+            } else {
+                let u = min(1.0, max(0.0, glideElapsed / max(0.001, glideDuration)))
+                let eased = CGFloat(SpicyReference.scrollGlideEasing.transform(u))
+                currentAutoScrollY = glideFromY + (glideToY - glideFromY) * eased
+            }
+            scrollView.contentOffset = CGPoint(x: 0, y: currentAutoScrollY)
+            return
+        }
+
+        // ScrollManager.kt Smooth Scrolling: critically-damped SpringSimulation preserving velocity across retargets!
+        scrollSpring.setGoal(Double(targetScrollOffsetY))
+        let stepped = CGFloat(scrollSpring.step(min(0.05, dt)))
+        currentAutoScrollY = stepped
+        if abs(stepped - targetScrollOffsetY) < 0.25 && abs(scrollSpring.velocity) < 1.5 {
+            currentAutoScrollY = targetScrollOffsetY
+            scrollSpring.setGoal(Double(targetScrollOffsetY), replacePosition: true)
+            isAutoScrollAnimating = false
+        }
+        scrollView.contentOffset = CGPoint(x: 0, y: currentAutoScrollY)
+    }
+
+    private func applyDynamicOffsetsToMountedLines() {
+        let rippleOn = rippleScroll.isActive && !isUserScrolling
         for (idx, lineView) in mountedLines {
             let pushY: CGFloat = idx >= activeBreakBeforeLine ? activeBreakPushHeight : 0.0
-            if !waveActive {
-                lineView.smoothedWaveDelay = -1
-                lineView.applyDynamicVerticalShift(pushY)
-                continue
-            }
-
-            let rank = Double(max(0, min(6, idx - originRow)))
-            let targetDelay = rank * staggerPerRowSec
-            if lineView.smoothedWaveDelay < 0 {
-                lineView.smoothedWaveDelay = targetDelay
-            } else {
-                lineView.smoothedWaveDelay += (targetDelay - lineView.smoothedWaveDelay) * easeAlpha
-            }
-
-            let delayedY = scrollHistory.sample(at: frameTimestamp - lineView.smoothedWaveDelay, fallback: springScrollY)
-            let waveY = max(-46.0, min(46.0, springScrollY - delayedY))
-            lineView.applyDynamicVerticalShift(pushY + waveY)
+            let rippleY: CGFloat = rippleOn ? rippleScroll.contentYShift(for: idx) : 0.0
+            lineView.applyDynamicVerticalShift(pushY + rippleY)
         }
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         guard let delegate = hostDelegate else { return }
 
-        // 1. Detect track changes or newly arrived higher-precision documents
         let trackID = delegate.spicyLyricsCurrentTrackID()
         if trackID != currentTrackID {
             currentTrackID = trackID
@@ -2776,12 +3692,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         updateStatusOverlay(trackID: trackID)
+        guard let doc = currentDocument, let layout = docLayout else { return }
 
-        guard let doc = currentDocument, let layout = docLayout else {
-            return
-        }
-
-        // Refresh attribution text if it arrived asynchronously after initial build
         if attributionLabel.isHidden, delegate.spicyLyricsShouldShowAttribution() {
             if let attr = delegate.spicyLyricsAttribution(forTrackID: trackID ?? ""), !attr.isEmpty {
                 updateContentSizeAndFooter(built: layout, attributionText: attr, extraPush: activeBreakPushHeight)
@@ -2789,100 +3701,67 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         if doc.syncType == .none {
-            virtualizeVisibleLines(animatedStyle: false)
+            virtualizeVisibleLines(animatedStyle: false, standardMode: true)
             return
         }
 
-        // 2. Advance smoothed playback clock, >= 2.2s instrumental 3-dot collapse & active line state
         let nowMs = advanceSmoothedClock(link: link)
         let frameTs = link.targetTimestamp
         let dt = max(1.0 / 240.0, min(1.0 / 20.0, frameTs - link.timestamp))
-
-        updateBreakProgress(nowMs: nowMs)
-        evaluateActiveLines(nowMs: nowMs, initialSnap: false, frameTimestamp: frameTs)
-
         let reduceMotion = delegate.spicyLyricsIsReduceMotionEnabled()
         let throttled = delegate.spicyLyricsIsPowerThrottled()
+        let standardMode = isEffectiveStandardMode(throttled: throttled)
 
-        // 3. Exact analytical critically-damped auto-scroll glide (frame-rate independent at 60 & 120 Hz)
-        if !isUserScrolling && isAutoScrollAnimating {
-            if reduceMotion {
-                springScrollY = targetScrollOffsetY
-                springScrollVelocity = 0
-                isAutoScrollAnimating = false
-                scrollView.contentOffset = CGPoint(x: 0, y: springScrollY)
-            } else {
-                let omega: CGFloat = activeConfig.rendererStyle == .normal
-                    ? 13.5
-                    : activeConfig.scrollPreset.springOmega
-                let dtCG = CGFloat(dt)
-                let d0 = springScrollY - targetScrollOffsetY
-                let v0 = springScrollVelocity
-                let expTerm = exp(-omega * dtCG)
-                let c2 = v0 + omega * d0
-                let d1 = (d0 + c2 * dtCG) * expTerm
-                let v1 = (v0 - omega * c2 * dtCG) * expTerm
+        let prevScrollY = scrollView.contentOffset.y
+        updateBreakProgress(nowMs: nowMs, dt: dt, standardMode: standardMode)
+        evaluateActiveLines(nowMs: nowMs, initialSnap: false, standardMode: standardMode)
+        stepAutoScroll(dt: dt, reduceMotion: reduceMotion)
 
-                springScrollY = targetScrollOffsetY + d1
-                springScrollVelocity = v1
-                waveSettleDeadline = frameTs + 0.30
+        // Step RippleScroll per-row cascade stagger (zero in Standard / Low Power / Reduce Motion / Effect Off)
+        let staggerScale: Double = (!standardMode && !reduceMotion && activeConfig.effectStrength > 0.01)
+            ? activeConfig.effectStrength
+            : 0.0
+        _ = rippleScroll.update(
+            from: prevScrollY,
+            to: scrollView.contentOffset.y,
+            targetIndex: focusLineIndex >= 0 ? focusLineIndex : nil,
+            layout: layout,
+            viewportHeight: max(1.0, scrollView.bounds.height),
+            dt: dt,
+            snap: false,
+            userScrolling: isUserScrolling,
+            staggerScale: staggerScale
+        )
 
-                if abs(d1) < 0.25 && abs(v1) < 1.2 {
-                    springScrollY = targetScrollOffsetY
-                    springScrollVelocity = 0
-                    isAutoScrollAnimating = false
-                }
-                scrollView.contentOffset = CGPoint(x: 0, y: springScrollY)
-            }
-        }
-        scrollHistory.record(y: scrollView.contentOffset.y, at: frameTs)
+        virtualizeVisibleLines(animatedStyle: true, standardMode: standardMode)
+        applyDynamicOffsetsToMountedLines()
 
-        virtualizeVisibleLines(animatedStyle: true)
-        applyDynamicOffsetsToMountedLines(frameTimestamp: frameTs, dt: dt, snap: false)
-
-        // 4. Only animate currently visible active lines (~5-7 lines in viewport); offscreen lines stay frozen!
+        // Only tick mounted visible lines (~5–7 lines in viewport); offscreen lines sleep at 0 CPU/GPU cost!
         let viewH = scrollView.bounds.height
-        let visMinY = scrollView.contentOffset.y - 45.0
-        let visMaxY = scrollView.contentOffset.y + viewH + 45.0
+        let visMinY = scrollView.contentOffset.y - 50.0
+        let visMaxY = scrollView.contentOffset.y + viewH + 50.0
         let strength = activeConfig.effectStrength
 
-        for idx in activeIndices {
-            guard let lineView = mountedLines[idx], idx < layout.lines.count else { continue }
+        for (idx, lineView) in mountedLines {
             let l = layout.lines[idx]
             let vTop = visualTop(for: idx, in: layout)
             if (vTop + l.height) >= visMinY && vTop <= visMaxY {
-                lineView.tickActive(
+                lineView.stepAnimation(
                     nowMs: nowMs,
-                    effectStrength: strength,
-                    reduceMotion: reduceMotion,
-                    throttled: throttled
-                )
-            }
-        }
-
-        // 5. Update progressive 3-dot instrumental wave & smooth final ~350ms shrink/fade
-        if activeBreakIndex >= 0, activeBreakIndex < layout.breakSlots.count, let dots = breakDotsView {
-            let slot = layout.breakSlots[activeBreakIndex]
-            if dots.frame.maxY >= visMinY && dots.frame.minY <= visMaxY {
-                dots.update(
-                    nowMs: nowMs,
-                    startMs: slot.startMs,
-                    endMs: slot.endMs,
-                    collapsedRowHeight: max(12.0, activeBreakPushHeight),
-                    effectStrength: strength,
-                    reduceMotion: reduceMotion,
-                    throttled: throttled
+                    dt: dt,
+                    standardMode: standardMode,
+                    effectStrength: strength
                 )
             }
         }
     }
 
-    private func evaluateActiveLines(nowMs: Double, initialSnap: Bool, frameTimestamp: CFTimeInterval) {
+    private func evaluateActiveLines(nowMs: Double, initialSnap: Bool, standardMode: Bool) {
         guard let doc = currentDocument, let layout = docLayout, !doc.lines.isEmpty else { return }
         let nowInt = Int(floor(nowMs))
         let openBreak = activeBreakIndex
+        let preHidden = activeBreakPreHidden
 
-        // Find all overlapping vocal lines currently being sung (up to 4 simultaneous voices)
         var lastStarted = -1
         while lastStarted + 1 < doc.lines.count && doc.lines[lastStarted + 1].startTimeMs <= nowInt {
             lastStarted += 1
@@ -2909,28 +3788,35 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         let prevFocus = focusLineIndex
-        guard initialSnap || newFocus != prevFocus || openBreak != lastEvaluatedBreakIndex || newlySung != activeIndices else {
-            return
-        }
+        let changed = initialSnap
+            || newFocus != prevFocus
+            || lastStarted != lastStartedLineIndex
+            || openBreak != lastEvaluatedBreakIndex
+            || preHidden != lastEvaluatedPreHidden
+            || newlySung != activeIndices
+        guard changed else { return }
+
         lastEvaluatedBreakIndex = openBreak
-
-        let bigJump = initialSnap || (prevFocus >= 0 && abs(newFocus - prevFocus) > 4)
-
-        // Deactivate lines no longer sung
-        for oldIdx in activeIndices where !newlySung.contains(oldIdx) {
-            mountedLines[oldIdx]?.setActive(false, animated: !bigJump)
-        }
-        // Activate newly sung lines
-        for newIdx in newlySung where !activeIndices.contains(newIdx) {
-            mountedLines[newIdx]?.setActive(true, animated: !bigJump)
-        }
-
+        lastEvaluatedPreHidden = preHidden
+        lastStartedLineIndex = lastStarted
         activeIndices = newlySung
         focusLineIndex = newFocus
 
-        // Compute target scroll offset anchored at ~27% from top.
-        // Because slot.baseY == layout.lines[slot.beforeLine].top, transitioning from the 3-dot collapse
-        // into the incoming line keeps the exact same targetScrollOffsetY with ZERO backward jump!
+        let bigJump = initialSnap || (prevFocus >= 0 && abs(newFocus - prevFocus) > 4)
+        let strength = activeConfig.effectStrength
+
+        for (idx, lv) in mountedLines {
+            lv.transitionToState(
+                elementStateForLine(idx),
+                userBrowsing: isUserScrolling,
+                animated: !bigJump,
+                standardMode: standardMode,
+                effectStrength: strength
+            )
+        }
+
+        // Settled target Y (LyricsView.kt settledYScratch): because slot.baseY == layout.lines[slot.beforeLine].top,
+        // the scroll target remains identical across the 3-dot pre-hidden collapse into the incoming line!
         let anchorY = scrollView.bounds.height * layout.anchorRatio
         let focusTopY: CGFloat
         if openBreak >= 0 && openBreak < layout.breakSlots.count {
@@ -2941,45 +3827,56 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             focusTopY = anchorY
         }
 
-        let maxScrollY = max(0, layout.contentHeight + activeBreakPushHeight - scrollView.bounds.height)
+        let settledExtraPush: CGFloat = (openBreak >= 0 && !preHidden && openBreak < layout.breakSlots.count)
+            ? layout.breakSlots[openBreak].rowHeight
+            : 0.0
+        let maxScrollY = max(0, layout.contentHeight + settledExtraPush - scrollView.bounds.height)
         let desiredOffset = max(0, min(maxScrollY, focusTopY - anchorY))
         targetScrollOffsetY = desiredOffset
 
         if isUserScrolling && !scrollView.isDragging && !scrollView.isDecelerating && CACurrentMediaTime() >= manualScrollIdleDeadline {
-            snapBackToSync(at: frameTimestamp)
+            snapBackToSync()
         } else if !isUserScrolling {
             if bigJump {
-                springScrollY = desiredOffset
-                springScrollVelocity = 0
+                currentAutoScrollY = desiredOffset
+                scrollSpring.setGoal(Double(desiredOffset), replacePosition: true)
+                glideFromY = desiredOffset
+                glideToY = desiredOffset
                 isAutoScrollAnimating = false
                 scrollView.contentOffset = CGPoint(x: 0, y: desiredOffset)
-                scrollHistory.reset(to: desiredOffset, at: frameTimestamp)
+                rippleScroll.clear(at: desiredOffset, lineCount: layout.lines.count)
             } else {
-                springScrollY = scrollView.contentOffset.y
+                if !isAutoScrollAnimating {
+                    currentAutoScrollY = scrollView.contentOffset.y
+                    scrollSpring.setGoal(Double(currentAutoScrollY), replacePosition: true)
+                }
+                scrollSpring.setGoal(Double(desiredOffset))
                 isAutoScrollAnimating = true
-                waveSettleDeadline = frameTimestamp + 0.35
             }
         }
 
-        virtualizeVisibleLines(animatedStyle: !bigJump)
+        virtualizeVisibleLines(animatedStyle: !bigJump, standardMode: standardMode)
     }
 
     // MARK: - Manual Scroll Yield & Automatic Idle Re-Sync
 
-    private func snapBackToSync(at timestamp: CFTimeInterval = CACurrentMediaTime()) {
+    private func snapBackToSync() {
         autoResumeWorkItem?.cancel()
         autoResumeWorkItem = nil
         manualScrollIdleDeadline = 0
         guard isUserScrolling else { return }
-        // Stop any residual scroll deceleration cleanly before handing off to the spring
         scrollView.setContentOffset(scrollView.contentOffset, animated: false)
         isUserScrolling = false
 
-        springScrollY = scrollView.contentOffset.y
-        springScrollVelocity = 0
-        scrollHistory.reset(to: springScrollY, at: timestamp)
+        currentAutoScrollY = scrollView.contentOffset.y
+        scrollSpring.setGoal(Double(currentAutoScrollY), replacePosition: true)
+        scrollSpring.setGoal(Double(targetScrollOffsetY))
+        glideToY = .nan
+        if let layout = docLayout {
+            rippleScroll.clear(at: currentAutoScrollY, lineCount: layout.lines.count)
+        }
         isAutoScrollAnimating = true
-        virtualizeVisibleLines(animatedStyle: true)
+        virtualizeVisibleLines(animatedStyle: true, standardMode: isEffectiveStandardMode())
     }
 
     private func scheduleIdleAutoSync() {
@@ -3000,19 +3897,20 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         manualScrollIdleDeadline = .infinity
         if !isUserScrolling {
             isUserScrolling = true
-            // Clear any in-flight wave offsets so touch dragging tracks 1:1 with the finger
+            if let layout = docLayout {
+                rippleScroll.clear(at: scrollView.contentOffset.y, lineCount: layout.lines.count)
+            }
             for (idx, lineView) in mountedLines {
                 let pushY: CGFloat = idx >= activeBreakBeforeLine ? activeBreakPushHeight : 0
-                lineView.smoothedWaveDelay = -1
                 lineView.applyDynamicVerticalShift(pushY)
             }
-            virtualizeVisibleLines(animatedStyle: true)
+            virtualizeVisibleLines(animatedStyle: true, standardMode: isEffectiveStandardMode())
         }
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if isUserScrolling || currentDocument?.syncType == SGSpicySyncType.none {
-            virtualizeVisibleLines(animatedStyle: false)
+            virtualizeVisibleLines(animatedStyle: false, standardMode: isEffectiveStandardMode())
         }
     }
 
@@ -3040,20 +3938,18 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let pt = recognizer.location(in: scrollView)
         let halfGap = currentLineGap * 0.5
 
-        // Hit-test only mounted visible lines (~5-7 items) using their exact dynamic vertical position
         for (idx, lineView) in mountedLines {
             let l = layout.lines[idx]
             let vTop = visualTop(for: idx, in: layout)
             let hitRect = CGRect(x: 0, y: vTop - halfGap, width: layout.width, height: l.height + currentLineGap)
             if hitRect.contains(pt) {
                 let targetMs = doc.lines[idx].startTimeMs
-                UIView.animate(withDuration: 0.12, animations: {
+                UIView.animate(withDuration: 0.12) {
                     lineView.alpha = 1.0
-                })
+                }
                 hostDelegate?.spicyLyricsDidTriggerHaptic()
                 hostDelegate?.spicyLyricsDidTapSeek(toMs: targetMs)
 
-                let nowTs = CACurrentMediaTime()
                 predictedClockMs = Double(targetMs)
                 lastReportedRawMs = targetMs
                 autoResumeWorkItem?.cancel()
@@ -3061,10 +3957,13 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 manualScrollIdleDeadline = 0
                 scrollView.setContentOffset(scrollView.contentOffset, animated: false)
                 isUserScrolling = false
-                scrollHistory.reset(to: scrollView.contentOffset.y, at: nowTs)
-                updateBreakProgress(nowMs: Double(targetMs))
-                evaluateActiveLines(nowMs: Double(targetMs), initialSnap: false, frameTimestamp: nowTs)
-                springScrollY = scrollView.contentOffset.y
+                currentAutoScrollY = scrollView.contentOffset.y
+                scrollSpring.setGoal(Double(currentAutoScrollY), replacePosition: true)
+                glideToY = .nan
+                rippleScroll.clear(at: currentAutoScrollY, lineCount: layout.lines.count)
+                let standard = isEffectiveStandardMode()
+                updateBreakProgress(nowMs: Double(targetMs), dt: 1.0 / 60.0, standardMode: standard)
+                evaluateActiveLines(nowMs: Double(targetMs), initialSnap: false, standardMode: standard)
                 isAutoScrollAnimating = true
                 return
             }

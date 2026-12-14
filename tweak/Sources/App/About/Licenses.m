@@ -39,13 +39,22 @@ static NSString *const kZlib =
     @"original software.\n\n"
     @"3. This notice may not be removed or altered from any source distribution.";
 
+static NSString *const kSpicyLyricsNotice =
+    @"Prism's native Swift + CoreAnimation word-synced lyrics engine is ported from Spicy Lyrics Mobile "
+    @"by TheX24 (https://github.com/spicylyrics/mobile, AGPL-3.0), which adapts the Spicy Lyrics renderer "
+    @"created by Spikerko (https://github.com/Spikerko/spicy-lyrics, Copyright (C) 2026 Spikerko). "
+    @"Damped spring solver adapted from spr.lua by Parker Stebbins (MIT License).";
+
 UIViewController *SGLicensesPage(void) {
     SGModRow *prism = SGLinkRow(@"Prism", @"GNU General Public License v3.0", [SGRepoURL stringByAppendingString:@"/blob/main/LICENSE"]);
     SGModRow *upstream = SGLinkRow(@"spoti.pw (Upstream)", @"Original creator: Vojtěch Škopek · GPL-3.0", @"https://github.com/skopevoj/spoti.pw");
+    SGModRow *spicyMobile = SGLinkRow(@"Spicy Lyrics Mobile", @"TheX24 · Word-synced mobile lyrics engine · AGPL-3.0", @"https://github.com/spicylyrics/mobile");
+    SGModRow *spicyLyrics = SGLinkRow(@"Spicy Lyrics", @"Spikerko · Original Spicy Lyrics renderer · AGPL-3.0", @"https://github.com/Spikerko/spicy-lyrics");
     SGModRow *bs2b = SGLinkRow(@"libbs2b", @"Crossfeed · MIT License", @"https://github.com/alexmarsev/libbs2b");
     SGModRow *wdl = SGLinkRow(@"WDL", @"Liveprog's EEL2 · zlib License", @"https://github.com/justinfrankel/WDL");
-    return [[SGModPage alloc] initWithTitle:@"Licenses" intro:@"Prism's license, upstream attribution, and third-party notices." sections:@[
+    return [[SGModPage alloc] initWithTitle:@"Licenses & Credits" intro:@"Prism's license, upstream attribution, and third-party notices." sections:@[
         SGNotedSection(nil, @[prism, upstream], kGPLv3Notice),
+        SGNotedSection(@"Lyrics Engine", @[spicyMobile, spicyLyrics], kSpicyLyricsNotice),
         SGNotedSection(nil, @[bs2b], [@"Copyright (c) 2005 Boris Mikhaylov\n\n" stringByAppendingString:kMIT]),
         SGNotedSection(nil, @[wdl], [@"Copyright (C) 2004-2013 Cockos Incorporated\nCopyright (C) 1999-2003 Nullsoft, Inc.\n\n"
                                      stringByAppendingString:kZlib]),

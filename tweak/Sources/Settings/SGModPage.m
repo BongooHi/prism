@@ -238,14 +238,26 @@ SGModRow *SGWithBadge(SGModRow *row, NSString *symbol, UIColor *badgeColor) {
     return row;
 }
 
-// What a page row carrying a value shows on the right: the value, then the chevron, the same
-// distance apart as Spotify's own rows keep them.
-static UIView *valueAndChevron(NSString *text) {
+// What a page row carrying a value shows on the right: the value (clamped so long summaries never
+// overflow across the cell or behind leading titles/bars), then the chevron.
+static const CGFloat kMaxAccessoryValueWidth = 155.0;
+
+static UILabel *clampedValueLabel(NSString *text, CGFloat maxWidth) {
     UILabel *label = [UILabel new];
     label.font = SGTitleFont();
     label.textColor = SGGrey();
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.textAlignment = NSTextAlignmentRight;
     label.text = text;
     [label sizeToFit];
+    if (label.bounds.size.width > maxWidth) {
+        label.bounds = CGRectMake(0, 0, maxWidth, label.bounds.size.height);
+    }
+    return label;
+}
+
+static UIView *valueAndChevron(NSString *text) {
+    UILabel *label = clampedValueLabel(text, kMaxAccessoryValueWidth);
     UIImageView *chevron = SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
     CGFloat height = MAX(label.bounds.size.height, chevron.bounds.size.height);
     UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, label.bounds.size.width + 6 + chevron.bounds.size.width, height)];
@@ -599,6 +611,9 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         if (![label isKindOfClass:UILabel.class]) continue;
         label.text = row.value();
         [label sizeToFit];
+        if (label.bounds.size.width > 175.0) {
+            label.bounds = CGRectMake(0, 0, 175.0, label.bounds.size.height);
+        }
         [cell setNeedsLayout];
     }
 }
@@ -703,12 +718,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         cell.accessoryView = row.value ? valueAndChevron(row.value()) : SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (row.value) {
-        UILabel *label = [UILabel new];
-        label.font = SGTitleFont();
-        label.textColor = SGGrey();
-        label.text = row.value();
-        [label sizeToFit];
-        cell.accessoryView = label;
+        cell.accessoryView = clampedValueLabel(row.value(), 175.0);
         cell.selectionStyle = row.action ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     } else if (row.action) {
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;

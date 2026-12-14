@@ -100,6 +100,7 @@ static UIViewController *lyricsPage(void) {
     }
     [sections addObject:SGSection(nil, more)];
     [sections addObject:SGSection(nil, @[SGLyricsClearCacheRow()])];
+    if (redesigned) [sections addObject:SGLyricsCreditsSection()];
     return [[SGModPage alloc] initWithTitle:@"Lyrics" intro:SGRestartNote sections:sections footer:nil];
 }
 

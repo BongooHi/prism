@@ -21,17 +21,8 @@ static SGRSpicyLyricsView *spicyViewIn(UIView *host, BOOL createIfMissing) {
 
 static void syncFullscreenRendererMode(UIView *host) {
     if (!host) return;
-    if (!SGLyricsRendererIsSpicy()) {
-        SGRSpicyLyricsView *existing = spicyViewIn(host, NO);
-        if (existing) {
-            existing.hidden = YES;
-            if (existing.superview == host) [existing removeFromSuperview];
-        }
-        for (UIView *sibling in host.subviews) {
-            if (sibling != existing && sibling.alpha == 0) sibling.alpha = 1;
-        }
-        return;
-    }
+    // Both Spicy Lyrics (0) and Standard (Word-by-Word) (1) run inside SGRSpicyLyricsView so word-by-word
+    // timing is preserved in Standard & Low Power modes without ever downgrading to flat line-by-line Spotify lyrics.
     BOOL created = objc_getAssociatedObject(host, &kSpicyLyricsViewKey) == nil;
     SGRSpicyLyricsView *view = spicyViewIn(host, YES);
     BOOL reattached = (view.superview != host);
@@ -48,10 +39,6 @@ static void syncFullscreenRendererMode(UIView *host) {
     UIView *host = (UIView *)self;
     if (!host.window) return;
     [sg_fullscreenHosts addObject:host];
-    if (!SGLyricsRendererIsSpicy()) {
-        syncFullscreenRendererMode(host);
-        return;
-    }
     SGKaraokeRefreshIfNeeded();
     [spicyViewIn(host, NO) refreshLyricsIfNeeded];
 }

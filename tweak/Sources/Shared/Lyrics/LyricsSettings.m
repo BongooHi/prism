@@ -16,7 +16,7 @@ static void notifyLyricsChoreographyChanged(void) {
 
 SGLyricsRendererMode SGLyricsPreferredRendererMode(void) {
     NSInteger raw = SGInt(SGKeyLyricsRendererMode, SGLyricsRendererSpicy);
-    return (raw == SGLyricsRendererNormal) ? SGLyricsRendererNormal : SGLyricsRendererSpicy;
+    return (raw == SGLyricsRendererStandard) ? SGLyricsRendererStandard : SGLyricsRendererSpicy;
 }
 
 BOOL SGLyricsRendererIsSpicy(void) {
@@ -40,9 +40,9 @@ SGLyricsScrollSpeed SGLyricsPreferredScrollSpeed(void) {
 }
 
 SGLyricsEffectStrength SGLyricsPreferredEffectStrength(void) {
-    NSInteger raw = SGInt(SGKeyLyricsEffectStrength, SGLyricsEffectStrengthSpicy);
+    NSInteger raw = SGInt(SGKeyLyricsEffectStrength, SGLyricsEffectStrengthSubtle);
     if (raw < SGLyricsEffectStrengthOff || raw > SGLyricsEffectStrengthExtra) {
-        return SGLyricsEffectStrengthSpicy;
+        return SGLyricsEffectStrengthSubtle;
     }
     return (SGLyricsEffectStrength)raw;
 }
@@ -50,9 +50,9 @@ SGLyricsEffectStrength SGLyricsPreferredEffectStrength(void) {
 double SGLyricsEffectStrengthMultiplier(void) {
     switch (SGLyricsPreferredEffectStrength()) {
         case SGLyricsEffectStrengthOff:    return 0.0;
-        case SGLyricsEffectStrengthSubtle: return 0.55;
-        case SGLyricsEffectStrengthSpicy:  return 1.0;
-        case SGLyricsEffectStrengthExtra:  return 1.6;
+        case SGLyricsEffectStrengthSubtle: return 1.0;
+        case SGLyricsEffectStrengthSpicy:  return 1.45;
+        case SGLyricsEffectStrengthExtra:  return 2.0;
     }
     return 1.0;
 }
@@ -65,8 +65,13 @@ SGModSection *SGLyricsSourcesSection(BOOL namingSource) {
     SGModRow *sources = SGPageRow(@"Sources", ^UIViewController *{ return SGLyricsSourcesPage(); });
     sources.value = ^NSString *{
         NSMutableArray<NSString *> *names = [NSMutableArray array];
-        for (NSString *key in SGLyricsOrder()) [names addObject:SGLyricsProviderFor(key).name];
-        return names.count ? [names componentsJoinedByString:@", "] : @"None";
+        for (NSString *key in SGLyricsOrder()) {
+            NSString *name = SGLyricsProviderFor(key).name;
+            if (name.length) [names addObject:name];
+        }
+        if (names.count == 0) return @"None";
+        if (names.count == 1) return names.firstObject;
+        return [NSString stringWithFormat:@"%@ +%lu", names.firstObject, (unsigned long)(names.count - 1)];
     };
     NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObjects:sources,
         SGSwitchRow(@"Lyrics for every track", @"Even where Spotify has none", SGKeyLyricsAllTracks), nil];
@@ -76,12 +81,12 @@ SGModSection *SGLyricsSourcesSection(BOOL namingSource) {
 
 SGModRow *SGLyricsRendererModeRow(void) {
     SGModRow *row = SGChoiceRow(@"Renderer Mode", nil, SGKeyLyricsRendererMode,
-                                @[@"Spicy Lyrics", @"Normal"], SGLyricsRendererSpicy);
+                                @[@"Spicy Lyrics", @"Standard (Word-by-Word)"], SGLyricsRendererSpicy);
     row.choiceNotes = @[
-        @"Syllable gradient sweep, bell lift, additive bloom, wave scroll, and wavy dots",
-        @"Stock Spotify flat line-by-line lyrics without Spicy choreography",
+        @"1:1 Spicy Lyrics Mobile engine: spring word lift, held-word letter emphasis, glow, ripple scroll, and 3-dot collapse",
+        @"Low-overhead Apple Music & Chroma style word-by-word sweep with smooth scrolling and zero bounce, glow, or row stagger",
     ];
-    row.choiceFooter = @"Applies immediately to both the full-screen lyrics page and inline player lyrics.";
+    row.choiceFooter = @"Applies immediately to full-screen and inline player lyrics. Standard (Word-by-Word) also engages automatically when Low Power / thermal throttling is active.";
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
     };
@@ -97,8 +102,7 @@ SGModRow *SGLyricsSyncPriorityRow(void) {
         @"Merges mid-word syllables into whole-word sweeps, falling back to line sync",
         @"Downgrades syllable and word tracks to clean whole-line highlights",
     ];
-    row.choiceFooter = @"Controls how finely timed tracks sweep across words and syllables.";
-    row.visible = ^BOOL { return SGLyricsRendererIsSpicy(); };
+    row.choiceFooter = @"Controls how finely timed tracks sweep across words and syllables in both renderer modes.";
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
     };
@@ -110,11 +114,10 @@ SGModRow *SGLyricsScrollSpeedRow(void) {
                                 @[@"Slow & Graceful", @"Balanced", @"Snappy"],
                                 SGLyricsScrollSpeedSlowGraceful);
     row.choiceNotes = @[
-        @"Smooth ~0.75s critically-damped glide with fluid per-row wave stagger",
-        @"Medium ~0.52s glide for faster-paced tracks",
-        @"Crisp ~0.34s response with tighter row transitions",
+        @"Smooth ~0.8s critically-damped spring glide carrying momentum across consecutive lines",
+        @"Medium ~0.55s critically-damped glide for faster-paced tracks",
+        @"Front-loaded cubic-bezier(0.4, 0, 0, 1) glide with quick arrival and soft landing",
     ];
-    row.visible = ^BOOL { return SGLyricsRendererIsSpicy(); };
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
     };
@@ -124,14 +127,14 @@ SGModRow *SGLyricsScrollSpeedRow(void) {
 SGModRow *SGLyricsEffectStrengthRow(void) {
     SGModRow *row = SGChoiceRow(@"Effects & Glow Strength", nil, SGKeyLyricsEffectStrength,
                                 @[@"Off", @"Subtle", @"Spicy", @"Extra Eyecandy"],
-                                SGLyricsEffectStrengthSpicy);
+                                SGLyricsEffectStrengthSubtle);
     row.choiceNotes = @[
-        @"0.0x — Pure gradient sweep with no text bloom, syllable lift, or wave stagger",
-        @"0.55x — Gentle syllable lift, soft text glow, and light wave stagger",
-        @"1.0x — Signature Spicy multi-layer text bloom, rise-and-settle lift, and wave",
-        @"1.6x — Amplified warm-white outer aura, deeper lift swell, and lush wave",
+        @"0.0x — Word-by-word gradient sweep with no spring lift, glow halo, or row stagger",
+        @"1.0x — Reference Spicy Lyrics Mobile spring lift, held-word letter glow, and ripple stagger",
+        @"1.45x — Boosted spring lift, brighter word & held-letter halos, and deeper ripple",
+        @"2.0x — Maximum spring motion boost, amplified letter bloom, and lush row cascade",
     ];
-    row.choiceFooter = @"Scales multi-layer text bloom, rise-and-settle syllable lift, and per-line wave stagger.";
+    row.choiceFooter = @"Scales Spicy Lyrics spring word/letter motion boost, text glow halos, and ripple scroll stagger.";
     row.visible = ^BOOL { return SGLyricsRendererIsSpicy(); };
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
@@ -141,9 +144,8 @@ SGModRow *SGLyricsEffectStrengthRow(void) {
 
 SGModRow *SGLyricsInstrumentalDotsRow(void) {
     SGModRow *row = SGSwitchRow(@"Instrumental Wavy Dots",
-                                @"Progressive 3-dot wave on vocal gaps ≥ 2.2s",
+                                @"Progressive 3-dot interlude indicator on vocal gaps ≥ 2.2s",
                                 SGKeyLyricsInstrumentalDots);
-    row.visible = ^BOOL { return SGLyricsRendererIsSpicy(); };
     row.changed = ^(__unused BOOL on) {
         notifyLyricsChoreographyChanged();
     };
@@ -163,7 +165,6 @@ SGModRow *SGLyricsTranslationLanguageRow(void) {
 // Only the redesign's lyrics view sweeps words.
 SGModRow *SGLyricsWordTimingRow(void) {
     SGModRow *row = SGOptionRow(@"Simulate word timing", @"Estimate word sweep on line-only tracks", SGKeyLyricsSimulateWords);
-    row.visible = ^BOOL { return SGLyricsRendererIsSpicy(); };
     row.changed = ^(__unused BOOL on) {
         notifyLyricsChoreographyChanged();
     };
@@ -179,6 +180,13 @@ SGModSection *SGLyricsChoreographySection(void) {
         SGLyricsInstrumentalDotsRow(),
         SGLyricsWordTimingRow(),
     ], @"Renderer and choreography settings apply live without restarting Spotify.");
+}
+
+SGModSection *SGLyricsCreditsSection(void) {
+    return SGNotedSection(@"Credits", @[
+        SGWithSymbol(SGLinkRow(@"Spicy Lyrics Mobile", @"TheX24 · Word-synced mobile lyrics engine", @"https://github.com/spicylyrics/mobile"), @"sparkles"),
+        SGWithSymbol(SGLinkRow(@"Spicy Lyrics", @"Spikerko · Original Spicy Lyrics renderer & catalogue", @"https://github.com/Spikerko/spicy-lyrics"), @"music.quarternote.3"),
+    ], @"Prism's Spicy Lyrics renderer is a native Swift + CoreAnimation port of Spicy Lyrics Mobile by TheX24, adapted from Spicy Lyrics by Spikerko.");
 }
 
 static void confirmClearLyricsCache(void) {

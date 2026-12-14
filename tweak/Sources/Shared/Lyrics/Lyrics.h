@@ -14,6 +14,7 @@
 // being where translations show), and whether lines timed only by the line are swept word by word.
 SGModSection *SGLyricsSourcesSection(BOOL namingSource);
 SGModSection *SGLyricsChoreographySection(void);
+SGModSection *SGLyricsCreditsSection(void);
 SGModRow *SGLyricsRendererModeRow(void);
 SGModRow *SGLyricsSyncPriorityRow(void);
 SGModRow *SGLyricsScrollSpeedRow(void);
@@ -29,16 +30,17 @@ SGModRow *SGLyricsClearCacheRow(void);
 // estimate is a guess dressed up as timing.
 #define SGKeyLyricsSimulateWords @"spotifyglass.lyricsSimulateWords"
 
-// Spicy Lyrics renderer & choreography settings (Mod Settings -> Player -> Lyrics).
+// Spicy Lyrics & Standard (Word-by-Word) renderer & choreography settings (Mod Settings -> Player -> Lyrics).
 #define SGKeyLyricsRendererMode @"spotifyglass.lyricsRendererMode"
 #define SGKeyLyricsSyncPriority @"spotifyglass.lyricsSyncPriority"
 #define SGKeyLyricsScrollSpeed @"spotifyglass.lyricsScrollSpeed"
-#define SGKeyLyricsEffectStrength @"spotifyglass.lyricsEffectStrength"
+#define SGKeyLyricsEffectStrength @"spotifyglass.lyricsEffectStrength.v2"
 #define SGKeyLyricsInstrumentalDots @"spotifyglass.lyricsInstrumentalDots"
 
 typedef NS_ENUM(NSInteger, SGLyricsRendererMode) {
-    SGLyricsRendererSpicy = 0,      // Spicy Lyrics choreography renderer (default)
-    SGLyricsRendererNormal = 1,     // Stock Spotify flat lyrics
+    SGLyricsRendererSpicy = 0,      // 1:1 Spicy Lyrics Mobile renderer (default)
+    SGLyricsRendererStandard = 1,   // Low-overhead Apple Music / Chroma word-by-word sweep (no eyecandy)
+    SGLyricsRendererNormal = SGLyricsRendererStandard,
 };
 
 typedef NS_ENUM(NSInteger, SGLyricsSyncPriority) {
@@ -48,16 +50,16 @@ typedef NS_ENUM(NSInteger, SGLyricsSyncPriority) {
 };
 
 typedef NS_ENUM(NSInteger, SGLyricsScrollSpeed) {
-    SGLyricsScrollSpeedSlowGraceful = 0,    // Slow & Graceful (~0.75s glide, default)
-    SGLyricsScrollSpeedBalanced = 1,        // Balanced (~0.52s glide)
-    SGLyricsScrollSpeedSnappy = 2,          // Snappy (~0.34s glide)
+    SGLyricsScrollSpeedSlowGraceful = 0,    // Slow & Graceful (~0.80s critically-damped glide, default)
+    SGLyricsScrollSpeedBalanced = 1,        // Balanced (~0.55s glide)
+    SGLyricsScrollSpeedSnappy = 2,          // Snappy (front-loaded cubic-bezier(0.4, 0, 0, 1))
 };
 
 typedef NS_ENUM(NSInteger, SGLyricsEffectStrength) {
-    SGLyricsEffectStrengthOff = 0,          // 0.0x
-    SGLyricsEffectStrengthSubtle = 1,       // 0.55x
-    SGLyricsEffectStrengthSpicy = 2,        // 1.0x (default)
-    SGLyricsEffectStrengthExtra = 3,        // 1.6x
+    SGLyricsEffectStrengthOff = 0,          // 0.0x (pure sweep)
+    SGLyricsEffectStrengthSubtle = 1,       // 1.0x (1:1 Spicy Lyrics Mobile reference, default)
+    SGLyricsEffectStrengthSpicy = 2,        // 1.45x (amplified spring lift & glow)
+    SGLyricsEffectStrengthExtra = 3,        // 2.0x (extra eyecandy)
 };
 
 // Posted on the main queue whenever any Spicy Lyrics renderer or choreography preference changes.
