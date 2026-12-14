@@ -18,6 +18,10 @@ void SGSetEnabled(NSString *key, BOOL on);
 NSInteger SGInt(NSString *key, NSInteger fallback);
 void SGSetInt(NSString *key, NSInteger value);
 
+// A continuous numeric setting (e.g. a strength multiplier or slider value).
+double SGDouble(NSString *key, double fallback);
+void SGSetDouble(NSString *key, double value);
+
 // Overrides of Spotify's remote-config flags, stored under SGFlagOverridePrefix + flag key;
 // nil keeps Spotify's value. Shared/Flags reads them, the All flags page and flag rows write them.
 extern NSString *const SGFlagOverridePrefix;

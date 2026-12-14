@@ -180,9 +180,14 @@ public final class SGSpicyLyricsParser: NSObject {
         if let explicitEndMs, explicitEndMs > startMs {
             sungDuration = explicitEndMs - startMs
         } else if gapToNextMs > 0 {
-            let minGap = Int(Double(gapToNextMs) * 0.6)
-            let maxStretch = Int(Double(estimatedDuration) * 1.8)
-            sungDuration = min(gapToNextMs, min(maxStretch, max(minGap, estimatedDuration)))
+            // Preserve true >= 2.2s instrumental gaps when no explicit break cue was authored.
+            if gapToNextMs - estimatedDuration >= 2200 {
+                sungDuration = max(estimatedDuration, min(Int(Double(estimatedDuration) * 1.18), gapToNextMs - 2200))
+            } else {
+                let minGap = Int(Double(gapToNextMs) * 0.6)
+                let maxStretch = Int(Double(estimatedDuration) * 1.8)
+                sungDuration = min(gapToNextMs, min(maxStretch, max(minGap, estimatedDuration)))
+            }
         } else {
             sungDuration = estimatedDuration
         }
@@ -690,6 +695,7 @@ public final class SGSpicyLyricsParser: NSObject {
         syllables.reserveCapacity(rawSyllables.count)
 
         var prevPartOfWord = false
+        var prevRomPartOfWord = false
         var romanizedSyllables: [SGSpicySyllable] = []
 
         for sDict in rawSyllables {
@@ -697,30 +703,36 @@ public final class SGSpicyLyricsParser: NSObject {
             let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 prevPartOfWord = false
+                prevRomPartOfWord = false
                 continue
             }
             let sMs = parseTimeFlexible(sDict["startTimeMs"] ?? sDict["StartTime"] ?? sDict["startTime"], assumeSeconds: sDict["startTimeMs"] == nil && assumeSeconds) ?? 0
             let eMs = max(sMs, parseTimeFlexible(sDict["endTimeMs"] ?? sDict["EndTime"] ?? sDict["endTime"], assumeSeconds: sDict["endTimeMs"] == nil && assumeSeconds) ?? sMs)
             let isPart = (sDict["IsPartOfWord"] as? Bool) ?? (sDict["isPartOfWord"] as? Bool) ?? (sDict["part"] as? Bool) ?? false
+            let explicitJoined = (sDict["JoinedToPrevious"] as? Bool) ?? (sDict["joinedToPrevious"] as? Bool) ?? false
             let rom = (sDict["TransliteratedText"] as? String) ?? (sDict["romanizedText"] as? String)
             let syl = SGSpicySyllable(
                 text: trimmed,
                 startTimeMs: sMs,
                 endTimeMs: eMs,
                 isPartOfWord: isPart,
-                joinedToPrevious: prevPartOfWord,
+                joinedToPrevious: !syllables.isEmpty && (prevPartOfWord || explicitJoined),
                 romanizedText: rom
             )
             syllables.append(syl)
             if let rom, !rom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let romPart = (sDict["TransliteratedIsPartOfWord"] as? Bool) ?? false
+                let romPart = (sDict["TransliteratedIsPartOfWord"] as? Bool) ?? isPart
+                let romJoined = (sDict["TransliteratedJoinedToPrevious"] as? Bool) ?? prevRomPartOfWord
                 romanizedSyllables.append(SGSpicySyllable(
                     text: rom.trimmingCharacters(in: .whitespacesAndNewlines),
                     startTimeMs: sMs,
                     endTimeMs: eMs,
                     isPartOfWord: romPart,
-                    joinedToPrevious: false
+                    joinedToPrevious: !romanizedSyllables.isEmpty && romJoined
                 ))
+                prevRomPartOfWord = romPart
+            } else {
+                prevRomPartOfWord = false
             }
             prevPartOfWord = isPart
         }
@@ -1202,6 +1214,7 @@ public final class SGSpicyLyricsParser: NSObject {
 
         private var lineDrafts: [RawLineDraft] = []
         private var lineKeys: [String?] = []
+        private var lineHadExplicitEnd: [Bool] = []
         private var skipDiv = false
 
         private func resetLineContainers() {
@@ -1580,6 +1593,7 @@ public final class SGSpicyLyricsParser: NSObject {
                 backgrounds: bgGroups
             ))
             lineKeys.append(lineKey)
+            lineHadExplicitEnd.append(lineEndMs > lineStartMs)
         }
 
         private func pickTranslationLang(_ wanted: String?) -> String? {
@@ -1615,7 +1629,8 @@ public final class SGSpicyLyricsParser: NSObject {
             for i in 0..<lineDrafts.count where lineDrafts[i].syncType == .line {
                 let cur = lineDrafts[i]
                 let nextStart = (i + 1 < lineDrafts.count) ? lineDrafts[i + 1].startMs : 0
-                if cur.endMs <= cur.startMs && nextStart > cur.startMs {
+                let hadEnd = i < lineHadExplicitEnd.count ? lineHadExplicitEnd[i] : (cur.endMs > cur.startMs)
+                if !hadEnd && nextStart > cur.startMs {
                     let est = SGSpicyLyricsParser.estimateSyllables(
                         text: cur.lead.plainText,
                         startMs: cur.startMs,

@@ -149,9 +149,13 @@ static SGKaraokeLine *timedLine(NSString *text, NSInteger start, NSInteger gap) 
     NSInteger estimate = kLineBaseMs + (NSInteger)letters * kMsPerLetter;
     NSInteger sung = estimate;
     if (gap > 0) {
-        sung = MAX((NSInteger)(gap * kMinGapShare), estimate);
-        sung = MIN(sung, (NSInteger)(estimate * kMaxStretch));
-        sung = MIN(sung, gap);
+        if (gap - estimate >= 2200) {
+            sung = MAX(estimate, MIN((NSInteger)(estimate * 1.18), gap - 2200));
+        } else {
+            sung = MAX((NSInteger)(gap * kMinGapShare), estimate);
+            sung = MIN(sung, (NSInteger)(estimate * kMaxStretch));
+            sung = MIN(sung, gap);
+        }
     }
 
     double at = start;

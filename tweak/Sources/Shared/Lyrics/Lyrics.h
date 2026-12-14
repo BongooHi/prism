@@ -13,6 +13,12 @@
 // language a line's translation is taken in, of those the lyrics come with (the redesign's lyrics
 // being where translations show), and whether lines timed only by the line are swept word by word.
 SGModSection *SGLyricsSourcesSection(BOOL namingSource);
+SGModSection *SGLyricsChoreographySection(void);
+SGModRow *SGLyricsRendererModeRow(void);
+SGModRow *SGLyricsSyncPriorityRow(void);
+SGModRow *SGLyricsScrollSpeedRow(void);
+SGModRow *SGLyricsEffectStrengthRow(void);
+SGModRow *SGLyricsInstrumentalDotsRow(void);
 SGModRow *SGLockScreenLyricsRow(void);
 SGModRow *SGLyricsTranslationLanguageRow(void);
 SGModRow *SGLyricsWordTimingRow(void);
@@ -22,6 +28,48 @@ SGModRow *SGLyricsClearCacheRow(void);
 // the source had timed them. Off, such a line lights up whole as it starts. Off by default: the
 // estimate is a guess dressed up as timing.
 #define SGKeyLyricsSimulateWords @"spotifyglass.lyricsSimulateWords"
+
+// Spicy Lyrics renderer & choreography settings (Mod Settings -> Player -> Lyrics).
+#define SGKeyLyricsRendererMode @"spotifyglass.lyricsRendererMode"
+#define SGKeyLyricsSyncPriority @"spotifyglass.lyricsSyncPriority"
+#define SGKeyLyricsScrollSpeed @"spotifyglass.lyricsScrollSpeed"
+#define SGKeyLyricsEffectStrength @"spotifyglass.lyricsEffectStrength"
+#define SGKeyLyricsInstrumentalDots @"spotifyglass.lyricsInstrumentalDots"
+
+typedef NS_ENUM(NSInteger, SGLyricsRendererMode) {
+    SGLyricsRendererSpicy = 0,      // Spicy Lyrics choreography renderer (default)
+    SGLyricsRendererNormal = 1,     // Stock Spotify flat lyrics
+};
+
+typedef NS_ENUM(NSInteger, SGLyricsSyncPriority) {
+    SGLyricsSyncPrioritySyllable = 0,   // Syllable > Word > Line (default)
+    SGLyricsSyncPriorityWord = 1,       // Word > Line (downgrades mid-word syllables to whole words)
+    SGLyricsSyncPriorityLine = 2,       // Line Sync Only (downgrades syllable/word tracks to whole lines)
+};
+
+typedef NS_ENUM(NSInteger, SGLyricsScrollSpeed) {
+    SGLyricsScrollSpeedSlowGraceful = 0,    // Slow & Graceful (~0.75s glide, default)
+    SGLyricsScrollSpeedBalanced = 1,        // Balanced (~0.52s glide)
+    SGLyricsScrollSpeedSnappy = 2,          // Snappy (~0.34s glide)
+};
+
+typedef NS_ENUM(NSInteger, SGLyricsEffectStrength) {
+    SGLyricsEffectStrengthOff = 0,          // 0.0x
+    SGLyricsEffectStrengthSubtle = 1,       // 0.55x
+    SGLyricsEffectStrengthSpicy = 2,        // 1.0x (default)
+    SGLyricsEffectStrengthExtra = 3,        // 1.6x
+};
+
+// Posted on the main queue whenever any Spicy Lyrics renderer or choreography preference changes.
+extern NSNotificationName const SGLyricsChoreographyDidChangeNotification;
+
+SGLyricsRendererMode SGLyricsPreferredRendererMode(void);
+BOOL SGLyricsRendererIsSpicy(void);
+SGLyricsSyncPriority SGLyricsPreferredSyncPriority(void);
+SGLyricsScrollSpeed SGLyricsPreferredScrollSpeed(void);
+SGLyricsEffectStrength SGLyricsPreferredEffectStrength(void);
+double SGLyricsEffectStrengthMultiplier(void);
+BOOL SGLyricsInstrumentalDotsEnabled(void);
 
 // How finely a line was timed by where it came from. The words of a line timed by the line are still
 // there, each with an estimated time, for a page that wants to sweep them anyway; a line with no time

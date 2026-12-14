@@ -28,6 +28,15 @@ void SGSetInt(NSString *key, NSInteger value) {
     [NSUserDefaults.standardUserDefaults setInteger:value forKey:key];
 }
 
+double SGDouble(NSString *key, double fallback) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    return [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
+}
+
+void SGSetDouble(NSString *key, double value) {
+    [NSUserDefaults.standardUserDefaults setDouble:value forKey:key];
+}
+
 NSString *const SGFlagOverridePrefix = @"spotifyglass.flag.";
 
 id SGFlagOverride(NSString *key) {

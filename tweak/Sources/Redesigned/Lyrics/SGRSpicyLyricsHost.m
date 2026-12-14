@@ -22,6 +22,11 @@
 - (void)spicyLyricsRequestRefresh;
 - (BOOL)spicyLyricsShouldShowAttribution;
 - (BOOL)spicyLyricsShouldSimulateWords;
+- (NSInteger)spicyLyricsRendererMode;
+- (NSInteger)spicyLyricsSyncPriority;
+- (NSInteger)spicyLyricsScrollSpeed;
+- (double)spicyLyricsEffectStrength;
+- (BOOL)spicyLyricsShouldShowInstrumentalDots;
 - (BOOL)spicyLyricsShouldShowPronunciation;
 - (BOOL)spicyLyricsShouldShowTranslation;
 - (NSArray<NSNumber *> *)spicyLyricsTextOrder;
@@ -101,6 +106,26 @@
 
 - (BOOL)spicyLyricsShouldSimulateWords {
     return SGFlag(SGKeyLyricsSimulateWords, NO);
+}
+
+- (NSInteger)spicyLyricsRendererMode {
+    return SGLyricsPreferredRendererMode();
+}
+
+- (NSInteger)spicyLyricsSyncPriority {
+    return SGLyricsPreferredSyncPriority();
+}
+
+- (NSInteger)spicyLyricsScrollSpeed {
+    return SGLyricsPreferredScrollSpeed();
+}
+
+- (double)spicyLyricsEffectStrength {
+    return SGLyricsEffectStrengthMultiplier();
+}
+
+- (BOOL)spicyLyricsShouldShowInstrumentalDots {
+    return SGLyricsInstrumentalDotsEnabled();
 }
 
 - (BOOL)spicyLyricsShouldShowPronunciation {

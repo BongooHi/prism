@@ -7,6 +7,7 @@
 #import "Shared/Lyrics/Lyrics.h"
 
 static char kSpicyLyricsViewKey;
+static NSHashTable<UIView *> *sg_fullscreenHosts;
 
 static SGRSpicyLyricsView *spicyViewIn(UIView *host, BOOL createIfMissing) {
     SGRSpicyLyricsView *view = objc_getAssociatedObject(host, &kSpicyLyricsViewKey);
@@ -18,11 +19,39 @@ static SGRSpicyLyricsView *spicyViewIn(UIView *host, BOOL createIfMissing) {
     return view;
 }
 
+static void syncFullscreenRendererMode(UIView *host) {
+    if (!host) return;
+    if (!SGLyricsRendererIsSpicy()) {
+        SGRSpicyLyricsView *existing = spicyViewIn(host, NO);
+        if (existing) {
+            existing.hidden = YES;
+            if (existing.superview == host) [existing removeFromSuperview];
+        }
+        for (UIView *sibling in host.subviews) {
+            if (sibling != existing && sibling.alpha == 0) sibling.alpha = 1;
+        }
+        return;
+    }
+    BOOL created = objc_getAssociatedObject(host, &kSpicyLyricsViewKey) == nil;
+    SGRSpicyLyricsView *view = spicyViewIn(host, YES);
+    BOOL reattached = (view.superview != host);
+    if (reattached) [host addSubview:view];
+    else [host bringSubviewToFront:view];
+    view.frame = host.bounds;
+    if (created || reattached) [view refreshLyricsIfNeeded];
+    [view syncSiblings];
+}
+
 %hook _TtC32Lyrics_FullscreenElementPageImpl10LyricsView
 - (void)didMoveToWindow {
     %orig;
     UIView *host = (UIView *)self;
     if (!host.window) return;
+    [sg_fullscreenHosts addObject:host];
+    if (!SGLyricsRendererIsSpicy()) {
+        syncFullscreenRendererMode(host);
+        return;
+    }
     SGKaraokeRefreshIfNeeded();
     [spicyViewIn(host, NO) refreshLyricsIfNeeded];
 }
@@ -30,18 +59,23 @@ static SGRSpicyLyricsView *spicyViewIn(UIView *host, BOOL createIfMissing) {
 - (void)layoutSubviews {
     %orig;
     UIView *host = (UIView *)self;
-    BOOL created = objc_getAssociatedObject(host, &kSpicyLyricsViewKey) == nil;
-    SGRSpicyLyricsView *view = spicyViewIn(host, YES);
-    if (view.superview == host) [host bringSubviewToFront:view];
-    else [host addSubview:view];
-    view.frame = host.bounds;
-    if (created) [view refreshLyricsIfNeeded];
-    [view syncSiblings];
+    [sg_fullscreenHosts addObject:host];
+    syncFullscreenRendererMode(host);
 }
 %end
 
 %ctor {
     if (!SGRedesignedUI()) return;
+    sg_fullscreenHosts = [NSHashTable weakObjectsHashTable];
+    [NSNotificationCenter.defaultCenter addObserverForName:SGLyricsChoreographyDidChangeNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        for (UIView *host in [sg_fullscreenHosts allObjects]) {
+            syncFullscreenRendererMode(host);
+            [host setNeedsLayout];
+        }
+    }];
     %init;
     SGRequireClasses(@[@"_TtC32Lyrics_FullscreenElementPageImpl10LyricsView"]);
 }
