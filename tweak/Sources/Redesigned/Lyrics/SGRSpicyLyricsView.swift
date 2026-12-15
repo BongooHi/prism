@@ -3966,7 +3966,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         for (idx, lv) in mountedLines {
             lv.setDepthBlur(depthBlurRadius(for: idx, standardMode: standard), animated: animated)
         }
-    } & Automatic Idle Re-Sync
+    }
+
+    // MARK: - Manual Scroll Yield & Automatic Idle Re-Sync
 
     private func snapBackToSync() {
         autoResumeWorkItem?.cancel()
