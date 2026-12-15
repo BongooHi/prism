@@ -56,8 +56,6 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     @objc func spicyLyricsEffectStrength() -> Double
     /// Default ON: synthesizes 3-dot interlude indicator on vocal gaps >= 2.2s
     @objc func spicyLyricsShouldShowInstrumentalDots() -> Bool
-    /// Default ON: progressive depth-of-field blur on distant lines (Spicy mode only)
-    @objc func spicyLyricsShouldBlurDistantLines() -> Bool
     @objc func spicyLyricsShouldShowPronunciation() -> Bool
     @objc func spicyLyricsShouldShowTranslation() -> Bool
     /// Array of NSNumber: 0 = lyrics, 1 = pronunciation, 2 = translation (largest first).
@@ -312,25 +310,25 @@ private struct SpicyCubicBezier {
 private enum SpicyReference {
     // Word & letter spring constants (LyricsAnimator.kt lines 86-91)
     static let scaleFrequency: Double = 0.88
-    static let scaleDamping: Double = 0.90
+    static let scaleDamping: Double = 0.64
     static let yOffsetFrequency: Double = 1.45
-    static let yOffsetDamping: Double = 0.90
+    static let yOffsetDamping: Double = 0.40
     static let glowFrequency: Double = 1.18
-    static let glowDamping: Double = 0.90
+    static let glowDamping: Double = 0.56
 
     // Interlude 3-dot spring constants (LyricsAnimator.kt lines 94-101)
     static let dotScaleFrequency: Double = 0.70
-    static let dotScaleDamping: Double = 0.85
+    static let dotScaleDamping: Double = 0.60
     static let dotYOffsetFrequency: Double = 1.25
-    static let dotYOffsetDamping: Double = 0.90
+    static let dotYOffsetDamping: Double = 0.40
     static let dotGlowFrequency: Double = 1.00
-    static let dotGlowDamping: Double = 0.85
+    static let dotGlowDamping: Double = 0.50
     static let dotOpacityFrequency: Double = 1.00
-    static let dotOpacityDamping: Double = 0.85
+    static let dotOpacityDamping: Double = 0.50
 
     // Whole-line glow spring (line-synced mode)
     static let lineGlowFrequency: Double = 1.00
-    static let lineGlowDamping: Double = 0.85
+    static let lineGlowDamping: Double = 0.50
 
     // Held-word letter synthesis constants (LetterSynthesizer.kt & LyricsRenderer.kt)
     static let letterDurationThresholdMs: Int = 1000
@@ -357,7 +355,7 @@ private enum SpicyReference {
     static let interludeTimePaddingMs: Double = 550.0
     static let preHiddenDotLineMs: Double = 500.0
     static let dotGroupExpansionMs: Double = 300.0
-    static let dotGroupCollapseMs: Double = 450.0
+    static let dotGroupCollapseMs: Double = 400.0
 
     // Reference splines
     static let wordScaleSpline = SpicyCubicSpline([(0.0, 0.95), (0.7, 1.0505), (1.0, 1.0)])
@@ -412,32 +410,6 @@ private enum SpicyReference {
         if boost <= 0.001 { return 0.0 }
         return yOffset < 0.0 ? (yOffset * boost) : yOffset
     }
-
-    // Calm motion: bounded pop (max ~1.025x) and lift (~2.0pt Subtle, ~2.8pt Spicy) with no overshoot dip.
-    static func calmScale(_ scale: Double, strength: Double) -> CGFloat {
-        if strength <= 0.001 { return 1.0 }
-        if scale > 1.0 {
-            let maxAdd = 0.025 * min(1.2, strength)
-            return CGFloat(1.0 + min((scale - 1.0) * 0.5 * min(1.2, strength), maxAdd))
-        }
-        return CGFloat(1.0 - (1.0 - scale) * 0.5)
-    }
-
-    static func calmLift(_ yOffset: Double, reference: Double, strength: Double) -> CGFloat {
-        if strength <= 0.001 { return 0.0 }
-        let norm = min(1.08, max(0.0, yOffset / reference))
-        let pt = strength <= 1.0 ? 2.0 * strength : min(3.2, 2.0 + 1.78 * (strength - 1.0))
-        return CGFloat(-norm * pt)
-    }
-
-    /// One smooth rise, a steady hold, one smooth settle (no oscillation) across a held word.
-    static func holdEnvelope(nowMs: Double, start: Double, end: Double) -> Double {
-        let dur = max(1.0, end - start)
-        let rise = min(380.0, dur * 0.3)
-        let fall = min(320.0, dur * 0.3)
-        func smooth(_ x: Double) -> Double { let c = min(1.0, max(0.0, x)); return c * c * (3.0 - 2.0 * c) }
-        return min(smooth((nowMs - start) / rise), smooth((end - nowMs) / fall))
-    }
 }
 
 // MARK: - Choreography Configuration & Element State
@@ -472,7 +444,6 @@ private struct SpicyChoreographyConfig: Equatable {
     let effectStrength: Double
     let showInstrumentalDots: Bool
     let simulateWords: Bool
-    let distantBlur: Bool
 
     static func current(from delegate: SGRSpicyLyricsHostDelegate?) -> SpicyChoreographyConfig {
         let mode = SpicyRendererMode(rawValue: delegate?.spicyLyricsRendererMode() ?? 0) ?? .spicy
@@ -488,8 +459,7 @@ private struct SpicyChoreographyConfig: Equatable {
             scrollPreset: scroll,
             effectStrength: strength,
             showInstrumentalDots: dots,
-            simulateWords: sim,
-            distantBlur: delegate?.spicyLyricsShouldBlurDistantLines() ?? true
+            simulateWords: sim
         )
     }
 }
@@ -1482,9 +1452,7 @@ private final class SpicyGlyphFragmentView: UIView {
             }
         }
 
-        // Keep the bloom tight so it never bleeds onto the line below.
-        let glowRadius = min(glowRadius, 5.5)
-        let cleanAlpha = glowContainerView.isHidden ? Float(0) : min(glowAlpha, 0.8)
+        let cleanAlpha = glowContainerView.isHidden ? Float(0) : glowAlpha
         if abs(cleanAlpha - lastShadowOpacity) > 0.012 || (cleanAlpha > 0 && abs(glowRadius - lastShadowRadius) > 0.25) {
             lastShadowOpacity = cleanAlpha
             lastShadowRadius = glowRadius
@@ -1664,8 +1632,8 @@ private final class SpicySyllableUnit {
                     wordOriginGroupX: letterUnits[i].view.baseFrame.origin.x,
                     fullWordSpan: max(2.0, letterUnits[i].view.baseFrame.width)
                 )
-                let sc: CGFloat = standardMode ? 1.0 : SpicyReference.calmScale(sVal, strength: boost)
-                let ty: CGFloat = standardMode ? 0.0 : SpicyReference.calmLift(yVal, reference: -1.0 / 56.0, strength: boost)
+                let sc: CGFloat = standardMode ? 1.0 : SpicyReference.boostedScale(sVal, boost: boost)
+                let ty: CGFloat = standardMode ? 0.0 : CGFloat(SpicyReference.boostedLift(yVal, boost: boost) * fontSizePt * 2.0)
                 letterUnits[i].view.applyPose(translateY: ty, scale: sc, glowRadius: 0, glowAlpha: 0)
             }
         } else if let frag = mainFragment {
@@ -1675,8 +1643,8 @@ private final class SpicySyllableUnit {
             yOffsetSpring.setGoal(yVal, replacePosition: true)
             glowSpring.setGoal(0.0, replacePosition: true)
             frag.applyGradientPosition(percent: grad, wordOriginGroupX: wordOriginGroupX, fullWordSpan: fullWordSpan)
-            let sc: CGFloat = standardMode ? 1.0 : SpicyReference.calmScale(sVal, strength: boost)
-            let ty: CGFloat = standardMode ? 0.0 : SpicyReference.calmLift(yVal, reference: -1.0 / 60.0, strength: boost)
+            let sc: CGFloat = standardMode ? 1.0 : SpicyReference.boostedScale(sVal, boost: boost)
+            let ty: CGFloat = standardMode ? 0.0 : CGFloat(SpicyReference.boostedLift(yVal, boost: boost) * fontSizePt * 2.1)
             frag.applyPose(translateY: ty, scale: sc, glowRadius: 0, glowAlpha: 0)
         }
     }
@@ -1758,26 +1726,16 @@ private final class SpicySyllableUnit {
             targetGlow = isBackground ? (SpicyReference.wordGlowSpline.at(p) * 0.45) : SpicyReference.wordGlowSpline.at(p)
         }
 
-        var goalScale = targetScale
-        var goalY = targetY
-        var goalGlow = targetGlow
-        if !forceFinalSungTargets && (rangeEndMs - rangeStartMs) >= 1000.0 && nowMs >= rangeStartMs && nowMs <= rangeEndMs {
-            // Held word: rise once, hold steady, settle once.
-            let env = SpicyReference.holdEnvelope(nowMs: nowMs, start: rangeStartMs, end: rangeEndMs)
-            goalScale = 1.0 + 0.05 * env
-            goalY = (-1.0 / 60.0) * env
-            goalGlow = (isBackground ? 0.45 : 1.0) * env
-        }
-        scaleSpring.setGoal(goalScale)
-        yOffsetSpring.setGoal(goalY)
-        glowSpring.setGoal(goalGlow)
+        scaleSpring.setGoal(targetScale)
+        yOffsetSpring.setGoal(targetY)
+        glowSpring.setGoal(targetGlow)
 
         let curScale = scaleSpring.step(dt)
         let curY = yOffsetSpring.step(dt)
         let curGlow = max(0.0, glowSpring.step(dt))
 
-        let boostedSc = SpicyReference.calmScale(curScale, strength: effectStrength)
-        let boostedTy = SpicyReference.calmLift(curY, reference: -1.0 / 60.0, strength: effectStrength)
+        let boostedSc = SpicyReference.boostedScale(curScale, boost: effectStrength)
+        let boostedTy = CGFloat(SpicyReference.boostedLift(curY, boost: effectStrength) * fontSizePt * 2.1)
 
         // LyricsRenderer.kt lines 318-321: blurRadius = (4 + 2 * glow) * cssPx, alpha = glow * 0.35
         let gAlpha: Float = curGlow > 0.015 ? Float(min(0.92, curGlow * 0.38 * glowBoost)) : 0
@@ -1811,11 +1769,9 @@ private final class SpicySyllableUnit {
             }
         }
 
-        let holdEnv = forceFinalSungTargets ? 0.0 : SpicyReference.holdEnvelope(
-            nowMs: nowMs,
-            start: Double(syllable.startTimeMs),
-            end: Double(syllable.endTimeMs)
-        )
+        let baseActiveScale = activeIdx >= 0 ? SpicyReference.letterScaleSpline.at(activePct) : 1.0
+        let baseActiveY = activeIdx >= 0 ? SpicyReference.letterYOffsetSpline.at(activePct) : 0.0
+        let baseActiveGlow = activeIdx >= 0 ? SpicyReference.wordGlowSpline.at(activePct) : 0.0
         let wordStillHoldingTail = !forceFinalSungTargets && nowMs > letterWindowEndMs && nowMs < Double(syllable.endTimeMs)
 
         var allSettled = true
@@ -1847,18 +1803,18 @@ private final class SpicySyllableUnit {
                 } else {
                     grad = -20.0 + 120.0 * SpicyReference.easeSinOut(activePct)
                 }
-                // Whole held word shares one steady envelope: no travelling per-letter bob.
                 let dist = Double(abs(k - activeIdx))
+                let falloff = 1.0 / (1.0 + pow(dist, 2.8))
                 let glowFalloff = 1.0 / (1.0 + dist * 0.9)
-                tScale = 1.0 + 0.05 * holdEnv
-                tY = (-1.0 / 56.0) * holdEnv
-                tGlow = holdEnv * glowFalloff
+                tScale = 1.0 + (baseActiveScale - 1.0) * falloff
+                tY = baseActiveY * falloff
+                tGlow = baseActiveGlow * glowFalloff
             } else {
                 // In the 250ms tail after the letter emphasis window while the singer finishes holding the note
                 grad = 100.0
-                tScale = 1.0 + 0.05 * holdEnv
-                tY = (-1.0 / 56.0) * holdEnv
-                tGlow = wordStillHoldingTail ? holdEnv * 0.5 : 0.0
+                tScale = 1.0
+                tY = 0.0
+                tGlow = wordStillHoldingTail ? SpicyReference.wordGlowSpline.at(SpicyReference.sungLetterGlowInput) : 0.0
             }
 
             lv.applyGradientPosition(percent: grad, wordOriginGroupX: lv.baseFrame.origin.x, fullWordSpan: lSpan)
@@ -1871,14 +1827,15 @@ private final class SpicySyllableUnit {
             let curY = letterUnits[k].yOffset.step(dt)
             let curG = max(0.0, letterUnits[k].glow.step(dt))
 
-            let sc = SpicyReference.calmScale(curS, strength: effectStrength)
-            let ty = SpicyReference.calmLift(curY, reference: -1.0 / 56.0, strength: effectStrength)
+            let sc = SpicyReference.boostedScale(curS, boost: effectStrength)
+            // LyricsRenderer.kt line 445: letter yOffset is multiplied by 2 * lyricSizePx
+            let ty = CGFloat(SpicyReference.boostedLift(curY, boost: effectStrength) * fontSizePt * 2.0)
 
             // LyricsRenderer.kt lines 400-402: blur = (4 + 12 * glow) * cssPx, alpha = glow * 1.85
             let gAlpha: Float = curG > 0.015
-                ? Float(min(0.8, curG * 0.36 * SpicyReference.heldLetterGlowOpacityMultiplier * glowBoost))
+                ? Float(min(0.96, curG * 0.36 * SpicyReference.heldLetterGlowOpacityMultiplier * glowBoost))
                 : 0
-            let gRadius = CGFloat(min(6.0, (4.0 + 4.0 * curG) * cssPx * 1.55))
+            let gRadius = CGFloat((4.0 + 12.0 * curG) * cssPx * 1.55)
 
             lv.applyPose(translateY: ty, scale: sc, glowRadius: gRadius, glowAlpha: gAlpha)
 
@@ -2470,45 +2427,6 @@ private final class SpicyLineView: UIView {
         }
     }
 
-    private var blurRadiusApplied: CGFloat = 0
-    private var blurFilter: NSObject?
-
-    private static func makeBlurFilter() -> NSObject? {
-        guard let cls = NSClassFromString("CAFilter") as? NSObject.Type else { return nil }
-        let sel = NSSelectorFromString("filterWithType:")
-        guard cls.responds(to: sel),
-              let f = (cls as AnyObject).perform(sel, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else { return nil }
-        f.setValue("spicyBlur", forKey: "name")
-        f.setValue(true, forKey: "inputNormalizeEdges")
-        return f
-    }
-
-    /// Depth-of-field blur for distant lines. Called only when the active line changes (never per frame).
-    func setDepthBlur(_ radius: CGFloat, animated: Bool) {
-        guard abs(radius - blurRadiusApplied) > 0.05 else { return }
-        let from = blurRadiusApplied
-        blurRadiusApplied = radius
-        if radius <= 0.01 && layer.filters == nil { return }
-        if blurFilter == nil { blurFilter = Self.makeBlurFilter() }
-        guard let filter = blurFilter else { return }
-        filter.setValue(radius, forKey: "inputRadius")
-        layer.filters = [filter]
-        if animated {
-            let a = CABasicAnimation(keyPath: "filters.spicyBlur.inputRadius")
-            a.fromValue = from
-            a.toValue = radius
-            a.duration = 0.4
-            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer.add(a, forKey: "spicyBlur")
-        }
-        if radius <= 0.01 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                guard let self, self.blurRadiusApplied <= 0.01 else { return }
-                self.layer.filters = nil
-            }
-        }
-    }
-
     func applyDynamicVerticalShift(_ shiftY: CGFloat) {
         guard abs(shiftY - appliedVerticalShift) > 0.04 else { return }
         appliedVerticalShift = shiftY
@@ -2636,9 +2554,7 @@ private final class SpicyBreakDotsView: UIView {
 
         if remain <= SpicyReference.preHiddenDotLineMs {
             let collapseProgress = min(1.0, max(0.0, (SpicyReference.preHiddenDotLineMs - remain) / SpicyReference.dotGroupCollapseMs))
-            // Smooth ease-out shrink (no swell-then-snap)
-            let eased = collapseProgress * collapseProgress * (3.0 - 2.0 * collapseProgress)
-            let collapseScale = max(0.0, 1.0 - eased)
+            let collapseScale = max(0.0, 1.0 - SpicyReference.dotGroupCollapseEasing(collapseProgress))
             return enterScale * collapseScale
         }
         return enterScale
@@ -2659,7 +2575,7 @@ private final class SpicyBreakDotsView: UIView {
         }
 
         let groupScaleRaw = Self.computeGroupScale(nowMs: nowMs, startMs: startMs, endMs: endMs)
-        let groupOpacity = Float(pow(min(1.0, max(0.0, groupScaleRaw)), 1.4))
+        let groupOpacity = Float(min(1.0, max(0.0, groupScaleRaw)))
         let groupScale = CGFloat(max(0.001, groupScaleRaw))
 
         // LyricsTimelineBuilder.kt: INTERLUDE_TIME_PADDING_MS = -550ms across 3 dots
@@ -2709,10 +2625,7 @@ private final class SpicyBreakDotsView: UIView {
             dotSprings[i].opacity.setGoal(SpicyReference.dotOpacitySpline.at(segT))
 
             let curScale = CGFloat(max(0.1, dotSprings[i].scale.step(dt)))
-            // Gentle float: ≤ ~2pt total (soft lift + slow phase-offset drift)
-            let liftNorm = min(1.0, max(0.0, -dotSprings[i].yOffset.step(dt) / 0.12))
-            let drift = 0.8 * sin(nowMs / 1000.0 * 2.1 - Double(i) * 0.8) * Double(min(1.0, groupScale))
-            let curY = CGFloat(max(-2.0, min(2.0, -liftNorm * 1.2 + drift)))
+            let curY = CGFloat(dotSprings[i].yOffset.step(dt) * fontSizePt * min(1.5, max(0.8, effectStrength)))
             let curGlow = max(0.0, dotSprings[i].glow.step(dt))
             let curOpacity = Float(min(1.0, max(0.1, dotSprings[i].opacity.step(dt))))
 
@@ -2900,8 +2813,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scrollPreset: .slowGraceful,
         effectStrength: 1.0,
         showInstrumentalDots: true,
-        simulateWords: false,
-        distantBlur: true
+        simulateWords: false
     )
     private var layoutGeneration = 0
     private var lastBuiltSize: CGSize = .zero
@@ -3584,7 +3496,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             view.applyDynamicVerticalShift(pushY + rippleY)
             scrollView.addSubview(view)
             mountedLines[idx] = view
-            view.setDepthBlur(depthBlurRadius(for: idx, standardMode: standardMode), animated: false)
+
             if !isStatic {
                 view.transitionToState(
                     desiredState,
@@ -3799,7 +3711,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let reduceMotion = delegate.spicyLyricsIsReduceMotionEnabled()
         let throttled = delegate.spicyLyricsIsPowerThrottled()
         let standardMode = isEffectiveStandardMode(throttled: throttled)
-        if standardMode != lastBlurStandard { applyDepthBlur(animated: true) }
+
         let prevScrollY = scrollView.contentOffset.y
         updateBreakProgress(nowMs: nowMs, dt: dt, standardMode: standardMode)
         evaluateActiveLines(nowMs: nowMs, initialSnap: false, standardMode: standardMode)
@@ -3944,29 +3856,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         virtualizeVisibleLines(animatedStyle: !bigJump, standardMode: standardMode)
-        applyDepthBlur(animated: !bigJump)
     }
 
-    // MARK: - Progressive Depth-of-Field Blur (only on active-line change, ~5-7 mounted rows)
-
-    private var lastBlurStandard = false
-
-    private func depthBlurRadius(for idx: Int, standardMode: Bool) -> CGFloat {
-        guard activeConfig.distantBlur, !standardMode, !isUserScrolling, focusLineIndex >= 0 else { return 0 }
-        if activeIndices.contains(idx) { return 0 }
-        let d = idx - focusLineIndex
-        let rank = d < 0 ? -d : d - 1
-        if rank <= 1 { return 0 }
-        return CGFloat(min(3.5, 1.5 + Double(rank - 2) * 0.5))
-    }
-
-    private func applyDepthBlur(animated: Bool) {
-        let standard = isEffectiveStandardMode()
-        lastBlurStandard = standard
-        for (idx, lv) in mountedLines {
-            lv.setDepthBlur(depthBlurRadius(for: idx, standardMode: standard), animated: animated)
-        }
-    } & Automatic Idle Re-Sync
+    // MARK: - Manual Scroll Yield & Automatic Idle Re-Sync
 
     private func snapBackToSync() {
         autoResumeWorkItem?.cancel()
@@ -3985,7 +3877,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
         isAutoScrollAnimating = true
         virtualizeVisibleLines(animatedStyle: true, standardMode: isEffectiveStandardMode())
-        applyDepthBlur(animated: true)
     }
 
     private func scheduleIdleAutoSync() {
@@ -4014,7 +3905,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 lineView.applyDynamicVerticalShift(pushY)
             }
             virtualizeVisibleLines(animatedStyle: true, standardMode: isEffectiveStandardMode())
-            applyDepthBlur(animated: true)
         }
     }
 

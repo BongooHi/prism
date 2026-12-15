@@ -27,7 +27,6 @@
 - (NSInteger)spicyLyricsScrollSpeed;
 - (double)spicyLyricsEffectStrength;
 - (BOOL)spicyLyricsShouldShowInstrumentalDots;
-- (BOOL)spicyLyricsShouldBlurDistantLines;
 - (BOOL)spicyLyricsShouldShowPronunciation;
 - (BOOL)spicyLyricsShouldShowTranslation;
 - (NSArray<NSNumber *> *)spicyLyricsTextOrder;
@@ -127,10 +126,6 @@
 
 - (BOOL)spicyLyricsShouldShowInstrumentalDots {
     return SGLyricsInstrumentalDotsEnabled();
-}
-
-- (BOOL)spicyLyricsShouldBlurDistantLines {
-    return SGLyricsDistantBlurEnabled();
 }
 
 - (BOOL)spicyLyricsShouldShowPronunciation {

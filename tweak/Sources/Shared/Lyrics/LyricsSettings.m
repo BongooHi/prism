@@ -61,10 +61,6 @@ BOOL SGLyricsInstrumentalDotsEnabled(void) {
     return SGEnabled(SGKeyLyricsInstrumentalDots);
 }
 
-BOOL SGLyricsDistantBlurEnabled(void) {
-    return SGEnabled(SGKeyLyricsDistantBlur);
-}
-
 SGModSection *SGLyricsSourcesSection(BOOL namingSource) {
     SGModRow *sources = SGPageRow(@"Sources", ^UIViewController *{ return SGLyricsSourcesPage(); });
     sources.value = ^NSString *{
@@ -156,17 +152,6 @@ SGModRow *SGLyricsInstrumentalDotsRow(void) {
     return row;
 }
 
-SGModRow *SGLyricsDistantBlurRow(void) {
-    SGModRow *row = SGSwitchRow(@"Distant Line Blur",
-                                @"Soft depth-of-field on lines far from the active one",
-                                SGKeyLyricsDistantBlur);
-    row.visible = ^BOOL { return SGLyricsRendererIsSpicy(); };
-    row.changed = ^(__unused BOOL on) {
-        notifyLyricsChoreographyChanged();
-    };
-    return row;
-}
-
 SGModRow *SGLockScreenLyricsRow(void) {
     return SGOptionRow(@"Lock screen lyrics", @"Current line in place of the artist", SGKeyLockScreenLyrics);
 }
@@ -193,7 +178,6 @@ SGModSection *SGLyricsChoreographySection(void) {
         SGLyricsScrollSpeedRow(),
         SGLyricsEffectStrengthRow(),
         SGLyricsInstrumentalDotsRow(),
-        SGLyricsDistantBlurRow(),
         SGLyricsWordTimingRow(),
     ], @"Renderer and choreography settings apply live without restarting Spotify.");
 }
