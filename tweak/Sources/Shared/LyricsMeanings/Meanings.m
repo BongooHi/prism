@@ -4,11 +4,12 @@
 #import "Meanings.h"
 
 static NSString *const kSearch = @"https://genius.com/api/search/song";
+static NSString *const kSearchMulti = @"https://genius.com/api/search/multi";
 static NSString *const kReferents = @"https://genius.com/api/referents";
 static const NSUInteger kMostPages = 5, kPerPage = 50;
 // Shorter than this, a fragment found inside a line is more likely a common phrase than the line.
-static const NSUInteger kLeastContained = 10;
-static const double kLeastShared = 0.75;
+static const NSUInteger kLeastContained = 6;
+static const double kLeastShared = 0.65;
 
 @implementation SGLyricsMeaning
 @end
@@ -63,12 +64,20 @@ static NSString *bareTitle(NSString *title) {
     return [bare stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 }
 
+static BOOL containsWholePhrase(NSString *haystack, NSString *needle) {
+    NSString *paddedH = [NSString stringWithFormat:@" %@ ", haystack];
+    NSString *paddedN = [NSString stringWithFormat:@" %@ ", needle];
+    return [paddedH containsString:paddedN];
+}
+
 static BOOL sameLine(NSString *a, NSString *b) {
     if (!a.length || !b.length) return NO;
     if ([a isEqualToString:b]) return YES;
-    if (MIN(a.length, b.length) >= kLeastContained && ([a containsString:b] || [b containsString:a])) return YES;
+    NSUInteger minLen = MIN(a.length, b.length);
+    if (minLen >= kLeastContained && (containsWholePhrase(a, b) || containsWholePhrase(b, a))) return YES;
+    if (minLen >= 10 && ([a containsString:b] || [b containsString:a])) return YES;
     NSArray<NSString *> *wordsA = [a componentsSeparatedByString:@" "], *wordsB = [b componentsSeparatedByString:@" "];
-    if (MIN(wordsA.count, wordsB.count) < 4) return NO;
+    if (MIN(wordsA.count, wordsB.count) < 3) return NO;
     NSCountedSet *left = [[NSCountedSet alloc] initWithArray:wordsA];
     NSUInteger shared = 0;
     for (NSString *word in wordsB) {
@@ -94,8 +103,10 @@ static NSArray<NSString *> *fragmentLines(NSString *fragment) {
 #pragma mark - Genius
 
 static NSDictionary<NSString *, NSString *> *headers(void) {
-    return @{@"User-Agent": @"Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
-             @"Accept": @"application/json"};
+    return @{@"User-Agent": @"Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1",
+             @"Accept": @"application/json",
+             @"Accept-Language": @"en-US,en;q=0.9",
+             @"Referer": @"https://genius.com/"};
 }
 
 static const NSTimeInterval kMeaningsDiskCacheTTL = 7 * 24 * 60 * 60;
@@ -195,11 +206,17 @@ static NSNumber *songIn(NSDictionary *response, NSString *title, NSString *artis
     NSString *wantArtist = folded(primaryArtistName(artist));
     if (!wantTitle.length || !wantArtist.length) return nil;
     id sections = response[@"sections"];
+    NSArray *containers = [sections isKindOfClass:NSArray.class] ? sections : (
+        [response[@"hits"] isKindOfClass:NSArray.class] ? @[response] : @[]
+    );
     NSNumber *fallbackID = nil;
-    for (NSDictionary *section in [sections isKindOfClass:NSArray.class] ? sections : @[]) {
+    for (NSDictionary *section in containers) {
         id hits = [section isKindOfClass:NSDictionary.class] ? section[@"hits"] : nil;
         for (NSDictionary *hit in [hits isKindOfClass:NSArray.class] ? hits : @[]) {
-            NSDictionary *song = [hit isKindOfClass:NSDictionary.class] ? hit[@"result"] : nil;
+            if (![hit isKindOfClass:NSDictionary.class]) continue;
+            NSString *hitType = stringIn(hit[@"type"]);
+            if (hitType.length && ![hitType isEqualToString:@"song"]) continue;
+            NSDictionary *song = hit[@"result"];
             if (![song isKindOfClass:NSDictionary.class] || ![song[@"id"] isKindOfClass:NSNumber.class]) continue;
             NSString *hitTitle = folded(bareTitle(stringIn(song[@"title"])));
             NSString *hitArtists = folded(stringIn(song[@"artist_names"]) ?: @"");
@@ -285,11 +302,12 @@ static NSArray<SGLyricsMeaning *> *loadParsedMeaningsFromDisk(NSString *trackID)
         m.url = stringIn(d[@"u"]);
         [out addObject:m];
     }
-    return out;
+    // Never treat an empty cached array as authoritative (prevents locking out songs after a transient miss).
+    return out.count > 0 ? out : nil;
 }
 
 static void saveParsedMeaningsToDisk(NSString *trackID, NSArray<SGLyricsMeaning *> *meanings) {
-    if (!trackID.length || !meanings) return;
+    if (!trackID.length || !meanings.count) return;
     NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:meanings.count];
     for (SGLyricsMeaning *m in meanings) {
         if (!m.fragment.length || !m.body.length) continue;
@@ -301,6 +319,7 @@ static void saveParsedMeaningsToDisk(NSString *trackID, NSArray<SGLyricsMeaning 
         if (m.url.length) d[@"u"] = m.url;
         [arr addObject:d];
     }
+    if (!arr.count) return;
     NSData *data = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
     if (data.length) SGCacheWriteData(@"meanings-parsed", trackID, data);
 }
@@ -318,7 +337,7 @@ __attribute__((constructor)) static void registerMeaningsCacheObserver(void) {
 }
 
 static void answer(NSString *trackID, NSArray<SGLyricsMeaning *> *meanings, BOOL keep) {
-    if (keep && meanings) {
+    if (keep && meanings.count > 0) {
         [sg_meanings setObject:meanings forKey:trackID];
         saveParsedMeaningsToDisk(trackID, meanings);
     }
@@ -358,17 +377,28 @@ static void meaningsOf(NSString *trackID, void (^done)(NSArray<SGLyricsMeaning *
         return;
     }
     NSString *q = [NSString stringWithFormat:@"%@ %@", bareTitle(title), primaryArtistName(artist)];
-    getJSON(kSearch, @{@"q": q, @"per_page": @"10"}, ^(NSDictionary *response) {
-        NSNumber *song = songIn(response, title, artist);
-        if (!song) {
-            SGLog(@"meanings: no Genius song for %@ by %@", title, artist);
-            answer(trackID, @[], response != nil);   // a failed search is asked again next time
-            return;
-        }
+    void (^handleFoundSong)(NSNumber *) = ^(NSNumber *song) {
         NSMutableArray<SGLyricsMeaning *> *meanings = [NSMutableArray array];
         fetchReferents(song, 1, meanings, ^{
             SGLog(@"meanings: Genius song %@ for %@ has %lu annotations", song, title, (unsigned long)meanings.count);
-            answer(trackID, meanings, YES);
+            answer(trackID, meanings, meanings.count > 0);
+        });
+    };
+    getJSON(kSearch, @{@"q": q, @"per_page": @"10"}, ^(NSDictionary *response) {
+        NSNumber *song = songIn(response, title, artist);
+        if (song) {
+            handleFoundSong(song);
+            return;
+        }
+        // Fallback to /api/search/multi in case /api/search/song missed or was empty.
+        getJSON(kSearchMulti, @{@"q": q}, ^(NSDictionary *multiResponse) {
+            NSNumber *multiSong = songIn(multiResponse, title, artist);
+            if (multiSong) {
+                handleFoundSong(multiSong);
+                return;
+            }
+            SGLog(@"meanings: no Genius song for %@ by %@", title, artist);
+            answer(trackID, @[], NO);
         });
     });
 }

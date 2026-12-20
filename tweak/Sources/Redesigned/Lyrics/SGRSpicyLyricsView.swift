@@ -74,6 +74,10 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     @objc func spicyLyricsTextDisplayMode() -> Int
     @objc(spicyLyricsSetTextDisplayMode:)
     func spicyLyricsSetTextDisplayMode(_ mode: Int)
+    @objc func spicyLyricsTranslationSource() -> Int
+    @objc(spicyLyricsSetTranslationSource:)
+    func spicyLyricsSetTranslationSource(_ source: Int)
+    @objc func spicyLyricsMeaningsLevel() -> Int
     @objc func spicyLyricsGeminiAPIKey() -> String?
     @objc func spicyLyricsTargetLanguageCode() -> String
     @objc func spicyLyricsTargetLanguageName() -> String
@@ -83,6 +87,8 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     func spicyLyricsSaveTranslations(_ translations: [String: String], forTrackID trackID: String, langCode: String)
     @objc(spicyLyricsLoadMeaningsForTrackID:completion:)
     func spicyLyricsLoadMeanings(forTrackID trackID: String, completion: @escaping ([NSNumber]) -> Void)
+    @objc(spicyLyricsMeaningFragmentsForLineAtIndex:)
+    func spicyLyricsMeaningFragments(forLineAtIndex index: Int) -> [String]
     @objc(spicyLyricsOpenMeaningForLineAtIndex:lineText:)
     func spicyLyricsOpenMeaning(forLineAtIndex index: Int, lineText: String) -> Bool
     @objc func spicyLyricsIsPowerThrottled() -> Bool
@@ -473,7 +479,8 @@ private struct SpicyChoreographyConfig: Equatable {
     let lineSpacingScale: Double
     let blurIntensity: Double
     let textAlignment: Int // 0 = Left, 1 = Center
-    let textDisplayMode: Int // 0 = Off, 1 = Romanization, 2 = Translation, 3 = Both
+    let showRomanization: Bool
+    let translationSource: Int // 0 = Off, 1 = Native Source, 2 = Gemini
     let targetLanguageCode: String
 
     static func current(from delegate: SGRSpicyLyricsHostDelegate?) -> SpicyChoreographyConfig {
@@ -490,7 +497,8 @@ private struct SpicyChoreographyConfig: Equatable {
         let spacingScale = max(0.60, min(1.80, delegate?.spicyLyricsLineSpacingScale() ?? 1.0))
         let blur = max(0.0, min(1.0, delegate?.spicyLyricsBlurIntensity() ?? 0.50))
         let align = (delegate?.spicyLyricsTextAlignmentIndex() ?? 0) == 1 ? 1 : 0
-        let displayMode = max(0, min(3, delegate?.spicyLyricsTextDisplayMode() ?? 0))
+        let showRoman = delegate?.spicyLyricsShouldShowPronunciation() ?? false
+        let transSrc = max(0, min(2, delegate?.spicyLyricsTranslationSource() ?? 0))
         let langCode = delegate?.spicyLyricsTargetLanguageCode() ?? "en"
         return SpicyChoreographyConfig(
             rendererMode: mode,
@@ -505,7 +513,8 @@ private struct SpicyChoreographyConfig: Equatable {
             lineSpacingScale: spacingScale,
             blurIntensity: blur,
             textAlignment: align,
-            textDisplayMode: displayMode,
+            showRomanization: showRoman,
+            translationSource: transSrc,
             targetLanguageCode: langCode
         )
     }
@@ -522,7 +531,8 @@ private struct SpicyChoreographyConfig: Equatable {
             && fontWeightIndex == other.fontWeightIndex
             && abs(lineSpacingScale - other.lineSpacingScale) < 0.001
             && textAlignment == other.textAlignment
-            && textDisplayMode == other.textDisplayMode
+            && showRomanization == other.showRomanization
+            && translationSource == other.translationSource
             && targetLanguageCode == other.targetLanguageCode
     }
 }
@@ -2535,40 +2545,171 @@ private final class SpicyLineView: UIView {
     private var appliedVerticalShift: CGFloat = 0
     private var appliedBlurRadius: CGFloat = 0
     private var hasGaussianFilter = false
-    private(set) var meaningIndicatorButton: UIButton?
-    var onTapMeaning: (() -> Void)?
+    private let leadPlacements: [SpicySyllablePlacement]
+    private let leadTopOffset: CGFloat
+    private var meaningUnderlineLayer: CAShapeLayer?
+    private(set) var meaningHitRects: [CGRect] = []
+    private(set) var hasMeaningUnderline: Bool = false
 
-    func setHasMeaning(_ hasMeaning: Bool) {
-        guard hasMeaning else {
-            meaningIndicatorButton?.isHidden = true
-            return
+    private static func normalizeForMatch(_ text: String) -> String {
+        let lower = text.lowercased()
+        let allowed = CharacterSet.alphanumerics
+        var out = ""
+        out.reserveCapacity(lower.count)
+        var lastWasSpace = true
+        for scalar in lower.unicodeScalars {
+            if allowed.contains(scalar) {
+                out.unicodeScalars.append(scalar)
+                lastWasSpace = false
+            } else if !lastWasSpace && (scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "-" || scalar == "—") {
+                out.append(" ")
+                lastWasSpace = true
+            }
         }
-        if meaningIndicatorButton == nil {
-            let btn = UIButton(type: .system)
-            let symCfg = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
-            btn.setImage(UIImage(systemName: "quote.bubble.fill", withConfiguration: symCfg), for: .normal)
-            btn.tintColor = UIColor(white: 1.0, alpha: 0.62)
-            btn.backgroundColor = UIColor(white: 1.0, alpha: 0.12)
-            btn.layer.cornerRadius = 11
-            btn.layer.cornerCurve = .continuous
-            btn.clipsToBounds = true
-            btn.accessibilityLabel = "Genius annotation"
-            btn.addTarget(self, action: #selector(handleMeaningTap), for: .touchUpInside)
-            addSubview(btn)
-            meaningIndicatorButton = btn
-        }
-        if let btn = meaningIndicatorButton {
-            let size: CGFloat = 22
-            let x = alignRight ? 0 : max(0, bounds.width - size)
-            let y = max(0, min(bounds.height - size, 4))
-            btn.frame = CGRect(x: x, y: y, width: size, height: size)
-            btn.isHidden = false
-            bringSubviewToFront(btn)
-        }
+        return out.trimmingCharacters(in: .whitespaces)
     }
 
-    @objc private func handleMeaningTap() {
-        onTapMeaning?()
+    func setMeaningFragments(_ fragments: [String], hasMeaning: Bool) {
+        guard hasMeaning, !leadPlacements.isEmpty else {
+            meaningUnderlineLayer?.removeFromSuperlayer()
+            meaningUnderlineLayer = nil
+            meaningHitRects.removeAll()
+            hasMeaningUnderline = false
+            return
+        }
+
+        let syllables = line.lead.syllables
+        let usableCount = min(syllables.count, leadPlacements.count)
+        var matchedIndices = Set<Int>()
+
+        if !fragments.isEmpty && usableCount > 0 {
+            var joined = ""
+            var tokenRanges: [(index: Int, range: Range<String.Index>)] = []
+            for i in 0..<usableCount {
+                let norm = Self.normalizeForMatch(syllables[i].text)
+                guard !norm.isEmpty else { continue }
+                if !joined.isEmpty && !syllables[i].isPartOfWord && !syllables[i].joinedToPrevious {
+                    joined.append(" ")
+                }
+                let start = joined.endIndex
+                joined.append(norm)
+                let end = joined.endIndex
+                tokenRanges.append((index: i, range: start..<end))
+            }
+
+            let compactJoined = joined.replacingOccurrences(of: " ", with: "")
+            for rawFrag in fragments {
+                let normFrag = Self.normalizeForMatch(rawFrag)
+                guard !normFrag.isEmpty else { continue }
+                var found = false
+                if let matchRange = joined.range(of: normFrag) {
+                    for entry in tokenRanges where entry.range.overlaps(matchRange) {
+                        matchedIndices.insert(entry.index)
+                        found = true
+                    }
+                }
+                if !found {
+                    // Fallback: match ignoring spaces (handles word-join differences across providers)
+                    let compactFrag = normFrag.replacingOccurrences(of: " ", with: "")
+                    if compactFrag.count >= 4, let cRange = compactJoined.range(of: compactFrag) {
+                        let startOffset = compactJoined.distance(from: compactJoined.startIndex, to: cRange.lowerBound)
+                        let endOffset = compactJoined.distance(from: compactJoined.startIndex, to: cRange.upperBound)
+                        var cursor = 0
+                        for i in 0..<usableCount {
+                            let len = Self.normalizeForMatch(syllables[i].text).replacingOccurrences(of: " ", with: "").count
+                            if len == 0 { continue }
+                            if cursor < endOffset && cursor + len > startOffset {
+                                matchedIndices.insert(i)
+                            }
+                            cursor += len
+                        }
+                    }
+                }
+            }
+        }
+
+        let targetIndices: [Int]
+        if matchedIndices.isEmpty {
+            targetIndices = Array(0..<usableCount)
+        } else {
+            targetIndices = matchedIndices.sorted()
+        }
+
+        // Group contiguous matched placements by visual row so each phrase draws a clean dotted underline.
+        struct RowSeg {
+            var midY: CGFloat
+            var minX: CGFloat
+            var maxX: CGFloat
+            var minY: CGFloat
+            var maxY: CGFloat
+        }
+        var segments: [RowSeg] = []
+        for idx in targetIndices where idx < leadPlacements.count {
+            let p = leadPlacements[idx]
+            let left = p.frame.minX + p.glyphMinX
+            let right = p.frame.minX + p.glyphMaxX
+            guard right > left + 0.5 else { continue }
+            let top = leadTopOffset + p.frame.minY
+            let bottom = leadTopOffset + p.frame.maxY
+            let midY = (top + bottom) * 0.5
+            let rowTol = max(8.0, p.frame.height * 0.45)
+
+            if let last = segments.last, abs(last.midY - midY) < rowTol, left <= last.maxX + 26.0 {
+                var merged = last
+                merged.minX = min(last.minX, left)
+                merged.maxX = max(last.maxX, right)
+                merged.minY = min(last.minY, top)
+                merged.maxY = max(last.maxY, bottom)
+                segments[segments.count - 1] = merged
+            } else {
+                segments.append(RowSeg(midY: midY, minX: left, maxX: right, minY: top, maxY: bottom))
+            }
+        }
+
+        guard !segments.isEmpty else {
+            meaningUnderlineLayer?.removeFromSuperlayer()
+            meaningUnderlineLayer = nil
+            meaningHitRects.removeAll()
+            hasMeaningUnderline = false
+            return
+        }
+
+        let path = UIBezierPath()
+        var hits: [CGRect] = []
+        hits.reserveCapacity(segments.count)
+        for seg in segments {
+            let y = seg.maxY - 1.5
+            path.move(to: CGPoint(x: seg.minX, y: y))
+            path.addLine(to: CGPoint(x: seg.maxX, y: y))
+            hits.append(CGRect(
+                x: seg.minX - 4.0,
+                y: seg.minY - 4.0,
+                width: (seg.maxX - seg.minX) + 8.0,
+                height: (seg.maxY - seg.minY) + 10.0
+            ))
+        }
+
+        let shape: CAShapeLayer
+        if let existing = meaningUnderlineLayer {
+            shape = existing
+        } else {
+            let created = CAShapeLayer()
+            created.fillColor = nil
+            created.strokeColor = UIColor(white: 1.0, alpha: 0.45).cgColor
+            created.lineWidth = 1.25
+            created.lineCap = .round
+            created.lineDashPattern = [2.5, 3.5]
+            layer.addSublayer(created)
+            meaningUnderlineLayer = created
+            shape = created
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.frame = bounds
+        shape.path = path.cgPath
+        CATransaction.commit()
+        meaningHitRects = hits
+        hasMeaningUnderline = true
     }
 
     private static let caFilterClass: AnyClass? = NSClassFromString("CAFilter")
@@ -2632,6 +2773,8 @@ private final class SpicyLineView: UIView {
         self.lineIndex = lineIndex
         self.line = line
         self.alignRight = layout.alignRight
+        self.leadPlacements = layout.leadLayout.syllablePlacements
+        self.leadTopOffset = layout.leadTop
         let targetFrame = CGRect(x: layout.slotX, y: layout.top, width: layout.slotWidth, height: layout.height)
         super.init(frame: targetFrame)
 
@@ -3309,6 +3452,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let attributionLabel = UITextView()
     private let loadingIndicator = SpicyLoadingIndicatorView()
     private let emptyStateLabel = UILabel()
+    private let statusToastLabel = UILabel()
+    private var toastHideWorkItem: DispatchWorkItem?
     private var extrasButton: UIButton?
     private var breakDotsView: SpicyBreakDotsView?
 
@@ -3327,7 +3472,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var geminiTranslationsKey: String?
     private var translationTask: Task<Void, Never>?
     private var annotatedLineIndices: Set<Int> = []
-    private var meaningsLoadedTrackID: String?
+    private var meaningsLoadedKey: String?
     private var fetchTask: Task<Void, Never>?
     private var activeFetchTrackID: String?
     private var docLayout: SpicyDocumentLayout?
@@ -3344,7 +3489,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         lineSpacingScale: 1.0,
         blurIntensity: 0.50,
         textAlignment: 0,
-        textDisplayMode: 0,
+        showRomanization: false,
+        translationSource: 0,
         targetLanguageCode: "en"
     )
     private var layoutGeneration = 0
@@ -3448,6 +3594,43 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         emptyStateLabel.alpha = 0
         emptyStateLabel.isUserInteractionEnabled = false
         addSubview(emptyStateLabel)
+
+        statusToastLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        statusToastLabel.textColor = UIColor(white: 1.0, alpha: 0.92)
+        statusToastLabel.backgroundColor = UIColor(white: 0.14, alpha: 0.90)
+        statusToastLabel.textAlignment = .center
+        statusToastLabel.numberOfLines = 2
+        statusToastLabel.layer.cornerRadius = 14
+        statusToastLabel.layer.cornerCurve = .continuous
+        statusToastLabel.clipsToBounds = true
+        statusToastLabel.isHidden = true
+        statusToastLabel.alpha = 0
+        statusToastLabel.isUserInteractionEnabled = false
+        addSubview(statusToastLabel)
+    }
+
+    private func showStatusToast(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        toastHideWorkItem?.cancel()
+        statusToastLabel.text = "  \(trimmed)  "
+        statusToastLabel.isHidden = false
+        bringSubviewToFront(statusToastLabel)
+        setNeedsLayout()
+        layoutIfNeeded()
+        UIView.animate(withDuration: 0.22) {
+            self.statusToastLabel.alpha = 1.0
+        }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UIView.animate(withDuration: 0.28, animations: {
+                self.statusToastLabel.alpha = 0
+            }) { finished in
+                if finished { self.statusToastLabel.isHidden = true }
+            }
+        }
+        toastHideWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: item)
     }
 
     @available(*, unavailable)
@@ -3458,6 +3641,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         fetchTask = nil
         translationTask?.cancel()
         translationTask = nil
+        toastHideWorkItem?.cancel()
         autoResumeWorkItem?.cancel()
         displayLink?.invalidate()
         NotificationCenter.default.removeObserver(self)
@@ -3546,7 +3730,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         geminiTranslations.removeAll()
         geminiTranslationsKey = nil
         annotatedLineIndices.removeAll()
-        meaningsLoadedTrackID = nil
+        meaningsLoadedKey = nil
         resetDocumentViews()
     }
 
@@ -3755,6 +3939,19 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             extras.frame = CGRect(x: currentMargin, y: bounds.height - 54, width: 42, height: 42)
         }
 
+        if !statusToastLabel.isHidden {
+            let maxW = max(120, bounds.width - 116)
+            let fit = statusToastLabel.sizeThatFits(CGSize(width: maxW, height: 60))
+            let toastW = min(maxW, ceil(fit.width) + 24)
+            let toastH = max(30, ceil(fit.height) + 12)
+            statusToastLabel.frame = CGRect(
+                x: round((bounds.width - toastW) * 0.5),
+                y: max(12, bounds.height - toastH - 58),
+                width: toastW,
+                height: toastH
+            )
+        }
+
         if currentDocument != nil && abs(bounds.width - lastBuiltSize.width) > 1.0 && bounds.width > 80 {
             rebuildDocumentLayout()
         }
@@ -3916,11 +4113,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let margin = currentMargin
         let fontSize = currentBaseFontSize
         let gap = currentLineGap
-        let displayMode = cfg.textDisplayMode
-        let wantPron = (displayMode == 1 || displayMode == 3)
-        let wantTrans = (displayMode == 2 || displayMode == 3)
+        let wantPron = cfg.showRomanization
+        let wantSourceTrans = (cfg.translationSource == 1)
+        let wantGeminiTrans = (cfg.translationSource == 2)
         let activeGeminiKey = fetchedTrackID.map { "\($0)::\(cfg.targetLanguageCode)" }
-        let activeGemini: [Int: String] = (wantTrans && geminiTranslationsKey == activeGeminiKey) ? geminiTranslations : [:]
+        let activeGemini: [Int: String] = (wantGeminiTrans && geminiTranslationsKey == activeGeminiKey) ? geminiTranslations : [:]
         let cachedRom = (wantPron && !needsSim && romanizedSourceDocID == rawDocID) ? romanizedDoc : nil
         let orderNums = hostDelegate?.spicyLyricsTextOrder() ?? [0, 1, 2]
         let order = orderNums.map(\.intValue)
@@ -3952,11 +4149,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                     renderDoc = SGLyricsTranslateHelper.applyOfflineRomanization(to: renderDoc)
                 }
             }
-            if wantTrans && !activeGemini.isEmpty {
-                renderDoc = SGLyricsTranslateHelper.applyTranslations(activeGemini, to: renderDoc)
+            if wantGeminiTrans && !activeGemini.isEmpty {
+                renderDoc = SGLyricsTranslateHelper.applyTranslations(activeGemini, to: renderDoc, overrideExisting: true)
             }
             let effectiveShowPron = wantPron && renderDoc.hasPronunciation
-            let effectiveShowTrans = wantTrans && renderDoc.hasTranslation
+            let effectiveShowTrans = (wantGeminiTrans && !activeGemini.isEmpty) || (wantSourceTrans && doc.hasTranslation)
             let computed = SpicyLayoutBuilder.buildDocumentLayout(
                 document: renderDoc,
                 viewportSize: viewport,
@@ -3986,7 +4183,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 self.applyBuiltLayout(computed, attributionText: attrText)
                 if let tid = fetchedTrackID, !tid.isEmpty {
                     self.loadMeaningsIfNeeded(forTrackID: tid)
-                    if wantTrans {
+                    if wantGeminiTrans {
                         self.loadGeminiTranslationsIfNeeded(forTrackID: tid, document: doc, langCode: cfg.targetLanguageCode)
                     }
                 }
@@ -4061,14 +4258,32 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
     }
 
+    private func applyMeaningUnderline(to lineView: SpicyLineView, atIndex idx: Int) {
+        guard annotatedLineIndices.contains(idx) else {
+            lineView.setMeaningFragments([], hasMeaning: false)
+            return
+        }
+        let frags = hostDelegate?.spicyLyricsMeaningFragments(forLineAtIndex: idx) ?? []
+        lineView.setMeaningFragments(frags, hasMeaning: true)
+    }
+
     private func loadMeaningsIfNeeded(forTrackID tid: String) {
-        guard meaningsLoadedTrackID != tid else { return }
-        meaningsLoadedTrackID = tid
+        let level = hostDelegate?.spicyLyricsMeaningsLevel() ?? 0
+        let loadKey = "\(tid)::\(level)"
+        guard meaningsLoadedKey != loadKey else { return }
+        meaningsLoadedKey = loadKey
+        guard level > 0 else {
+            annotatedLineIndices.removeAll()
+            for (_, lv) in mountedLines {
+                lv.setMeaningFragments([], hasMeaning: false)
+            }
+            return
+        }
         hostDelegate?.spicyLyricsLoadMeanings(forTrackID: tid) { [weak self] indices in
-            guard let self, tid == self.currentTrackID else { return }
+            guard let self, tid == self.currentTrackID, self.meaningsLoadedKey == loadKey else { return }
             self.annotatedLineIndices = Set(indices.map(\.intValue))
             for (idx, lv) in self.mountedLines {
-                lv.setHasMeaning(self.annotatedLineIndices.contains(idx))
+                self.applyMeaningUnderline(to: lv, atIndex: idx)
             }
         }
     }
@@ -4089,14 +4304,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 return
             }
         }
-        // Only call Gemini if at least one line lacks a native translation and API key is set.
-        let needsGemini = doc.lines.contains { $0.lead.translation?.isEmpty != false }
-        guard needsGemini,
-              let apiKey = hostDelegate?.spicyLyricsGeminiAPIKey(),
-              !apiKey.isEmpty,
-              let langName = hostDelegate?.spicyLyricsTargetLanguageName() else {
+        guard let apiKey = hostDelegate?.spicyLyricsGeminiAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !apiKey.isEmpty else {
+            showStatusToast("Add a Gemini API key in Lyrics settings")
             return
         }
+        let langName = hostDelegate?.spicyLyricsTargetLanguageName() ?? "English"
         translationTask?.cancel()
         let lineTexts = doc.lines.map { $0.lead.plainText }
         translationTask = Task { [weak self] in
@@ -4106,18 +4319,22 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 targetLanguageName: langName,
                 apiKey: apiKey
             )
-            guard !Task.isCancelled, let result, !result.isEmpty else { return }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self,
                       !Task.isCancelled,
                       fetchedTrackID == self.currentTrackID else { return }
-                var strDict: [String: String] = [:]
-                for (k, v) in result { strDict[String(k)] = v }
-                self.hostDelegate?.spicyLyricsSaveTranslations(strDict, forTrackID: fetchedTrackID, langCode: langCode)
-                self.geminiTranslations = result
-                self.geminiTranslationsKey = key
-                if self.activeConfig.textDisplayMode == 2 || self.activeConfig.textDisplayMode == 3 {
-                    self.rebuildDocumentLayout()
+                if let translated = result.translations, !translated.isEmpty {
+                    var strDict: [String: String] = [:]
+                    for (k, v) in translated { strDict[String(k)] = v }
+                    self.hostDelegate?.spicyLyricsSaveTranslations(strDict, forTrackID: fetchedTrackID, langCode: langCode)
+                    self.geminiTranslations = translated
+                    self.geminiTranslationsKey = key
+                    if self.activeConfig.translationSource == 2 {
+                        self.rebuildDocumentLayout()
+                    }
+                } else if let err = result.errorMessage, !err.isEmpty {
+                    self.showStatusToast(err)
                 }
             }
         }
@@ -4144,30 +4361,56 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             addSubview(btn)
             extrasButton = btn
         }
-        let currentMode = hostDelegate?.spicyLyricsTextDisplayMode() ?? 0
-        let hasGeminiKey = !(hostDelegate?.spicyLyricsGeminiAPIKey()?.isEmpty ?? true)
-        let transSubtitle: String? = (doc.hasTranslation || hasGeminiKey)
-            ? (hasGeminiKey ? "Gemini · \(hostDelegate?.spicyLyricsTargetLanguageName() ?? "English")" : "Source translation")
-            : "Add Gemini key in Lyrics settings"
+        let currentSource = hostDelegate?.spicyLyricsTranslationSource() ?? 0
+        let showRoman = hostDelegate?.spicyLyricsShouldShowPronunciation() ?? false
+        let hasGeminiKey = !(hostDelegate?.spicyLyricsGeminiAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let targetLang = hostDelegate?.spicyLyricsTargetLanguageName() ?? "English"
 
-        func modeAction(title: String, subtitle: String? = nil, symbol: String, mode: Int) -> UIAction {
-            return UIAction(
+        func sourceAction(title: String, subtitle: String? = nil, symbol: String, source: Int, disabled: Bool = false) -> UIAction {
+            let action = UIAction(
                 title: title,
                 subtitle: subtitle,
                 image: UIImage(systemName: symbol),
-                state: currentMode == mode ? .on : .off
+                attributes: disabled ? [.disabled] : [],
+                state: (!disabled && currentSource == source) ? .on : .off
             ) { [weak self] _ in
-                self?.hostDelegate?.spicyLyricsSetTextDisplayMode(mode)
+                self?.hostDelegate?.spicyLyricsSetTranslationSource(source)
             }
+            return action
         }
 
-        let actions: [UIMenuElement] = [
-            modeAction(title: "Off", symbol: "text.alignleft", mode: 0),
-            modeAction(title: "Romanization", subtitle: doc.hasPronunciation ? "Source pronunciation" : "Offline (local)", symbol: "character.phonetic", mode: 1),
-            modeAction(title: "Translation", subtitle: transSubtitle, symbol: "character.bubble", mode: 2),
-            modeAction(title: "Both", subtitle: "Romanization + Translation", symbol: "text.badge.plus", mode: 3),
-        ]
-        extrasButton?.menu = UIMenu(children: actions)
+        let translationMenu = UIMenu(
+            title: "Translation",
+            options: .displayInline,
+            children: [
+                sourceAction(title: "Off", symbol: "text.alignleft", source: 0),
+                sourceAction(
+                    title: "Source Translation",
+                    subtitle: doc.hasTranslation ? nil : "Unavailable",
+                    symbol: "character.bubble",
+                    source: 1,
+                    disabled: !doc.hasTranslation
+                ),
+                sourceAction(
+                    title: "Gemini Translation",
+                    subtitle: hasGeminiKey ? targetLang : "API key required",
+                    symbol: "sparkles",
+                    source: 2
+                ),
+            ]
+        )
+
+        let romanToggle = UIAction(
+            title: "Romanization",
+            subtitle: doc.hasPronunciation ? "Source" : "Offline (local)",
+            image: UIImage(systemName: "character.phonetic"),
+            state: showRoman ? .on : .off
+        ) { [weak self] _ in
+            self?.hostDelegate?.spicyLyricsTogglePronunciation()
+        }
+        let romanMenu = UIMenu(options: .displayInline, children: [romanToggle])
+
+        extrasButton?.menu = UIMenu(children: [translationMenu, romanMenu])
         extrasButton?.isHidden = false
         setNeedsLayout()
     }
@@ -4250,11 +4493,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             view.applyDynamicVerticalShift(pushY + rippleY)
             scrollView.addSubview(view)
             mountedLines[idx] = view
-            let capturedLineText = doc.lines[idx].plainText
-            view.onTapMeaning = { [weak self] in
-                _ = self?.hostDelegate?.spicyLyricsOpenMeaning(forLineAtIndex: idx, lineText: capturedLineText)
-            }
-            view.setHasMeaning(annotatedLineIndices.contains(idx))
+            applyMeaningUnderline(to: view, atIndex: idx)
             view.applyDepthBlur(radius: depthBlurRadius(forLineIndex: idx), animated: false)
 
             if !isStatic {
@@ -4729,9 +4968,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         if !attributionLabel.isHidden && attributionLabel.frame.contains(pt) {
             return
         }
-        for lv in mountedLines.values {
-            if let btn = lv.meaningIndicatorButton, !btn.isHidden, btn.frame.contains(recognizer.location(in: lv)) {
-                return
+        for (idx, lv) in mountedLines where lv.hasMeaningUnderline {
+            let localPt = recognizer.location(in: lv)
+            if lv.meaningHitRects.contains(where: { $0.contains(localPt) }) {
+                if hostDelegate?.spicyLyricsOpenMeaning(forLineAtIndex: idx, lineText: doc.lines[idx].plainText) == true {
+                    return
+                }
             }
         }
         let halfGap = currentLineGap * 0.5
@@ -4773,11 +5015,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let pt = recognizer.location(in: scrollView)
         if !attributionLabel.isHidden && attributionLabel.frame.contains(pt) {
             return
-        }
-        for lv in mountedLines.values {
-            if let btn = lv.meaningIndicatorButton, !btn.isHidden, btn.frame.contains(recognizer.location(in: lv)) {
-                return
-            }
         }
         let halfGap = currentLineGap * 0.5
         for idx in mountedLines.keys {

@@ -56,12 +56,19 @@ SGModRow *SGLyricsClearMediaCacheRow(void);
 #define SGKeyLyricsGeminiAPIKey @"spotifyglass.lyricsGeminiApiKey"
 #define SGKeyLyricsTargetLanguage @"spotifyglass.lyricsTargetLanguage"
 #define SGKeyLyricsTextDisplayMode @"spotifyglass.lyricsTextDisplayMode"
+#define SGKeyLyricsTranslationSource @"spotifyglass.lyricsTranslationSource"
 
 typedef NS_ENUM(NSInteger, SGLyricsTextDisplayMode) {
     SGLyricsTextDisplayOff = 0,
     SGLyricsTextDisplayRomanization = 1,
     SGLyricsTextDisplayTranslation = 2,
     SGLyricsTextDisplayBoth = 3,
+};
+
+typedef NS_ENUM(NSInteger, SGLyricsTranslationSource) {
+    SGLyricsTranslationSourceOff = 0,
+    SGLyricsTranslationSourceNative = 1,
+    SGLyricsTranslationSourceGemini = 2,
 };
 
 typedef NS_ENUM(NSInteger, SGLyricsRendererMode) {

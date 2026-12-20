@@ -41,12 +41,16 @@
 - (void)spicyLyricsToggleTranslation;
 - (NSInteger)spicyLyricsTextDisplayMode;
 - (void)spicyLyricsSetTextDisplayMode:(NSInteger)mode;
+- (NSInteger)spicyLyricsTranslationSource;
+- (void)spicyLyricsSetTranslationSource:(NSInteger)source;
+- (NSInteger)spicyLyricsMeaningsLevel;
 - (NSString *)spicyLyricsGeminiAPIKey;
 - (NSString *)spicyLyricsTargetLanguageCode;
 - (NSString *)spicyLyricsTargetLanguageName;
 - (NSDictionary<NSString *, NSString *> *)spicyLyricsCachedTranslationsForTrackID:(NSString *)trackID langCode:(NSString *)langCode;
 - (void)spicyLyricsSaveTranslations:(NSDictionary<NSString *, NSString *> *)translations forTrackID:(NSString *)trackID langCode:(NSString *)langCode;
 - (void)spicyLyricsLoadMeaningsForTrackID:(NSString *)trackID completion:(void (^)(NSArray<NSNumber *> *indices))completion;
+- (NSArray<NSString *> *)spicyLyricsMeaningFragmentsForLineAtIndex:(NSInteger)index;
 - (BOOL)spicyLyricsOpenMeaningForLineAtIndex:(NSInteger)index lineText:(NSString *)lineText;
 - (BOOL)spicyLyricsIsPowerThrottled;
 - (BOOL)spicyLyricsIsAppBackgrounded;
@@ -216,6 +220,28 @@
     SGLyricsSetTextDisplayMode(clamped);
 }
 
+- (NSInteger)spicyLyricsTranslationSource {
+    NSInteger raw = SGInt(SGKeyLyricsTranslationSource, -1);
+    if (raw >= SGLyricsTranslationSourceOff && raw <= SGLyricsTranslationSourceGemini) {
+        return raw;
+    }
+    return SGFlag(SGRKeyLyricsTranslation, NO) ? SGLyricsTranslationSourceNative : SGLyricsTranslationSourceOff;
+}
+
+- (void)spicyLyricsSetTranslationSource:(NSInteger)source {
+    SGLyricsTranslationSource clamped = (source >= SGLyricsTranslationSourceOff && source <= SGLyricsTranslationSourceGemini)
+        ? (SGLyricsTranslationSource)source : SGLyricsTranslationSourceOff;
+    SGSetInt(SGKeyLyricsTranslationSource, clamped);
+    SGRSetLyricsTextShown(SGRLyricsTextTranslation, clamped != SGLyricsTranslationSourceOff);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsChoreographyDidChangeNotification object:nil];
+    });
+}
+
+- (NSInteger)spicyLyricsMeaningsLevel {
+    return SGLyricsMeaningsShown();
+}
+
 - (NSString *)spicyLyricsGeminiAPIKey {
     return SGLyricsGeminiAPIKey();
 }
@@ -254,6 +280,10 @@
     }
     NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesForTrack(trackID);
     if (!lines.count) {
+        SGSpicyLyricDocument *doc = SGSpicyDocumentForTrack(trackID);
+        if (doc) lines = SGKaraokeLinesFromSpicyDocument(doc);
+    }
+    if (!lines.count) {
         completion(@[]);
         return;
     }
@@ -266,6 +296,18 @@
         NSArray<NSNumber *> *sorted = [[byLine allKeys] sortedArrayUsingSelector:@selector(compare:)];
         completion(sorted ?: @[]);
     });
+}
+
+- (NSArray<NSString *> *)spicyLyricsMeaningFragmentsForLineAtIndex:(NSInteger)index {
+    NSString *trackID = SGKaraokePlayingTrack();
+    if (!trackID.length || ![trackID isEqualToString:_meaningsTrack]) return @[];
+    NSArray<SGLyricsMeaning *> *list = _meaningsByLine[@(index)];
+    if (!list.count) return @[];
+    NSMutableArray<NSString *> *frags = [NSMutableArray arrayWithCapacity:list.count];
+    for (SGLyricsMeaning *m in list) {
+        if (m.fragment.length) [frags addObject:m.fragment];
+    }
+    return frags;
 }
 
 - (BOOL)spicyLyricsOpenMeaningForLineAtIndex:(NSInteger)index lineText:(NSString *)lineText {
@@ -318,6 +360,10 @@
     }
     if (_askingMeanings) return;
     NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesForTrack(trackID);
+    if (!lines.count) {
+        SGSpicyLyricDocument *doc = SGSpicyDocumentForTrack(trackID);
+        if (doc) lines = SGKaraokeLinesFromSpicyDocument(doc);
+    }
     if (!lines.count) return;
     _askingMeanings = YES;
     _meaningsTrack = [trackID copy];
