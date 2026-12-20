@@ -2550,7 +2550,7 @@ private final class SpicyLineView: UIView {
             btn.tintColor = UIColor(white: 1.0, alpha: 0.62)
             btn.backgroundColor = UIColor(white: 1.0, alpha: 0.12)
             btn.layer.cornerRadius = 11
-            btn.layer.cornerCurve = kCACornerCurveContinuous
+            btn.layer.cornerCurve = .continuous
             btn.clipsToBounds = true
             btn.accessibilityLabel = "Genius annotation"
             btn.addTarget(self, action: #selector(handleMeaningTap), for: .touchUpInside)
