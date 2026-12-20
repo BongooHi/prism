@@ -3303,33 +3303,39 @@ private final class SpicyBreakDotsView: UIView {
     }
 }
 
-// MARK: - Bottom-Left Loading Indicator (Apple Shimmer Sweep + Sequential Dots)
+// MARK: - Unified Shimmer Glow Indicator ("Loading lyrics..." & "Translating...")
 
 private final class SpicyLoadingIndicatorView: UIView {
     private let baseLabel = UILabel()
     private let highlightLabel = UILabel()
     private let shimmerMask = CAGradientLayer()
-    private var dotLayers: [CALayer] = []
+    private let showsPill: Bool
+    private let horizontalPadding: CGFloat
+    private let verticalPadding: CGFloat
     private var animating = false
 
-    private let dotSize: CGFloat = 4.0
-    private let dotGap: CGFloat = 4.5
-    private let textToDotsGap: CGFloat = 6.0
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(text: String = "Loading lyrics...", showsPill: Bool = false) {
+        self.showsPill = showsPill
+        self.horizontalPadding = showsPill ? 12.0 : 0.0
+        self.verticalPadding = showsPill ? 6.0 : 0.0
+        super.init(frame: .zero)
         isUserInteractionEnabled = false
-        backgroundColor = .clear
+        overrideUserInterfaceStyle = .dark
+        backgroundColor = showsPill ? UIColor(white: 1.0, alpha: 0.12) : .clear
+        if showsPill {
+            layer.cornerCurve = .continuous
+            clipsToBounds = true
+        }
 
-        let font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
+        let font = UIFont.systemFont(ofSize: showsPill ? 13.0 : 13.5, weight: .medium)
 
-        baseLabel.text = "Loading lyrics"
+        baseLabel.text = text
         baseLabel.font = font
-        baseLabel.textColor = UIColor(white: 1.0, alpha: 0.44)
+        baseLabel.textColor = UIColor(white: 1.0, alpha: 0.42)
         baseLabel.isUserInteractionEnabled = false
         addSubview(baseLabel)
 
-        highlightLabel.text = "Loading lyrics"
+        highlightLabel.text = text
         highlightLabel.font = font
         highlightLabel.textColor = UIColor(white: 1.0, alpha: 0.96)
         highlightLabel.isUserInteractionEnabled = false
@@ -3350,15 +3356,6 @@ private final class SpicyLoadingIndicatorView: UIView {
         shimmerMask.locations = [-0.5, -0.35, -0.2, -0.05, 0.1]
         highlightLabel.layer.mask = shimmerMask
         addSubview(highlightLabel)
-
-        for _ in 0..<3 {
-            let dot = CALayer()
-            dot.backgroundColor = UIColor(white: 1.0, alpha: 0.85).cgColor
-            dot.cornerRadius = dotSize * 0.5
-            dot.opacity = 0.25
-            layer.addSublayer(dot)
-            dotLayers.append(dot)
-        }
     }
 
     @available(*, unavailable)
@@ -3366,29 +3363,30 @@ private final class SpicyLoadingIndicatorView: UIView {
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let textFit = baseLabel.sizeThatFits(size)
-        let dotsW = CGFloat(dotLayers.count) * dotSize + CGFloat(max(0, dotLayers.count - 1)) * dotGap
-        return CGSize(width: ceil(textFit.width) + textToDotsGap + dotsW + 2.0, height: max(ceil(textFit.height), 18.0))
+        return CGSize(
+            width: ceil(textFit.width) + horizontalPadding * 2.0 + 2.0,
+            height: max(ceil(textFit.height) + verticalPadding * 2.0, showsPill ? 30.0 : 18.0)
+        )
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let textFit = baseLabel.sizeThatFits(bounds.size)
+        if showsPill {
+            layer.cornerRadius = bounds.height * 0.5
+        }
+        let availW = max(0, bounds.width - horizontalPadding * 2.0)
+        let textFit = baseLabel.sizeThatFits(CGSize(width: availW, height: bounds.height))
         let textW = ceil(textFit.width)
         let textH = ceil(textFit.height)
+        let textX = horizontalPadding
         let textY = round((bounds.height - textH) * 0.5)
-        let textFrame = CGRect(x: 0, y: textY, width: textW, height: textH)
+        let textFrame = CGRect(x: textX, y: textY, width: textW, height: textH)
         baseLabel.frame = textFrame
         highlightLabel.frame = textFrame
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shimmerMask.frame = highlightLabel.bounds
-        let dotY = round(textY + textH * 0.56 - dotSize * 0.5)
-        var x = textW + textToDotsGap
-        for dot in dotLayers {
-            dot.frame = CGRect(x: x, y: dotY, width: dotSize, height: dotSize)
-            x += dotSize + dotGap
-        }
         CATransaction.commit()
     }
 
@@ -3397,46 +3395,27 @@ private final class SpicyLoadingIndicatorView: UIView {
         animating = true
         if UIAccessibility.isReduceMotionEnabled {
             highlightLabel.isHidden = true
-            for dot in dotLayers { dot.opacity = 0.55 }
+            baseLabel.textColor = UIColor(white: 1.0, alpha: 0.68)
             return
         }
+        baseLabel.textColor = UIColor(white: 1.0, alpha: 0.42)
         highlightLabel.isHidden = false
 
         let sweep = CABasicAnimation(keyPath: "locations")
-        sweep.fromValue = [-0.5, -0.35, -0.2, -0.05, 0.1]
-        sweep.toValue = [0.9, 1.05, 1.2, 1.35, 1.5]
-        sweep.duration = 1.65
+        sweep.fromValue = [-0.45, -0.30, -0.15, 0.0, 0.15]
+        sweep.toValue = [0.85, 1.0, 1.15, 1.30, 1.45]
+        sweep.duration = 1.45
+        sweep.autoreverses = true
         sweep.repeatCount = .infinity
         sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         sweep.isRemovedOnCompletion = false
         shimmerMask.add(sweep, forKey: "appleShimmerSweep")
-
-        let now = CACurrentMediaTime()
-        for (i, dot) in dotLayers.enumerated() {
-            let fade = CAKeyframeAnimation(keyPath: "opacity")
-            fade.values = [0.22, 0.95, 0.22, 0.22]
-            fade.keyTimes = [0.0, 0.28, 0.60, 1.0]
-            fade.duration = 1.2
-            fade.beginTime = now + Double(i) * 0.2
-            fade.repeatCount = .infinity
-            fade.timingFunctions = [
-                CAMediaTimingFunction(name: .easeInEaseOut),
-                CAMediaTimingFunction(name: .easeInEaseOut),
-                CAMediaTimingFunction(name: .linear),
-            ]
-            fade.isRemovedOnCompletion = false
-            dot.add(fade, forKey: "sequentialDotFade")
-        }
     }
 
     func stopAnimating() {
         guard animating else { return }
         animating = false
         shimmerMask.removeAnimation(forKey: "appleShimmerSweep")
-        for dot in dotLayers {
-            dot.removeAnimation(forKey: "sequentialDotFade")
-            dot.opacity = 0.25
-        }
     }
 }
 
@@ -3450,7 +3429,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let edgeFadeMask = CAGradientLayer()
     private let scrollView = UIScrollView()
     private let attributionLabel = UITextView()
-    private let loadingIndicator = SpicyLoadingIndicatorView()
+    private let loadingIndicator = SpicyLoadingIndicatorView(text: "Loading lyrics...")
+    private let translatingIndicator = SpicyLoadingIndicatorView(text: "Translating...", showsPill: true)
     private let emptyStateLabel = UILabel()
     private let statusToastLabel = UILabel()
     private var toastHideWorkItem: DispatchWorkItem?
@@ -3510,6 +3490,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var activeBreakPushHeight: CGFloat = 0
     private var isShowingLyrics = false
     private var isShowingLoading = false
+    private var isShowingTranslating = false
     private var isShowingEmpty = false
 
     // Smoothed playback clock, ScrollManager (spring + cubic-bezier glide) & RippleScroll per-row stagger
@@ -3585,6 +3566,10 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         loadingIndicator.alpha = 0
         addSubview(loadingIndicator)
 
+        translatingIndicator.isHidden = true
+        translatingIndicator.alpha = 0
+        addSubview(translatingIndicator)
+
         emptyStateLabel.text = "No lyrics available for this track."
         emptyStateLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
         emptyStateLabel.textColor = UIColor(white: 1.0, alpha: 0.56)
@@ -3607,6 +3592,29 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         statusToastLabel.alpha = 0
         statusToastLabel.isUserInteractionEnabled = false
         addSubview(statusToastLabel)
+    }
+
+    private func setTranslatingIndicatorVisible(_ visible: Bool) {
+        guard visible != isShowingTranslating else { return }
+        isShowingTranslating = visible
+        if visible {
+            translatingIndicator.isHidden = false
+            bringSubviewToFront(translatingIndicator)
+            setNeedsLayout()
+            translatingIndicator.startAnimating()
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.translatingIndicator.alpha = 1.0
+            }
+        } else {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+                self.translatingIndicator.alpha = 0.0
+            }, completion: { _ in
+                if !self.isShowingTranslating {
+                    self.translatingIndicator.stopAnimating()
+                    self.translatingIndicator.isHidden = true
+                }
+            })
+        }
     }
 
     private func showStatusToast(_ message: String) {
@@ -3716,6 +3724,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         activeFetchTrackID = nil
         translationTask?.cancel()
         translationTask = nil
+        setTranslatingIndicatorVisible(false)
         if let prev = prevTrackID, !prev.isEmpty, prev != newTrackID {
             hostDelegate?.spicyLyricsCancelFetch(forTrackID: prev)
         }
@@ -3900,9 +3909,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             manualScrollIdleDeadline = 0
             isUserScrolling = false
             loadingIndicator.stopAnimating()
+            translatingIndicator.stopAnimating()
         } else {
             refreshLyricsIfNeeded()
             if isShowingLoading { loadingIndicator.startAnimating() }
+            if isShowingTranslating { translatingIndicator.startAnimating() }
         }
         scheduleDisplayLink()
     }
@@ -3937,6 +3948,29 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
         if let extras = extrasButton, !extras.isHidden {
             extras.frame = CGRect(x: currentMargin, y: bounds.height - 54, width: 42, height: 42)
+            if !translatingIndicator.isHidden {
+                let maxW = max(90, bounds.width - extras.frame.maxX - currentMargin - 12.0)
+                let fit = translatingIndicator.sizeThatFits(CGSize(width: maxW, height: 34))
+                let w = min(maxW, ceil(fit.width))
+                let h = max(30, ceil(fit.height))
+                translatingIndicator.frame = CGRect(
+                    x: extras.frame.maxX + 10.0,
+                    y: round(extras.frame.midY - h * 0.5),
+                    width: w,
+                    height: h
+                )
+            }
+        } else if !translatingIndicator.isHidden {
+            let maxW = max(90, bounds.width - currentMargin * 2.0)
+            let fit = translatingIndicator.sizeThatFits(CGSize(width: maxW, height: 34))
+            let w = min(maxW, ceil(fit.width))
+            let h = max(30, ceil(fit.height))
+            translatingIndicator.frame = CGRect(
+                x: currentMargin,
+                y: round((bounds.height - 54) + (42 - h) * 0.5),
+                width: w,
+                height: h
+            )
         }
 
         if !statusToastLabel.isHidden {
@@ -4290,15 +4324,17 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     private func loadGeminiTranslationsIfNeeded(forTrackID tid: String, document doc: SGSpicyLyricDocument, langCode: String) {
         let key = "\(tid)::\(langCode)"
-        if geminiTranslationsKey == key && !geminiTranslations.isEmpty { return }
-        // Check local persistent cache first.
+        if geminiTranslationsKey == key { return }
+        let lineTexts = doc.lines.map { $0.lead.plainText }
+        // Check local persistent cache first (and drop any legacy duplicate entries).
         if let cached = hostDelegate?.spicyLyricsCachedTranslations(forTrackID: tid, langCode: langCode), !cached.isEmpty {
             var parsed: [Int: String] = [:]
             for (k, v) in cached {
                 if let idx = Int(k) { parsed[idx] = v }
             }
-            if !parsed.isEmpty {
-                geminiTranslations = parsed
+            let cleaned = SGLyricsTranslateHelper.filterDuplicateTranslations(parsed, originalLines: lineTexts)
+            if !cleaned.isEmpty {
+                geminiTranslations = cleaned
                 geminiTranslationsKey = key
                 rebuildDocumentLayout()
                 return
@@ -4311,27 +4347,42 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
         let langName = hostDelegate?.spicyLyricsTargetLanguageName() ?? "English"
         translationTask?.cancel()
-        let lineTexts = doc.lines.map { $0.lead.plainText }
+        setTranslatingIndicatorVisible(true)
         translationTask = Task { [weak self] in
             let fetchedTrackID = tid
             let result = await SGLyricsTranslateHelper.translateBatchWithGemini(
                 lines: lineTexts,
                 targetLanguageName: langName,
+                targetLanguageCode: langCode,
                 apiKey: apiKey
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                await MainActor.run {
+                    if let self, fetchedTrackID == self.currentTrackID {
+                        self.setTranslatingIndicatorVisible(false)
+                    }
+                }
+                return
+            }
             await MainActor.run {
                 guard let self,
                       !Task.isCancelled,
                       fetchedTrackID == self.currentTrackID else { return }
-                if let translated = result.translations, !translated.isEmpty {
-                    var strDict: [String: String] = [:]
-                    for (k, v) in translated { strDict[String(k)] = v }
-                    self.hostDelegate?.spicyLyricsSaveTranslations(strDict, forTrackID: fetchedTrackID, langCode: langCode)
-                    self.geminiTranslations = translated
-                    self.geminiTranslationsKey = key
-                    if self.activeConfig.translationSource == 2 {
-                        self.rebuildDocumentLayout()
+                self.setTranslatingIndicatorVisible(false)
+                if let translated = result.translations {
+                    if !translated.isEmpty {
+                        var strDict: [String: String] = [:]
+                        for (k, v) in translated { strDict[String(k)] = v }
+                        self.hostDelegate?.spicyLyricsSaveTranslations(strDict, forTrackID: fetchedTrackID, langCode: langCode)
+                        self.geminiTranslations = translated
+                        self.geminiTranslationsKey = key
+                        if self.activeConfig.translationSource == 2 {
+                            self.rebuildDocumentLayout()
+                        }
+                    } else {
+                        self.geminiTranslations = [:]
+                        self.geminiTranslationsKey = key
+                        self.showStatusToast("Already in \(langName)")
                     }
                 } else if let err = result.errorMessage, !err.isEmpty {
                     self.showStatusToast(err)

@@ -5,6 +5,8 @@
 
 // Whose annotations show, as SGLyricsMeaningsLevel; unset is off.
 #define SGKeyLyricsMeanings @"spotifyglass.lyricsMeanings"
+// Optional official Genius API bearer token (uses api.genius.com).
+#define SGKeyLyricsGeniusToken @"spotifyglass.lyricsGeniusToken"
 
 typedef NS_ENUM(NSInteger, SGLyricsMeaningsLevel) {
     SGLyricsMeaningsOff = 0,
@@ -28,8 +30,13 @@ typedef NS_ENUM(NSUInteger, SGLyricsMeaningAuthor) {
 @end
 
 SGLyricsMeaningsLevel SGLyricsMeaningsShown(void);
+NSString *SGLyricsGeniusToken(void);
+void SGSetLyricsGeniusToken(NSString *token);
+NSString *SGLyricsMeaningsLastStatus(void);
 @class SGModRow;
 SGModRow *SGLyricsMeaningsRow(void);
+SGModRow *SGLyricsGeniusTokenRow(void);
+SGModRow *SGLyricsMeaningsStatusRow(void);
 
 // The meanings of the lines by index into `lines`, on the main queue: empty when Genius has none for
 // the song or it could not be told apart, never called while the setting is off. Genius is asked once

@@ -1,15 +1,70 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGPageStyle.h"
 #import "Headers/SPTPlayer.h"
 #import "Meanings.h"
 
-static NSString *const kSearch = @"https://genius.com/api/search/song";
-static NSString *const kSearchMulti = @"https://genius.com/api/search/multi";
-static NSString *const kReferents = @"https://genius.com/api/referents";
+static NSString *const kOfficialSearch = @"https://api.genius.com/search";
+static NSString *const kOfficialReferents = @"https://api.genius.com/referents";
+static NSString *const kWebSearch = @"https://genius.com/api/search/song";
+static NSString *const kWebSearchMulti = @"https://genius.com/api/search/multi";
+static NSString *const kWebReferents = @"https://genius.com/api/referents";
 static const NSUInteger kMostPages = 5, kPerPage = 50;
 // Shorter than this, a fragment found inside a line is more likely a common phrase than the line.
 static const NSUInteger kLeastContained = 6;
 static const double kLeastShared = 0.65;
+
+static NSString *sg_lastStatusSummary = nil;
+static NSString *sg_lastStatusDetail = nil;
+
+static void setLastStatus(NSString *summary, NSString *detail) {
+    sg_lastStatusSummary = [summary copy];
+    sg_lastStatusDetail = [detail copy];
+}
+
+NSString *SGLyricsMeaningsLastStatus(void) {
+    return sg_lastStatusDetail.length ? sg_lastStatusDetail : @"No fetch yet.";
+}
+
+NSString *SGLyricsGeniusToken(void) {
+    NSString *raw = [NSUserDefaults.standardUserDefaults stringForKey:SGKeyLyricsGeniusToken];
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return trimmed.length ? trimmed : nil;
+}
+
+void SGSetLyricsGeniusToken(NSString *token) {
+    NSString *trimmed = [token stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length) [NSUserDefaults.standardUserDefaults setObject:trimmed forKey:SGKeyLyricsGeniusToken];
+    else [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyLyricsGeniusToken];
+    SGLyricsMeaningsClearCache();
+}
+
+static void promptGeniusToken(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Genius API Token"
+        message:@"Optional client access token from genius.com/api-clients. When set, Prism queries the official api.genius.com endpoint directly with Bearer authentication."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Client Access Token";
+        tf.text = SGLyricsGeniusToken() ?: @"";
+        tf.secureTextEntry = YES;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        SGSetLyricsGeniusToken(alert.textFields.firstObject.text);
+    }]];
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
+
+static void showMeaningsStatusAlert(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Last fetch status"
+        message:SGLyricsMeaningsLastStatus()
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
 
 @implementation SGLyricsMeaning
 @end
@@ -22,8 +77,24 @@ SGLyricsMeaningsLevel SGLyricsMeaningsShown(void) {
 SGModRow *SGLyricsMeaningsRow(void) {
     SGModRow *row = SGChoiceRow(@"Line meanings", nil, SGKeyLyricsMeanings,
                                 @[@"Off", @"From the artist", @"Artist and editors", @"Everyone"], SGLyricsMeaningsOff);
-    row.choiceFooter = @"Explanations from Genius. Tap the bubble after a line, or hold the line.";
+    row.choiceFooter = @"Explanations from Genius. Tap an underlined phrase, or hold the line.";
     return row;
+}
+
+SGModRow *SGLyricsGeniusTokenRow(void) {
+    SGModRow *row = SGStatActionRow(@"Genius API token",
+                                    @"Optional · uses official api.genius.com",
+                                    ^NSString *{ return SGLyricsGeniusToken().length ? @"Configured" : @"Not set"; },
+                                    ^{ promptGeniusToken(); });
+    return SGWithSymbol(row, @"key.fill");
+}
+
+SGModRow *SGLyricsMeaningsStatusRow(void) {
+    SGModRow *row = SGStatActionRow(@"Last fetch status",
+                                    @"Tap for details",
+                                    ^NSString *{ return sg_lastStatusSummary.length ? sg_lastStatusSummary : @"None"; },
+                                    ^{ showMeaningsStatusAlert(); });
+    return SGWithSymbol(row, @"info.circle");
 }
 
 #pragma mark - text
@@ -102,7 +173,11 @@ static NSArray<NSString *> *fragmentLines(NSString *fragment) {
 
 #pragma mark - Genius
 
-static NSDictionary<NSString *, NSString *> *headers(void) {
+static NSDictionary<NSString *, NSString *> *headersForToken(NSString *token) {
+    if (token.length) {
+        return @{@"Authorization": [NSString stringWithFormat:@"Bearer %@", token],
+                 @"Accept": @"application/json"};
+    }
     return @{@"User-Agent": @"Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1",
              @"Accept": @"application/json",
              @"Accept-Language": @"en-US,en;q=0.9",
@@ -111,7 +186,10 @@ static NSDictionary<NSString *, NSString *> *headers(void) {
 
 static const NSTimeInterval kMeaningsDiskCacheTTL = 7 * 24 * 60 * 60;
 
-static void getJSON(NSString *base, NSDictionary<NSString *, NSString *> *query, void (^done)(NSDictionary *response)) {
+static void getJSON(NSString *base,
+                    NSDictionary<NSString *, NSString *> *query,
+                    NSString *token,
+                    void (^done)(NSDictionary *response, NSInteger status, NSError *error)) {
     NSURLComponents *url = [NSURLComponents componentsWithString:base];
     NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray array];
     [query enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
@@ -125,19 +203,19 @@ static void getJSON(NSString *base, NSDictionary<NSString *, NSString *> *query,
             id root = [NSJSONSerialization JSONObjectWithData:cached options:0 error:nil];
             id response = [root isKindOfClass:NSDictionary.class] ? root[@"response"] : nil;
             if ([response isKindOfClass:NSDictionary.class]) {
-                dispatch_async(dispatch_get_main_queue(), ^{ done(response); });
+                dispatch_async(dispatch_get_main_queue(), ^{ done(response, 200, nil); });
                 return;
             }
         }
     }
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:10];
-    [headers() enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
+    [headersForToken(token) enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
         [request setValue:value forHTTPHeaderField:name];
     }];
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *reply, NSError *error) {
         NSInteger status = [reply isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)reply).statusCode : 0;
-        id root = !error && status < 400 && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        id root = !error && status >= 200 && status < 400 && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         id response = [root isKindOfClass:NSDictionary.class] ? root[@"response"] : nil;
         if (![response isKindOfClass:NSDictionary.class]) {
             SGLog(@"meanings: %@ answered %ld, error %@", url.path, (long)status, error);
@@ -145,7 +223,7 @@ static void getJSON(NSString *base, NSDictionary<NSString *, NSString *> *query,
         } else if (cacheKey.length && data.length) {
             SGCacheWriteData(@"meanings-http", cacheKey, data);
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(response); });
+        dispatch_async(dispatch_get_main_queue(), ^{ done(response, status, error); });
     }] resume];
 }
 
@@ -268,13 +346,26 @@ static void addMeanings(NSDictionary *response, NSMutableArray<SGLyricsMeaning *
     }
 }
 
-static void fetchReferents(NSNumber *song, NSUInteger page, NSMutableArray<SGLyricsMeaning *> *into, void (^done)(void)) {
-    getJSON(kReferents, @{@"song_id": song.stringValue, @"text_format": @"plain",
-                          @"per_page": @(kPerPage).stringValue, @"page": @(page).stringValue}, ^(NSDictionary *response) {
+static void fetchReferents(NSNumber *song,
+                           NSUInteger page,
+                           NSString *referentsURL,
+                           NSString *token,
+                           NSMutableArray<SGLyricsMeaning *> *into,
+                           void (^done)(NSInteger lastStatus, NSError *lastError)) {
+    getJSON(referentsURL, @{@"song_id": song.stringValue, @"text_format": @"plain",
+                            @"per_page": @(kPerPage).stringValue, @"page": @(page).stringValue},
+            token, ^(NSDictionary *response, NSInteger status, NSError *error) {
+        if (!response) {
+            done(status, error);
+            return;
+        }
         addMeanings(response, into);
         id next = response[@"next_page"];
-        if ([next isKindOfClass:NSNumber.class] && page < kMostPages) fetchReferents(song, page + 1, into, done);
-        else done();
+        if ([next isKindOfClass:NSNumber.class] && page < kMostPages) {
+            fetchReferents(song, page + 1, referentsURL, token, into, done);
+        } else {
+            done(status, error);
+        }
     });
 }
 
@@ -354,12 +445,20 @@ static void meaningsOf(NSString *trackID, void (^done)(NSArray<SGLyricsMeaning *
     }
     NSArray<SGLyricsMeaning *> *known = [sg_meanings objectForKey:trackID];
     if (known) {
+        SPTPlayerTrack *cachedTrack = SGKaraokeTrackFor(trackID);
+        NSString *tName = cachedTrack.trackTitle.length ? cachedTrack.trackTitle : trackID;
+        setLastStatus([NSString stringWithFormat:@"%lu cached", (unsigned long)known.count],
+                      [NSString stringWithFormat:@"%@ — %lu annotations (memory cache)", tName, (unsigned long)known.count]);
         done(known);
         return;
     }
     NSArray<SGLyricsMeaning *> *fromDisk = loadParsedMeaningsFromDisk(trackID);
     if (fromDisk) {
         [sg_meanings setObject:fromDisk forKey:trackID];
+        SPTPlayerTrack *cachedTrack = SGKaraokeTrackFor(trackID);
+        NSString *tName = cachedTrack.trackTitle.length ? cachedTrack.trackTitle : trackID;
+        setLastStatus([NSString stringWithFormat:@"%lu cached", (unsigned long)fromDisk.count],
+                      [NSString stringWithFormat:@"%@ — %lu annotations (disk cache)", tName, (unsigned long)fromDisk.count]);
         done(fromDisk);
         return;
     }
@@ -373,31 +472,77 @@ static void meaningsOf(NSString *trackID, void (^done)(NSArray<SGLyricsMeaning *
     NSString *title = track.trackTitle, *artist = track.artistName;
     // Not kept: the player may name the track later.
     if (!title.length || !artist.length) {
+        setLastStatus(@"No metadata", @"Track title or artist unavailable when fetching Genius meanings.");
         answer(trackID, @[], NO);
         return;
     }
+
+    NSString *token = SGLyricsGeniusToken();
+    BOOL useOfficial = token.length > 0;
+    NSString *searchURL = useOfficial ? kOfficialSearch : kWebSearch;
+    NSString *referentsURL = useOfficial ? kOfficialReferents : kWebReferents;
+    NSString *endpointLabel = useOfficial ? @"api.genius.com" : @"genius.com/api";
+
     NSString *q = [NSString stringWithFormat:@"%@ %@", bareTitle(title), primaryArtistName(artist)];
+    void (^reportFailure)(NSInteger, NSError *) = ^(NSInteger status, NSError *error) {
+        if (status == 403 && !useOfficial) {
+            setLastStatus(@"HTTP 403",
+                          [NSString stringWithFormat:@"%@ — HTTP 403 from %@. Add an optional Genius API token above to use api.genius.com directly.", title, endpointLabel]);
+        } else if (status == 401 && useOfficial) {
+            setLastStatus(@"HTTP 401",
+                          [NSString stringWithFormat:@"%@ — HTTP 401 from %@. Check your Genius API token.", title, endpointLabel]);
+        } else if (status > 0) {
+            setLastStatus([NSString stringWithFormat:@"HTTP %ld", (long)status],
+                          [NSString stringWithFormat:@"%@ — HTTP %ld from %@", title, (long)status, endpointLabel]);
+        } else if (error) {
+            setLastStatus(@"Error",
+                          [NSString stringWithFormat:@"%@ — %@ (%@)", title, error.localizedDescription ?: @"request failed", endpointLabel]);
+        } else {
+            setLastStatus(@"No match",
+                          [NSString stringWithFormat:@"%@ — No matching Genius song found (%@)", title, endpointLabel]);
+        }
+    };
+
     void (^handleFoundSong)(NSNumber *) = ^(NSNumber *song) {
         NSMutableArray<SGLyricsMeaning *> *meanings = [NSMutableArray array];
-        fetchReferents(song, 1, meanings, ^{
-            SGLog(@"meanings: Genius song %@ for %@ has %lu annotations", song, title, (unsigned long)meanings.count);
+        fetchReferents(song, 1, referentsURL, token, meanings, ^(NSInteger refStatus, NSError *refError) {
+            SGLog(@"meanings: Genius song %@ for %@ has %lu annotations (%@)", song, title, (unsigned long)meanings.count, endpointLabel);
+            if (meanings.count > 0) {
+                setLastStatus([NSString stringWithFormat:@"%lu found", (unsigned long)meanings.count],
+                              [NSString stringWithFormat:@"%@ — %lu annotations via %@", title, (unsigned long)meanings.count, endpointLabel]);
+            } else if (refStatus >= 400 || refError) {
+                reportFailure(refStatus, refError);
+            } else {
+                setLastStatus(@"0 annotations",
+                              [NSString stringWithFormat:@"%@ — Matched song #%@ via %@, 0 annotations", title, song, endpointLabel]);
+            }
             answer(trackID, meanings, meanings.count > 0);
         });
     };
-    getJSON(kSearch, @{@"q": q, @"per_page": @"10"}, ^(NSDictionary *response) {
-        NSNumber *song = songIn(response, title, artist);
+
+    getJSON(searchURL, @{@"q": q, @"per_page": @"10"}, token, ^(NSDictionary *response, NSInteger status, NSError *error) {
+        NSNumber *song = response ? songIn(response, title, artist) : nil;
         if (song) {
             handleFoundSong(song);
             return;
         }
+        if (useOfficial) {
+            if (!response) reportFailure(status, error);
+            else reportFailure(0, nil);
+            SGLog(@"meanings: no Genius song for %@ by %@ (%@, status %ld)", title, artist, endpointLabel, (long)status);
+            answer(trackID, @[], NO);
+            return;
+        }
         // Fallback to /api/search/multi in case /api/search/song missed or was empty.
-        getJSON(kSearchMulti, @{@"q": q}, ^(NSDictionary *multiResponse) {
-            NSNumber *multiSong = songIn(multiResponse, title, artist);
+        getJSON(kWebSearchMulti, @{@"q": q}, nil, ^(NSDictionary *multiResponse, NSInteger multiStatus, NSError *multiError) {
+            NSNumber *multiSong = multiResponse ? songIn(multiResponse, title, artist) : nil;
             if (multiSong) {
                 handleFoundSong(multiSong);
                 return;
             }
-            SGLog(@"meanings: no Genius song for %@ by %@", title, artist);
+            if (!multiResponse) reportFailure(multiStatus ?: status, multiError ?: error);
+            else reportFailure(0, nil);
+            SGLog(@"meanings: no Genius song for %@ by %@ (status %ld)", title, artist, (long)(multiStatus ?: status));
             answer(trackID, @[], NO);
         });
     });

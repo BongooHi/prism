@@ -102,8 +102,12 @@ static UIViewController *lyricsPage(void) {
             SGLyricsTranslationLanguageRow(),
             SGLyricsTargetLanguageRow(),
             SGLyricsGeminiAPIKeyRow(),
-            SGLyricsMeaningsRow(),
         ])];
+        [sections addObject:SGNotedSection(@"Line meanings", @[
+            SGLyricsMeaningsRow(),
+            SGLyricsGeniusTokenRow(),
+            SGLyricsMeaningsStatusRow(),
+        ], @"Tap an underlined phrase, or hold the line. Optional Genius API token uses the official api.genius.com endpoint directly.")];
     }
     [sections addObject:SGSection(nil, more)];
     [sections addObject:SGSection(nil, @[SGLyricsClearCacheRow(), SGLyricsClearMediaCacheRow()])];

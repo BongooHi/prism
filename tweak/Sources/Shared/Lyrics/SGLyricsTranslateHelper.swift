@@ -4,6 +4,7 @@
 
 import Foundation
 import CoreFoundation
+import NaturalLanguage
 
 internal struct SGGeminiTranslationResult {
     let translations: [Int: String]?
@@ -293,6 +294,7 @@ internal enum SGLyricsTranslateHelper {
 
     /// Applies batched translations by line index. When `overrideExisting` is true (explicit
     /// Gemini Translation mode), Gemini's translation replaces the source translation for display.
+    /// Any translation that is empty or identical to the original line (after normalization) is dropped.
     static func applyTranslations(
         _ translations: [Int: String],
         to document: SGSpicyLyricDocument,
@@ -304,8 +306,9 @@ internal enum SGLyricsTranslateHelper {
             if !overrideExisting, let existing = line.lead.translation, !existing.isEmpty {
                 return line
             }
-            guard let translated = translations[idx]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !translated.isEmpty else {
+            guard let rawTranslated = translations[idx]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawTranslated.isEmpty,
+                  !isSameNormalizedText(rawTranslated, line.lead.plainText) else {
                 return line
             }
             changed = true
@@ -316,7 +319,7 @@ internal enum SGLyricsTranslateHelper {
                 isBackground: line.lead.isBackground,
                 romanizedSyllables: line.lead.romanizedSyllables,
                 romanizedPlain: line.lead.romanizedPlain,
-                translation: translated
+                translation: rawTranslated
             )
             return SGSpicyLyricLine(
                 startTimeMs: line.startTimeMs,
@@ -354,11 +357,183 @@ internal enum SGLyricsTranslateHelper {
         )
     }
 
+    // MARK: - Language Detection & Duplicate Filtering
+
+    private static let latinTargetCodes: Set<String> = [
+        "en", "es", "fr", "de", "pt", "it", "nl", "pl", "tr", "vi",
+        "id", "sv", "no", "nb", "nn", "da", "fi", "ro", "cs", "hu",
+        "tl", "ms", "ca", "hr", "sk", "sl", "et", "lv", "lt"
+    ]
+
+    static func normalizeForComparison(_ text: String) -> String {
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        var out = ""
+        out.reserveCapacity(folded.count)
+        for scalar in folded.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    static func isSameNormalizedText(_ a: String, _ b: String) -> Bool {
+        let na = normalizeForComparison(a)
+        let nb = normalizeForComparison(b)
+        if na.isEmpty || nb.isEmpty { return na == nb }
+        return na == nb
+    }
+
+    private static func baseLanguageCode(for code: String) -> String {
+        let lower = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let dash = lower.firstIndex(of: "-") {
+            return String(lower[..<dash])
+        }
+        if let under = lower.firstIndex(of: "_") {
+            return String(lower[..<under])
+        }
+        return lower
+    }
+
+    private static func hasNonLatinLetters(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x0370...0x03FF).contains(v) // Greek
+                || (0x0400...0x052F).contains(v) // Cyrillic
+                || (0x0590...0x05FF).contains(v) // Hebrew
+                || (0x0600...0x06FF).contains(v) // Arabic
+                || (0x0900...0x0D7F).contains(v) // Indic (Devanagari, etc.)
+                || (0x0E00...0x0EFF).contains(v) // Thai / Lao
+                || (0x1100...0x11FF).contains(v) // Hangul Jamo
+                || (0x3040...0x30FF).contains(v) // Hiragana / Katakana
+                || (0x3130...0x318F).contains(v) // Hangul Compat
+                || (0x3400...0x4DBF).contains(v) // CJK Ext A
+                || (0x4E00...0x9FFF).contains(v) // CJK Unified
+                || (0xAC00...0xD7AF).contains(v) // Hangul Syllables
+                || (0xF900...0xFAFF).contains(v) // CJK Compat
+                || (0x20000...0x2A6DF).contains(v) { // CJK Ext B
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hasMultiLetterLatinWord(_ text: String) -> Bool {
+        var run = 0
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x0041...0x005A).contains(v) || (0x0061...0x007A).contains(v) || (0x00C0...0x024F).contains(v) {
+                run += 1
+                if run >= 2 { return true }
+            } else {
+                run = 0
+            }
+        }
+        return false
+    }
+
+    private static func hasTargetScriptMismatch(_ text: String, targetBase: String) -> Bool {
+        if latinTargetCodes.contains(targetBase) {
+            return hasNonLatinLetters(text)
+        }
+        switch targetBase {
+        case "ja":
+            if hasMultiLetterLatinWord(text) { return true }
+            for scalar in text.unicodeScalars {
+                let v = scalar.value
+                if (0xAC00...0xD7AF).contains(v) || (0x0400...0x052F).contains(v) || (0x0600...0x06FF).contains(v) || (0x0E00...0x0EFF).contains(v) {
+                    return true
+                }
+            }
+            return false
+        case "zh":
+            if hasMultiLetterLatinWord(text) { return true }
+            for scalar in text.unicodeScalars {
+                let v = scalar.value
+                if (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v) || (0x0400...0x052F).contains(v) || (0x0600...0x06FF).contains(v) {
+                    return true
+                }
+            }
+            return false
+        case "ko":
+            if hasMultiLetterLatinWord(text) { return true }
+            for scalar in text.unicodeScalars {
+                let v = scalar.value
+                if (0x3040...0x30FF).contains(v) || (0x4E00...0x9FFF).contains(v) || (0x0400...0x052F).contains(v) || (0x0600...0x06FF).contains(v) {
+                    return true
+                }
+            }
+            return false
+        case "ru", "uk":
+            if hasMultiLetterLatinWord(text) { return true }
+            return text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) || (0xAC00...0xD7AF).contains($0.value) }
+        default:
+            return hasMultiLetterLatinWord(text)
+        }
+    }
+
+    static func lineNeedsTranslation(_ rawLine: String, targetLanguageCode: String) -> Bool {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let letterCount = trimmed.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
+        guard letterCount > 0 else { return false }
+
+        let targetBase = baseLanguageCode(for: targetLanguageCode)
+        // Fast, deterministic script check handles Japanese/Chinese/Korean/Cyrillic/Arabic/etc. and mixed lines.
+        if hasTargetScriptMismatch(trimmed, targetBase: targetBase) {
+            return true
+        }
+
+        // For same-script lines (e.g., Spanish/French vs English), use NLLanguageRecognizer.
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(trimmed)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 3)
+        guard let top = hypotheses.max(by: { $0.value < $1.value }) else {
+            return false
+        }
+
+        let targetIsMatched: (NLLanguage) -> Bool = { lang in
+            let code = baseLanguageCode(for: lang.rawValue)
+            if targetBase == "zh" { return code == "zh" }
+            return code == targetBase
+        }
+
+        // Very short lines are noisy for statistical detection — require higher confidence.
+        let wordCount = trimmed.split(whereSeparator: { $0.isWhitespace }).count
+        let isShort = (wordCount <= 2 || letterCount < 10)
+        if !targetIsMatched(top.key) {
+            let threshold = isShort ? 0.65 : 0.42
+            return top.value >= threshold
+        }
+        // Check for mixed-language same-script lines (e.g., "I want you te quiero").
+        if !isShort {
+            for (lang, prob) in hypotheses where !targetIsMatched(lang) {
+                if prob >= 0.28 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func filterDuplicateTranslations(_ translations: [Int: String], originalLines: [String]) -> [Int: String] {
+        var filtered: [Int: String] = [:]
+        for (idx, rawTrans) in translations {
+            guard idx >= 0, idx < originalLines.count else { continue }
+            let trimmed = rawTrans.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if isSameNormalizedText(trimmed, originalLines[idx]) { continue }
+            filtered[idx] = trimmed
+        }
+        return filtered
+    }
+
     // MARK: - Single-Batch Gemini Translation (Standard generateContent Endpoint)
 
     static func translateBatchWithGemini(
         lines: [String],
         targetLanguageName: String,
+        targetLanguageCode: String = "en",
         apiKey: String
     ) async -> SGGeminiTranslationResult {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -368,12 +543,18 @@ internal enum SGLyricsTranslateHelper {
         guard !lines.isEmpty else {
             return SGGeminiTranslationResult(translations: nil, errorMessage: "No lyrics to translate")
         }
+
+        let targetIndices = lines.indices.filter { lineNeedsTranslation(lines[$0], targetLanguageCode: targetLanguageCode) }
+        if targetIndices.isEmpty {
+            return SGGeminiTranslationResult(translations: [:], errorMessage: nil)
+        }
+
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent") else {
             return SGGeminiTranslationResult(translations: nil, errorMessage: "Invalid Gemini endpoint")
         }
 
-        let indexedInput: [[String: Any]] = lines.enumerated().map { idx, text in
-            ["i": idx, "t": text]
+        let indexedInput: [[String: Any]] = targetIndices.map { idx in
+            ["i": idx, "t": lines[idx]]
         }
         guard let inputData = try? JSONSerialization.data(withJSONObject: indexedInput, options: []),
               let inputJSON = String(data: inputData, encoding: .utf8) else {
@@ -382,9 +563,10 @@ internal enum SGLyricsTranslateHelper {
 
         let prompt = """
             Translate each song lyric line below into natural, poetic \(targetLanguageName). \
-            Preserve exact line indices "i". If a line is already in \(targetLanguageName) or is empty/punctuation, return it unchanged. \
-            Respond ONLY with a valid JSON object mapping string line indices to translated strings (no markdown fences, no commentary). \
-            Example: {"0":"...","1":"..."}
+            Preserve exact line indices "i". ONLY translate lines that are in another language or contain foreign phrases mixed in. \
+            Return null or "" for any line that is already entirely in \(targetLanguageName), empty, or only punctuation/vocals. \
+            Respond ONLY with a valid JSON object mapping string line indices to translated strings or null (no markdown fences, no commentary). \
+            Example: {"0":"...","1":null}
             Lines: \(inputJSON)
             """
 
@@ -435,10 +617,11 @@ internal enum SGLyricsTranslateHelper {
             guard let rawText = extractResponseText(from: data) else {
                 return SGGeminiTranslationResult(translations: nil, errorMessage: "Gemini returned empty text")
             }
-            guard let parsed = parseTranslationJSON(rawText), !parsed.isEmpty else {
+            guard let parsed = parseTranslationJSON(rawText) else {
                 return SGGeminiTranslationResult(translations: nil, errorMessage: "Could not parse Gemini translation")
             }
-            return SGGeminiTranslationResult(translations: parsed, errorMessage: nil)
+            let filtered = filterDuplicateTranslations(parsed, originalLines: lines)
+            return SGGeminiTranslationResult(translations: filtered, errorMessage: nil)
         } catch {
             if Task.isCancelled {
                 return SGGeminiTranslationResult(translations: nil, errorMessage: nil)
@@ -493,10 +676,14 @@ internal enum SGLyricsTranslateHelper {
                let dict = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
                 var result: [Int: String] = [:]
                 for (k, v) in dict {
-                    guard let idx = Int(k), let str = v as? String else { continue }
-                    result[idx] = str
+                    guard let idx = Int(k) else { continue }
+                    if let str = v as? String {
+                        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { result[idx] = trimmed }
+                    }
+                    // NSNull / empty string means "already in target language" — intentionally omitted.
                 }
-                if !result.isEmpty { return result }
+                return result
             }
         }
         if let arrStart = cleaned.firstIndex(of: "["), let arrEnd = cleaned.lastIndex(of: "]"), arrStart < arrEnd {
@@ -506,10 +693,11 @@ internal enum SGLyricsTranslateHelper {
                 var result: [Int: String] = [:]
                 for item in arr {
                     if let idx = item["i"] as? Int, let str = item["t"] as? String {
-                        result[idx] = str
+                        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { result[idx] = trimmed }
                     }
                 }
-                if !result.isEmpty { return result }
+                return result
             }
         }
         return nil
