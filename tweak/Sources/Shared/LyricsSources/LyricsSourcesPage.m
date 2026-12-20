@@ -83,7 +83,7 @@ typedef NS_ENUM(NSInteger, SGSourcesTableSection) {
         tf.placeholder = @"sl_pk_...";
         tf.text = SGSpicyDeveloperAPIKey() ?: @"";
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        tf.autocapitalizationType = UITextAutocorrectionTypeNone;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];

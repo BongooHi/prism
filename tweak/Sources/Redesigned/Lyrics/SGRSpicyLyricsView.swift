@@ -4248,7 +4248,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         guard intensity > 0.01,
               !isUserScrolling,
               !lastKnownThrottled,
-              (renderedDocument ?? currentDocument)?.syncType != .none,
+              (renderedDocument ?? currentDocument)?.syncType != SGSpicySyncType.none,
               focusLineIndex >= 0 else {
             return 0.0
         }
