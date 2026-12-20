@@ -87,3 +87,4 @@ void SGRPlayerRefreshFooterTint(void);
 #define SGRKeyPlayerHeaderShowLyrics @"spotifyglass.redesign.player.header.showLyrics"
 #define SGRKeyPlayerHeaderShowQueue  @"spotifyglass.redesign.player.header.showQueue"
 #define SGRKeyHideShuffleRepeat      @"spotifyglass.redesign.player.hideShuffleRepeat"
+#define SGRKeyPlayerLikeStarStyle    @"spotifyglass.redesign.player.likeStarStyle"

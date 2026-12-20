@@ -33,11 +33,11 @@
 #import "Player.h"
 #import "PlayerQueue.h"
 
-static const CGFloat kThumbSide = 58;          // crisp 58x58 Apple Music cover aligned flush with 2-line title stack
-static const CGFloat kThumbCorner = 11;        // 11pt continuous corner radius at 58x58
+static const CGFloat kThumbSide = 66;          // Apple Music lyrics header artwork proportions
+static const CGFloat kThumbCorner = 12;        // proportional continuous corner radius at 66x66
 static const CGFloat kTitleLeading = 18;       // standard 18pt left margin when inline lyrics/artwork are off
-static const CGFloat kThumbTop = 2;            // tight below the top grabber / status bar
-static const CGFloat kLyricsTop = 14;          // between the title row and the first line
+static const CGFloat kThumbTop = 6;            // comfortable spacing under the top area
+static const CGFloat kLyricsTop = 26;          // generous breathing room between header and scrolling lyrics
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
 // The lines are a surface arriving, not something moving: they come up from just under full size as the
 // room for them opens, and go at once when it closes. An exit the eye waits through reads as a stall.
@@ -191,8 +191,8 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     CGFloat leading = kTitleLeading;
     CGFloat safeTop = host.window.safeAreaInsets.top > 0 ? host.window.safeAreaInsets.top : host.safeAreaInsets.top;
     if (safeTop < 20) safeTop = 44;
-    // Push the compact header higher under the status bar / grabber for extra lyrics room.
-    CGFloat compactTop = safeTop + 16.0;
+    // Balanced breathing room below the top grabber handle without crowding the status bar.
+    CGFloat compactTop = safeTop + 26.0;
     CGFloat thumbY = round(MIN(CGRectGetMinY(area) + kThumbTop, compactTop));
     l.cover = cover;
     l.thumb = CGRectMake(leading, thumbY, kThumbSide, kThumbSide);

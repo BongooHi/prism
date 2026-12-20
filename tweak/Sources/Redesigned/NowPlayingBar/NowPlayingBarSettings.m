@@ -24,6 +24,8 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
 
     SGModRow *hideSR = SGWithSymbol(SGOptionRow(@"Hide Shuffle & Repeat", @"Spread Previous, Play/Pause, and Next wider apart", SGRKeyHideShuffleRepeat), @"shuffle");
     hideSR.changed = ^(__unused BOOL on) { SGRPlayerRefreshControlsLayout(); };
+    SGModRow *likeStar = SGWithSymbol(SGOptionRow(@"Apple Music star Like button", @"Show a white star instead of the Like/Checkmark button", SGRKeyPlayerLikeStarStyle), @"star.fill");
+    likeStar.changed = ^(__unused BOOL on) { SGRPlayerRefreshHeaderLayout(); };
 
     return [[SGModPage alloc] initWithTitle:@"Now playing" intro:SGRestartNote sections:@[
         SGSection(@"Design & Layout", @[
@@ -34,6 +36,7 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
             hdrMore,
             hdrLyrics,
             hdrQueue,
+            likeStar,
         ], @"Changes to header action buttons apply immediately."),
         SGRFluidMotionSection(YES),
         SGSection(@"Now Playing Controls", @[

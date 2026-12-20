@@ -107,7 +107,7 @@ static UIViewController *lyricsPage(void) {
             SGLyricsMeaningsRow(),
             SGLyricsGeniusTokenRow(),
             SGLyricsMeaningsStatusRow(),
-        ], @"Tap an underlined phrase, or hold the line. Optional Genius API token uses the official api.genius.com endpoint directly.")];
+        ], @"Hold an underlined line to view. Optional Genius API token uses the official api.genius.com endpoint directly.")];
     }
     [sections addObject:SGSection(nil, more)];
     [sections addObject:SGSection(nil, @[SGLyricsClearCacheRow(), SGLyricsClearMediaCacheRow()])];

@@ -2695,10 +2695,10 @@ private final class SpicyLineView: UIView {
         } else {
             let created = CAShapeLayer()
             created.fillColor = nil
-            created.strokeColor = UIColor(white: 1.0, alpha: 0.45).cgColor
-            created.lineWidth = 1.25
+            created.strokeColor = UIColor(white: 1.0, alpha: 0.48).cgColor
+            created.lineWidth = 2.4
             created.lineCap = .round
-            created.lineDashPattern = [2.5, 3.5]
+            created.lineDashPattern = [0.1, 8.0]
             layer.addSublayer(created)
             meaningUnderlineLayer = created
             shape = created
@@ -3434,6 +3434,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let emptyStateLabel = UILabel()
     private let statusToastLabel = UILabel()
     private var toastHideWorkItem: DispatchWorkItem?
+    private var extrasGlassView: UIVisualEffectView?
     private var extrasButton: UIButton?
     private var breakDotsView: SpicyBreakDotsView?
 
@@ -3949,7 +3950,13 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         )
 
         if let extras = extrasButton, !extras.isHidden {
-            extras.frame = CGRect(x: currentMargin, y: bounds.height - 54, width: 42, height: 42)
+            let btnFrame = CGRect(x: currentMargin, y: bounds.height - 54, width: 42, height: 42)
+            extras.frame = btnFrame
+            if let glass = extrasGlassView {
+                glass.isHidden = false
+                glass.frame = btnFrame
+                glass.layer.cornerRadius = btnFrame.height * 0.5
+            }
             if !translatingIndicator.isHidden {
                 let maxW = max(90, bounds.width - extras.frame.maxX - currentMargin - 12.0)
                 let fit = translatingIndicator.sizeThatFits(CGSize(width: maxW, height: 34))
@@ -3962,17 +3969,20 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                     height: h
                 )
             }
-        } else if !translatingIndicator.isHidden {
-            let maxW = max(90, bounds.width - currentMargin * 2.0)
-            let fit = translatingIndicator.sizeThatFits(CGSize(width: maxW, height: 34))
-            let w = min(maxW, ceil(fit.width))
-            let h = max(30, ceil(fit.height))
-            translatingIndicator.frame = CGRect(
-                x: currentMargin,
-                y: round((bounds.height - 54) + (42 - h) * 0.5),
-                width: w,
-                height: h
-            )
+        } else {
+            extrasGlassView?.isHidden = true
+            if !translatingIndicator.isHidden {
+                let maxW = max(90, bounds.width - currentMargin * 2.0)
+                let fit = translatingIndicator.sizeThatFits(CGSize(width: maxW, height: 34))
+                let w = min(maxW, ceil(fit.width))
+                let h = max(30, ceil(fit.height))
+                translatingIndicator.frame = CGRect(
+                    x: currentMargin,
+                    y: round((bounds.height - 54) + (42 - h) * 0.5),
+                    width: w,
+                    height: h
+                )
+            }
         }
 
         if !statusToastLabel.isHidden {
@@ -4406,19 +4416,41 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private func refreshExtrasMenu() {
         guard let doc = currentDocument, !doc.isInstrumental, !doc.lines.isEmpty else {
             extrasButton?.isHidden = true
+            extrasGlassView?.isHidden = true
             return
         }
         if extrasButton == nil {
-            var cfg = UIButton.Configuration.filled()
-            cfg.baseBackgroundColor = UIColor(white: 1.0, alpha: 0.16)
-            cfg.baseForegroundColor = .white
-            cfg.cornerStyle = .capsule
+            let glassEffect: UIVisualEffect
+            if #available(iOS 26.0, *) {
+                let g = UIGlassEffect(style: .regular)
+                g.isInteractive = true
+                glassEffect = g
+            } else {
+                glassEffect = UIBlurEffect(style: .systemThinMaterialDark)
+            }
+            let glass = UIVisualEffectView(effect: glassEffect)
+            glass.overrideUserInterfaceStyle = .dark
+            glass.isUserInteractionEnabled = false
+            glass.clipsToBounds = true
+            glass.layer.cornerCurve = .continuous
+            glass.layer.borderWidth = 0.5
+            glass.layer.borderColor = UIColor(white: 1.0, alpha: 0.24).cgColor
+            addSubview(glass)
+            extrasGlassView = glass
+
+            var cfg = UIButton.Configuration.plain()
+            cfg.baseForegroundColor = UIColor(white: 1.0, alpha: 0.94)
             cfg.image = UIImage(
                 systemName: "translate",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
             )
             let btn = UIButton(configuration: cfg)
             btn.overrideUserInterfaceStyle = .dark
+            btn.backgroundColor = .clear
+            btn.layer.shadowColor = UIColor.black.cgColor
+            btn.layer.shadowOpacity = 0.28
+            btn.layer.shadowRadius = 8.0
+            btn.layer.shadowOffset = CGSize(width: 0, height: 3)
             btn.showsMenuAsPrimaryAction = true
             btn.accessibilityLabel = "Romanization and translation"
             addSubview(btn)
@@ -4482,6 +4514,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
         extrasButton?.menu = UIMenu(children: [translationMenu, romanMenu])
         extrasButton?.isHidden = false
+        extrasGlassView?.isHidden = false
         setNeedsLayout()
     }
 
@@ -5037,14 +5070,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let pt = recognizer.location(in: scrollView)
         if !attributionLabel.isHidden && attributionLabel.frame.contains(pt) {
             return
-        }
-        for (idx, lv) in mountedLines where lv.hasMeaningUnderline {
-            let localPt = recognizer.location(in: lv)
-            if lv.meaningHitRects.contains(where: { $0.contains(localPt) }) {
-                if hostDelegate?.spicyLyricsOpenMeaning(forLineAtIndex: idx, lineText: doc.lines[idx].plainText) == true {
-                    return
-                }
-            }
         }
         let halfGap = currentLineGap * 0.5
 

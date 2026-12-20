@@ -77,7 +77,7 @@ SGLyricsMeaningsLevel SGLyricsMeaningsShown(void) {
 SGModRow *SGLyricsMeaningsRow(void) {
     SGModRow *row = SGChoiceRow(@"Line meanings", nil, SGKeyLyricsMeanings,
                                 @[@"Off", @"From the artist", @"Artist and editors", @"Everyone"], SGLyricsMeaningsOff);
-    row.choiceFooter = @"Explanations from Genius. Tap an underlined phrase, or hold the line.";
+    row.choiceFooter = @"Explanations from Genius. Hold an underlined line to view.";
     return row;
 }
 

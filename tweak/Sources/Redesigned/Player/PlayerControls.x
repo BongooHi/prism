@@ -50,16 +50,6 @@ static BOOL isSpotifyGreen(UIColor *color) {
     return g > 0.45 && g > r * 1.40 && g > b * 1.30;
 }
 
-static UIView *arrangedContaining(UIView *view, UIView *host) {
-    for (UIView *v = view; v && v != host; v = v.superview) {
-        if ([v.superview isKindOfClass:UIStackView.class] &&
-            ((UIStackView *)v.superview).axis == UILayoutConstraintAxisHorizontal) {
-            return v;
-        }
-    }
-    return nil;
-}
-
 static BOOL viewContainsDescendant(UIView *root, UIView *target) {
     if (!root || !target) return NO;
     for (UIView *v = target; v; v = v.superview) {
@@ -107,15 +97,37 @@ static BOOL stripGreenAndDetectActive(UIView *root, UIColor *targetTint) {
     return wasGreen;
 }
 
+static UIView *commonHorizontalStackFor(UIView *a, UIView *b, UIView *c, UIView *host, UIView **outA, UIView **outB, UIView **outC) {
+    if (!a || !b || !c || !host) return nil;
+    // Walk up from `a` to find the horizontal UIStackView that directly contains wrappers for all three buttons.
+    for (UIView *v = a; v && v != host; v = v.superview) {
+        if ([v.superview isKindOfClass:UIStackView.class] &&
+            ((UIStackView *)v.superview).axis == UILayoutConstraintAxisHorizontal) {
+            UIStackView *cand = (UIStackView *)v.superview;
+            UIView *wrapA = nil, *wrapB = nil, *wrapC = nil;
+            for (UIView *arr in cand.arrangedSubviews) {
+                if (!wrapA && viewContainsDescendant(arr, a)) wrapA = arr;
+                if (!wrapB && viewContainsDescendant(arr, b)) wrapB = arr;
+                if (!wrapC && viewContainsDescendant(arr, c)) wrapC = arr;
+            }
+            if (wrapA && wrapB && wrapC && wrapA != wrapB && wrapB != wrapC && wrapA != wrapC) {
+                if (outA) *outA = wrapA;
+                if (outB) *outB = wrapB;
+                if (outC) *outC = wrapC;
+                return cand;
+            }
+        }
+    }
+    return nil;
+}
+
 static void applyTransportSideControls(UIView *host) {
     if (!host) return;
     UIView *prev = SGRFindByIdentifier(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey);
     UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
     UIView *next = SGRFindByIdentifier(host, @"SPTNowPlayingNextTrackButton", &kNextKey);
-    UIView *prevArr = arrangedContaining(prev, host);
-    UIView *playArr = arrangedContaining(play, host);
-    UIView *nextArr = arrangedContaining(next, host);
-    UIStackView *stack = (prevArr && [prevArr.superview isKindOfClass:UIStackView.class]) ? (UIStackView *)prevArr.superview : nil;
+    UIView *prevArr = nil, *playArr = nil, *nextArr = nil;
+    UIStackView *stack = (UIStackView *)commonHorizontalStackFor(prev, play, next, host, &prevArr, &playArr, &nextArr);
     if (!stack || !prevArr || !playArr || !nextArr) return;
 
     BOOL hideSide = SGFlag(SGRKeyHideShuffleRepeat, NO);
@@ -127,6 +139,7 @@ static void applyTransportSideControls(UIView *host) {
     BOOL repeating = repCtx || repTrk;
 
     for (UIView *arr in stack.arrangedSubviews) {
+        if (arr == prevArr || arr == playArr || arr == nextArr) continue;
         if (viewContainsDescendant(arr, prev) || viewContainsDescendant(arr, play) || viewContainsDescendant(arr, next)) continue;
         if (arr.bounds.size.width < 12) continue;
 
@@ -177,18 +190,29 @@ static void applyTransportSideControls(UIView *host) {
         }
     }
 
-    // Spread Previous, Play/Pause, and Next wider apart when Shuffle & Repeat are hidden.
+    // Balanced Apple Music-style 3-button spacing when Shuffle & Repeat are hidden.
+    // Note: UIView.center is already untransformed, so never subtract transform.tx here
+    // (doing so compounded the shift on every Play/Pause state update and pushed buttons off-screen).
     if (hideSide) {
+        // Ensure Previous and Next always stay visible and interactive.
+        for (UIView *v in @[prevArr, playArr, nextArr]) {
+            if (v.alpha < 0.99) v.alpha = 1.0;
+            v.userInteractionEnabled = YES;
+            v.accessibilityElementsHidden = NO;
+        }
         CGFloat playX = [stack convertPoint:playArr.center toView:host].x;
         CGFloat prevX = [stack convertPoint:prevArr.center toView:host].x;
         CGFloat nextX = [stack convertPoint:nextArr.center toView:host].x;
-        // Undo any previously applied translation so measurements stay invariant across layout passes.
-        prevX -= prevArr.transform.tx;
-        nextX -= nextArr.transform.tx;
-        CGFloat targetDist = round(MIN(host.bounds.size.width * 0.255, 106.0));
+        CGFloat targetDist = round(MIN(host.bounds.size.width * 0.21, 86.0));
         BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-        CGFloat prevShift = rtl ? MAX(0, targetDist - (prevX - playX)) : -MAX(0, targetDist - (playX - prevX));
-        CGFloat nextShift = rtl ? -MAX(0, targetDist - (playX - nextX)) : MAX(0, targetDist - (nextX - playX));
+        CGFloat currentPrevDist = rtl ? (prevX - playX) : (playX - prevX);
+        CGFloat currentNextDist = rtl ? (playX - nextX) : (nextX - playX);
+        CGFloat prevDelta = (currentPrevDist > 1.0) ? (targetDist - currentPrevDist) : 0.0;
+        CGFloat nextDelta = (currentNextDist > 1.0) ? (targetDist - currentNextDist) : 0.0;
+        prevDelta = MAX(-28.0, MIN(28.0, prevDelta));
+        nextDelta = MAX(-28.0, MIN(28.0, nextDelta));
+        CGFloat prevShift = rtl ? prevDelta : -prevDelta;
+        CGFloat nextShift = rtl ? -nextDelta : nextDelta;
         CGAffineTransform prevT = CGAffineTransformMakeTranslation(round(prevShift), 0);
         CGAffineTransform nextT = CGAffineTransformMakeTranslation(round(nextShift), 0);
         if (!CGAffineTransformEqualToTransform(prevArr.transform, prevT)) prevArr.transform = prevT;

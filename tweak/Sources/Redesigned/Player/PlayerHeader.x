@@ -9,16 +9,16 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey;
 static const CGFloat kHeaderEdgeMargin = 18.0;
-static const CGFloat kHeaderInlineThumbSide = 58.0;
+static const CGFloat kHeaderInlineThumbSide = 66.0;
 static const CGFloat kHeaderInlineThumbGap = 12.0;
 static const CGFloat kHeaderButtonSide = 32.0;
 static const CGFloat kHeaderActionGap = 10.0;
 static const CGFloat kHeaderTitleToActionsGap = 14.0;
 static const CGFloat kHeaderGrabberWidth = 38.0;
 static const CGFloat kHeaderGrabberHeight = 5.0;
-static const CGFloat kHeaderGrabberTop = 2.0;
+static const CGFloat kHeaderGrabberTop = 4.0;
 static __weak UIView *sg_nativeMoreButton;
 static __weak UIView *sg_infoHost;
 static __weak UIView *sg_titleElementRef;
@@ -34,6 +34,128 @@ static void enforceZeroWidth(UIView *view) {
         objc_setAssociatedObject(view, &kZeroWidthKey, zw, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!zw.active) zw.active = YES;
+}
+
+static BOOL headerIsSpotifyGreen(UIColor *color) {
+    if (!color) return NO;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGColorRef cg = color.CGColor;
+        const CGFloat *comps = cg ? CGColorGetComponents(cg) : NULL;
+        size_t n = cg ? CGColorGetNumberOfComponents(cg) : 0;
+        if (n >= 4) { r = comps[0]; g = comps[1]; b = comps[2]; a = comps[3]; }
+        else return NO;
+    }
+    if (a < 0.1) return NO;
+    return g > 0.45 && g > r * 1.40 && g > b * 1.30;
+}
+
+@interface SGRLikeStarTapHelper : NSObject
+@end
+@implementation SGRLikeStarTapHelper
+- (void)didTapLike {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRPlayerRefreshHeaderLayout();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRPlayerRefreshHeaderLayout();
+    });
+}
+@end
+static SGRLikeStarTapHelper *sg_likeTapHelper;
+
+static BOOL detectAddButtonLiked(UIView *container) {
+    __block NSInteger explicitState = -1; // 1 = liked, 0 = unliked
+    __block BOOL foundGreen = NO;
+    SGForEachView(container, ^(UIView *v) {
+        if (v == objc_getAssociatedObject(container, &kStarGlyphKey)) return;
+        if (headerIsSpotifyGreen(v.tintColor) || headerIsSpotifyGreen(v.backgroundColor)) foundGreen = YES;
+        if ([v isKindOfClass:UIControl.class] && (((UIControl *)v).selected)) explicitState = 1;
+        NSString *lbl = v.accessibilityLabel.lowercaseString ?: @"";
+        NSString *val = v.accessibilityValue.lowercaseString ?: @"";
+        NSString *combined = [NSString stringWithFormat:@"%@ %@", lbl, val];
+        if ([combined containsString:@"remove"] || [combined containsString:@"added"] ||
+            [combined containsString:@"saved"] || [combined containsString:@"unlike"] ||
+            [combined containsString:@"checkmark"] || [combined containsString:@"in your library"] ||
+            [combined containsString:@"liked"]) {
+            explicitState = 1;
+        } else if (explicitState == -1 && ([combined containsString:@"add to"] || [combined containsString:@"save"] ||
+                                           [combined containsString:@"like this"])) {
+            explicitState = 0;
+        }
+        if ((v.accessibilityTraits & UIAccessibilityTraitSelected) != 0) explicitState = 1;
+    });
+    if (explicitState != -1) {
+        objc_setAssociatedObject(container, &kLikedStateKey, @(explicitState == 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return explicitState == 1;
+    }
+    if (foundGreen) {
+        objc_setAssociatedObject(container, &kLikedStateKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return YES;
+    }
+    NSNumber *prev = objc_getAssociatedObject(container, &kLikedStateKey);
+    return prev ? prev.boolValue : NO;
+}
+
+static void styleAddButtonAppearance(UIView *addContainer, BOOL visible) {
+    if (!addContainer || !visible) return;
+    if (!sg_likeTapHelper) sg_likeTapHelper = [SGRLikeStarTapHelper new];
+    if (!objc_getAssociatedObject(addContainer, &kStarTapKey)) {
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:sg_likeTapHelper action:@selector(didTapLike)];
+        tap.cancelsTouchesInView = NO;
+        tap.delaysTouchesBegan = NO;
+        tap.delaysTouchesEnded = NO;
+        [addContainer addGestureRecognizer:tap];
+        objc_setAssociatedObject(addContainer, &kStarTapKey, tap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    BOOL liked = detectAddButtonLiked(addContainer);
+    BOOL starMode = SGFlag(SGRKeyPlayerLikeStarStyle, NO);
+    SGRGlyphView *star = objc_getAssociatedObject(addContainer, &kStarGlyphKey);
+
+    if (starMode) {
+        if (!star) {
+            star = [[SGRGlyphView alloc] initWithSymbol:(liked ? @"star.fill" : @"star")
+                                              pointSize:18.0
+                                                 weight:UIImageSymbolWeightSemibold];
+            star.userInteractionEnabled = NO;
+            objc_setAssociatedObject(addContainer, &kStarGlyphKey, star, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        // Keep addContainer alpha=1 so Spotify's native button receives all touches; hide only native visuals.
+        for (UIView *sub in addContainer.subviews) {
+            if (sub == star) continue;
+            if (sub.alpha != 0.0) sub.alpha = 0.0;
+        }
+        if (star.superview != addContainer) [addContainer addSubview:star];
+        [addContainer bringSubviewToFront:star];
+        star.alpha = 1.0;
+        star.center = CGPointMake(CGRectGetMidX(addContainer.bounds), CGRectGetMidY(addContainer.bounds));
+        NSString *wantSym = liked ? @"star.fill" : @"star";
+        if (![star.symbol isEqualToString:wantSym]) [star setSymbol:wantSym animated:YES];
+        star.tintColor = liked ? UIColor.whiteColor : SGRSecondary();
+    } else {
+        if (star) {
+            star.alpha = 0.0;
+            [star removeFromSuperview];
+        }
+        for (UIView *sub in addContainer.subviews) {
+            if (sub.alpha < 0.99) sub.alpha = 1.0;
+        }
+        UIColor *mutedTint = liked ? [UIColor colorWithWhite:1 alpha:0.94] : SGRSecondary();
+        UIColor *mutedFill = liked ? [UIColor colorWithWhite:1 alpha:0.22] : [UIColor colorWithWhite:1 alpha:0.14];
+        SGForEachView(addContainer, ^(UIView *v) {
+            if (v == star) return;
+            if (headerIsSpotifyGreen(v.tintColor)) v.tintColor = mutedTint;
+            if (headerIsSpotifyGreen(v.backgroundColor)) v.backgroundColor = mutedFill;
+            if ([v isKindOfClass:UIImageView.class] && v.bounds.size.width >= 10 && v.bounds.size.width <= 40) {
+                UIImageView *iv = (UIImageView *)v;
+                if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) {
+                    iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                }
+                iv.tintColor = mutedTint;
+            }
+        });
+    }
 }
 
 static void restoreViewVisibility(UIView *view) {
@@ -551,8 +673,12 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         });
     }
     if (add) {
-        if (showAdd) restoreViewVisibility(add);
-        else SGRPlayerVanish(add);
+        if (showAdd) {
+            restoreViewVisibility(add);
+            styleAddButtonAppearance(add, YES);
+        } else {
+            SGRPlayerVanish(add);
+        }
     }
     if (addArranged && addArranged != moreBtn) {
         if (showAdd) {
