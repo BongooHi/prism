@@ -38,6 +38,51 @@ static const CGFloat kControlsShare = 0.56;
 
 static char kConnectKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph, *sg_queueGlyph;
+static __weak UIView *sg_connectView;
+
+static BOOL footerIsSpotifyGreen(UIColor *color) {
+    if (!color) return NO;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGColorRef cg = color.CGColor;
+        const CGFloat *comps = cg ? CGColorGetComponents(cg) : NULL;
+        size_t n = cg ? CGColorGetNumberOfComponents(cg) : 0;
+        if (n >= 4) { r = comps[0]; g = comps[1]; b = comps[2]; a = comps[3]; }
+        else return NO;
+    }
+    if (a < 0.1) return NO;
+    return g > 0.45 && g > r * 1.40 && g > b * 1.30;
+}
+
+static void neutralTintConnectView(UIView *connect) {
+    if (!connect) return;
+    __block BOOL isRemoteActive = NO;
+    SGForEachView(connect, ^(UIView *v) {
+        if (footerIsSpotifyGreen(v.tintColor) || footerIsSpotifyGreen(v.backgroundColor)) {
+            isRemoteActive = YES;
+        }
+    });
+    UIColor *targetTint = isRemoteActive ? [UIColor colorWithWhite:1 alpha:0.90] : SGRSecondary();
+    SGForEachView(connect, ^(UIView *v) {
+        if (footerIsSpotifyGreen(v.tintColor)) v.tintColor = targetTint;
+        if (v.bounds.size.width <= 9.0 && v.bounds.size.height <= 9.0 && footerIsSpotifyGreen(v.backgroundColor)) {
+            v.backgroundColor = [UIColor colorWithWhite:1 alpha:0.85];
+        }
+        if ([v isKindOfClass:UIImageView.class] && v.bounds.size.width > 0 && v.bounds.size.width <= kGlyphMaxWidth) {
+            UIImageView *iv = (UIImageView *)v;
+            if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) {
+                iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            }
+            iv.tintColor = targetTint;
+        }
+    });
+}
+
+void SGRPlayerRefreshFooterTint(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sg_connectView) neutralTintConnectView(sg_connectView);
+    });
+}
 
 // The view the footer's stack view arranges around `view`.
 static UIView *arrangedAround(UIView *view, UIView *host) {
@@ -69,16 +114,15 @@ void SGRPlayerLyricsChanged(void) {
     if (glyph) {
         BOOL enabled = YES, open = SGRPlayerLyricsOpen();
         BOOL wasOpen = [glyph.glyph.symbol isEqualToString:kLyricsSymbolOpen];
-        if (glyph.enabled != enabled || wasOpen != open) {
-            BOOL animated = glyph.window && !SGRPlayerIsTransitioning();
-            [glyph.glyph setSymbol:open ? kLyricsSymbolOpen : kLyricsSymbol animated:animated];
-            void (^mark)(void) = ^{
-                glyph.enabled = enabled;
-                glyph.glyph.tintColor = open ? SGRPrimary() : SGRSecondary();
-            };
-            if (animated) SGRAnimate(SGRMotionFade, mark, nil);
-            else mark();
-        }
+        BOOL animated = (wasOpen != open) && glyph.window && !SGRPlayerIsTransitioning();
+        if (wasOpen != open) [glyph.glyph setSymbol:open ? kLyricsSymbolOpen : kLyricsSymbol animated:animated];
+        void (^mark)(void) = ^{
+            glyph.enabled = enabled;
+            glyph.backgroundColor = open ? [UIColor colorWithWhite:1 alpha:0.78] : UIColor.clearColor;
+            glyph.glyph.tintColor = open ? [UIColor colorWithWhite:0.0 alpha:0.85] : SGRSecondary();
+        };
+        if (animated) SGRAnimate(SGRMotionFade, mark, nil);
+        else mark();
     }
     SGRGlyphButton *q = sg_queueGlyph;
     if (q) {
@@ -114,6 +158,9 @@ static SGRGlyphButton *lyricsGlyphIn(UIView *host) {
     if (!glyph) {
         glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:kLyricsGlyphSize title:@"Lyrics"];
         glyph.glyph.tintColor = SGRSecondary();
+        glyph.layer.cornerRadius = 18;
+        glyph.layer.cornerCurve = kCACornerCurveContinuous;
+        glyph.clipsToBounds = YES;
         glyph.onTap = ^{ SGRPlayerToggleLyrics(); };
         objc_setAssociatedObject(host, &kLyricsGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -255,11 +302,13 @@ static void lowerRow(UIView *row) {
     SGRPlayerVanish(arrangedAround(trimmer, host));
 
     SGRGlyphButton *lyrics = lyricsGlyphIn(host);
-    lyrics.bounds = CGRectMake(0, 0, 44, 44);
+    lyrics.bounds = CGRectMake(0, 0, 36, 36);
     lyrics.center = CGPointMake(round(width * (rtl ? kTrailing : kLeading)), middleY);
     SGRPlayerLyricsChanged();
 
     UIView *connect = SGRFindByIdentifier(host, @"Components.ConnectButtonOutputSwitcher", &kConnectKey);
+    sg_connectView = connect;
+    neutralTintConnectView(connect);
     UIView *glyph = connectGlyphIn(connect);
     for (UIView *view = glyph.superview; view && view != connect; view = view.superview) {
         for (UIView *sibling in view.subviews) {

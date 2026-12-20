@@ -3403,9 +3403,9 @@ private final class SpicyLoadingIndicatorView: UIView {
 
         let sweep = CABasicAnimation(keyPath: "locations")
         sweep.fromValue = [-0.45, -0.30, -0.15, 0.0, 0.15]
-        sweep.toValue = [0.85, 1.0, 1.15, 1.30, 1.45]
-        sweep.duration = 1.45
-        sweep.autoreverses = true
+        sweep.toValue = [1.0, 1.15, 1.30, 1.45, 1.60]
+        sweep.duration = 1.60
+        sweep.autoreverses = false
         sweep.repeatCount = .infinity
         sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         sweep.isRemovedOnCompletion = false
@@ -3450,6 +3450,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var romanizedSourceDocID: ObjectIdentifier?
     private var geminiTranslations: [Int: String] = [:]
     private var geminiTranslationsKey: String?
+    private var userRequestedGeminiForTrackKey: String?
     private var translationTask: Task<Void, Never>?
     private var annotatedLineIndices: Set<Int> = []
     private var meaningsLoadedKey: String?
@@ -3738,6 +3739,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         romanizedSourceDocID = nil
         geminiTranslations.removeAll()
         geminiTranslationsKey = nil
+        userRequestedGeminiForTrackKey = nil
         annotatedLineIndices.removeAll()
         meaningsLoadedKey = nil
         resetDocumentViews()
@@ -4324,7 +4326,14 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     private func loadGeminiTranslationsIfNeeded(forTrackID tid: String, document doc: SGSpicyLyricDocument, langCode: String) {
         let key = "\(tid)::\(langCode)"
-        if geminiTranslationsKey == key { return }
+        if geminiTranslationsKey == key {
+            if geminiTranslations.isEmpty && userRequestedGeminiForTrackKey == key {
+                userRequestedGeminiForTrackKey = nil
+                let langName = hostDelegate?.spicyLyricsTargetLanguageName() ?? "English"
+                showStatusToast("Already in \(langName).")
+            }
+            return
+        }
         let lineTexts = doc.lines.map { $0.lead.plainText }
         // Check local persistent cache first (and drop any legacy duplicate entries).
         if let cached = hostDelegate?.spicyLyricsCachedTranslations(forTrackID: tid, langCode: langCode), !cached.isEmpty {
@@ -4382,7 +4391,10 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                     } else {
                         self.geminiTranslations = [:]
                         self.geminiTranslationsKey = key
-                        self.showStatusToast("Already in \(langName)")
+                        if self.userRequestedGeminiForTrackKey == key {
+                            self.userRequestedGeminiForTrackKey = nil
+                            self.showStatusToast("Already in \(langName).")
+                        }
                     }
                 } else if let err = result.errorMessage, !err.isEmpty {
                     self.showStatusToast(err)
@@ -4425,7 +4437,14 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 attributes: disabled ? [.disabled] : [],
                 state: (!disabled && currentSource == source) ? .on : .off
             ) { [weak self] _ in
-                self?.hostDelegate?.spicyLyricsSetTranslationSource(source)
+                guard let self else { return }
+                if source == 2, let tid = self.currentTrackID {
+                    let langCode = self.hostDelegate?.spicyLyricsTargetLanguageCode() ?? "en"
+                    self.userRequestedGeminiForTrackKey = "\(tid)::\(langCode)"
+                } else {
+                    self.userRequestedGeminiForTrackKey = nil
+                }
+                self.hostDelegate?.spicyLyricsSetTranslationSource(source)
             }
             return action
         }

@@ -28,13 +28,182 @@ static const NSTimeInterval kSpinnerCheck = 0.6;
 // one sent before the player caught up, for this long; after it the player's word is final.
 static const NSTimeInterval kTapTrust = 1.2;
 
-static char kPreviousKey, kNextKey, kPlayKey, kGlyphKey, kTakeKey, kRemainingKey;
+static char kPreviousKey, kNextKey, kPlayKey, kGlyphKey, kTakeKey, kRemainingKey, kActivePillKey;
 static __weak UIView *sg_playView;
 static __weak UIButton *sg_playButton;
 static CFTimeInterval sg_tappedUntil;
 static BOOL sg_tappedPaused;
 static __weak SGRGlyphView *sg_playGlyph;
 static __weak UIView *sg_controlsHost;
+
+static BOOL isSpotifyGreen(UIColor *color) {
+    if (!color) return NO;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGColorRef cg = color.CGColor;
+        const CGFloat *comps = cg ? CGColorGetComponents(cg) : NULL;
+        size_t n = cg ? CGColorGetNumberOfComponents(cg) : 0;
+        if (n >= 4) { r = comps[0]; g = comps[1]; b = comps[2]; a = comps[3]; }
+        else return NO;
+    }
+    if (a < 0.1) return NO;
+    return g > 0.45 && g > r * 1.40 && g > b * 1.30;
+}
+
+static UIView *arrangedContaining(UIView *view, UIView *host) {
+    for (UIView *v = view; v && v != host; v = v.superview) {
+        if ([v.superview isKindOfClass:UIStackView.class] &&
+            ((UIStackView *)v.superview).axis == UILayoutConstraintAxisHorizontal) {
+            return v;
+        }
+    }
+    return nil;
+}
+
+static BOOL viewContainsDescendant(UIView *root, UIView *target) {
+    if (!root || !target) return NO;
+    for (UIView *v = target; v; v = v.superview) {
+        if (v == root) return YES;
+    }
+    return NO;
+}
+
+static BOOL viewLooksLike(UIView *root, NSString *needle) {
+    __block BOOL found = NO;
+    SGForEachView(root, ^(UIView *v) {
+        if (found) return;
+        NSString *cls = NSStringFromClass(v.class).lowercaseString;
+        NSString *aid = v.accessibilityIdentifier.lowercaseString ?: @"";
+        NSString *lbl = v.accessibilityLabel.lowercaseString ?: @"";
+        if ([cls containsString:needle] || [aid containsString:needle] || [lbl containsString:needle]) {
+            found = YES;
+        }
+    });
+    return found;
+}
+
+static BOOL stripGreenAndDetectActive(UIView *root, UIColor *targetTint) {
+    __block BOOL wasGreen = NO;
+    SGForEachView(root, ^(UIView *v) {
+        if (v == objc_getAssociatedObject(root, &kActivePillKey)) return;
+        if (isSpotifyGreen(v.tintColor)) {
+            wasGreen = YES;
+            v.tintColor = targetTint;
+        }
+        if (v.bounds.size.width <= 9.0 && v.bounds.size.height <= 9.0 && isSpotifyGreen(v.backgroundColor)) {
+            wasGreen = YES;
+            v.backgroundColor = [UIColor colorWithWhite:1 alpha:0.85];
+        }
+        if ([v isKindOfClass:UIImageView.class]) {
+            UIImageView *iv = (UIImageView *)v;
+            if (isSpotifyGreen(iv.tintColor)) wasGreen = YES;
+            if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate &&
+                iv.bounds.size.width >= 10 && iv.bounds.size.width <= 40) {
+                iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            }
+            iv.tintColor = targetTint;
+        }
+    });
+    return wasGreen;
+}
+
+static void applyTransportSideControls(UIView *host) {
+    if (!host) return;
+    UIView *prev = SGRFindByIdentifier(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey);
+    UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
+    UIView *next = SGRFindByIdentifier(host, @"SPTNowPlayingNextTrackButton", &kNextKey);
+    UIView *prevArr = arrangedContaining(prev, host);
+    UIView *playArr = arrangedContaining(play, host);
+    UIView *nextArr = arrangedContaining(next, host);
+    UIStackView *stack = (prevArr && [prevArr.superview isKindOfClass:UIStackView.class]) ? (UIStackView *)prevArr.superview : nil;
+    if (!stack || !prevArr || !playArr || !nextArr) return;
+
+    BOOL hideSide = SGFlag(SGRKeyHideShuffleRepeat, NO);
+    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerOptions *opts = (state && [state respondsToSelector:@selector(options)]) ? state.options : nil;
+    BOOL shuffling = [opts respondsToSelector:@selector(shufflingContext)] && opts.shufflingContext;
+    BOOL repCtx = [opts respondsToSelector:@selector(repeatingContext)] && opts.repeatingContext;
+    BOOL repTrk = [opts respondsToSelector:@selector(repeatingTrack)] && opts.repeatingTrack;
+    BOOL repeating = repCtx || repTrk;
+
+    for (UIView *arr in stack.arrangedSubviews) {
+        if (viewContainsDescendant(arr, prev) || viewContainsDescendant(arr, play) || viewContainsDescendant(arr, next)) continue;
+        if (arr.bounds.size.width < 12) continue;
+
+        if (hideSide) {
+            if (arr.alpha != 0.0) arr.alpha = 0.0;
+            arr.userInteractionEnabled = NO;
+            arr.accessibilityElementsHidden = YES;
+            continue;
+        }
+        if (arr.alpha != 1.0) arr.alpha = 1.0;
+        arr.userInteractionEnabled = YES;
+        arr.accessibilityElementsHidden = NO;
+
+        BOOL isShuffle = viewLooksLike(arr, @"shuffle");
+        BOOL isRepeat = viewLooksLike(arr, @"repeat");
+        // Fallback by position relative to Play if Spotify renames identifiers.
+        if (!isShuffle && !isRepeat) {
+            CGFloat arrX = [stack convertPoint:arr.center toView:host].x;
+            CGFloat playX = [stack convertPoint:playArr.center toView:host].x;
+            BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+            if ((arrX < playX && !rtl) || (arrX > playX && rtl)) isShuffle = YES;
+            else isRepeat = YES;
+        }
+        BOOL active = (isShuffle && shuffling) || (isRepeat && repeating);
+        UIColor *tint = active ? [UIColor colorWithWhite:1 alpha:0.94] : SGRSecondary();
+        BOOL wasGreen = stripGreenAndDetectActive(arr, tint);
+        if (wasGreen && !active) {
+            active = YES;
+            stripGreenAndDetectActive(arr, [UIColor colorWithWhite:1 alpha:0.94]);
+        }
+
+        // Subtle Apple Music-style circular highlight behind active Shuffle/Repeat button.
+        UIView *pill = objc_getAssociatedObject(arr, &kActivePillKey);
+        if (!pill && active) {
+            pill = [UIView new];
+            pill.userInteractionEnabled = NO;
+            pill.layer.cornerCurve = kCACornerCurveContinuous;
+            objc_setAssociatedObject(arr, &kActivePillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (pill) {
+            if (pill.superview != arr) [arr insertSubview:pill atIndex:0];
+            CGFloat side = MIN(MAX(MIN(arr.bounds.size.width, arr.bounds.size.height), 32.0), 36.0);
+            pill.bounds = CGRectMake(0, 0, side, side);
+            pill.center = CGPointMake(CGRectGetMidX(arr.bounds), CGRectGetMidY(arr.bounds));
+            pill.layer.cornerRadius = side * 0.5;
+            pill.backgroundColor = active ? [UIColor colorWithWhite:1 alpha:0.18] : UIColor.clearColor;
+            pill.alpha = active ? 1.0 : 0.0;
+        }
+    }
+
+    // Spread Previous, Play/Pause, and Next wider apart when Shuffle & Repeat are hidden.
+    if (hideSide) {
+        CGFloat playX = [stack convertPoint:playArr.center toView:host].x;
+        CGFloat prevX = [stack convertPoint:prevArr.center toView:host].x;
+        CGFloat nextX = [stack convertPoint:nextArr.center toView:host].x;
+        // Undo any previously applied translation so measurements stay invariant across layout passes.
+        prevX -= prevArr.transform.tx;
+        nextX -= nextArr.transform.tx;
+        CGFloat targetDist = round(MIN(host.bounds.size.width * 0.255, 106.0));
+        BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+        CGFloat prevShift = rtl ? MAX(0, targetDist - (prevX - playX)) : -MAX(0, targetDist - (playX - prevX));
+        CGFloat nextShift = rtl ? -MAX(0, targetDist - (playX - nextX)) : MAX(0, targetDist - (nextX - playX));
+        CGAffineTransform prevT = CGAffineTransformMakeTranslation(round(prevShift), 0);
+        CGAffineTransform nextT = CGAffineTransformMakeTranslation(round(nextShift), 0);
+        if (!CGAffineTransformEqualToTransform(prevArr.transform, prevT)) prevArr.transform = prevT;
+        if (!CGAffineTransformEqualToTransform(nextArr.transform, nextT)) nextArr.transform = nextT;
+    } else {
+        if (!CGAffineTransformEqualToTransform(prevArr.transform, CGAffineTransformIdentity)) prevArr.transform = CGAffineTransformIdentity;
+        if (!CGAffineTransformEqualToTransform(nextArr.transform, CGAffineTransformIdentity)) nextArr.transform = CGAffineTransformIdentity;
+    }
+}
+
+void SGRPlayerRefreshControlsLayout(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
+    });
+}
 
 void SGRPlayerVanish(UIView *view) {
     if (!view) return;
@@ -183,6 +352,7 @@ static void playGlyph(UIView *host) {
     skipGlyph(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
     skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
     playGlyph(host);
+    applyTransportSideControls(host);
 }
 %end
 
@@ -195,8 +365,14 @@ static void playGlyph(UIView *host) {
     // The first state can land after the controls laid out, which left the disc for want of one.
     if (!sg_playGlyph) [sg_controlsHost setNeedsLayout];
     refreshPlayGlyph(YES);
+    if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
+    SGRPlayerRefreshFooterTint();
     // Spotify raises its spinner a moment after a state says loading, and drops it a moment after.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ refreshPlayGlyph(YES); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        refreshPlayGlyph(YES);
+        if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
+        SGRPlayerRefreshFooterTint();
+    });
 }
 
 @end

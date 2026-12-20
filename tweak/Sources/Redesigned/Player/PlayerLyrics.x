@@ -36,8 +36,8 @@
 static const CGFloat kThumbSide = 58;          // crisp 58x58 Apple Music cover aligned flush with 2-line title stack
 static const CGFloat kThumbCorner = 11;        // 11pt continuous corner radius at 58x58
 static const CGFloat kTitleLeading = 18;       // standard 18pt left margin when inline lyrics/artwork are off
-static const CGFloat kThumbTop = 8;            // below the top of the artwork band
-static const CGFloat kLyricsTop = 20;          // between the title row and the first line
+static const CGFloat kThumbTop = 2;            // tight below the top grabber / status bar
+static const CGFloat kLyricsTop = 14;          // between the title row and the first line
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
 // The lines are a surface arriving, not something moving: they come up from just under full size as the
 // room for them opens, and go at once when it closes. An exit the eye waits through reads as a stall.
@@ -189,8 +189,13 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     CGRect row = untransformed(info, host), bar = untransformed(duration, host);
     // Standard 18pt left edge so the 58x58 thumbnail aligns cleanly with the collapsed title stack.
     CGFloat leading = kTitleLeading;
+    CGFloat safeTop = host.window.safeAreaInsets.top > 0 ? host.window.safeAreaInsets.top : host.safeAreaInsets.top;
+    if (safeTop < 20) safeTop = 44;
+    // Push the compact header higher under the status bar / grabber for extra lyrics room.
+    CGFloat compactTop = safeTop + 16.0;
+    CGFloat thumbY = round(MIN(CGRectGetMinY(area) + kThumbTop, compactTop));
     l.cover = cover;
-    l.thumb = CGRectMake(leading, CGRectGetMinY(area) + kThumbTop, kThumbSide, kThumbSide);
+    l.thumb = CGRectMake(leading, thumbY, kThumbSide, kThumbSide);
     // Beside the thumbnail when the title can be moved clear of it, under it when it cannot be found.
     CGFloat top = title ? CGRectGetMidY(l.thumb) - row.size.height / 2 : CGRectGetMaxY(l.thumb) + SGRGrid;
     l.lift = top - CGRectGetMinY(row);

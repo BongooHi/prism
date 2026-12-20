@@ -18,7 +18,7 @@ static const CGFloat kHeaderActionGap = 10.0;
 static const CGFloat kHeaderTitleToActionsGap = 14.0;
 static const CGFloat kHeaderGrabberWidth = 38.0;
 static const CGFloat kHeaderGrabberHeight = 5.0;
-static const CGFloat kHeaderGrabberTop = 6.0;
+static const CGFloat kHeaderGrabberTop = 2.0;
 static __weak UIView *sg_nativeMoreButton;
 static __weak UIView *sg_infoHost;
 static __weak UIView *sg_titleElementRef;

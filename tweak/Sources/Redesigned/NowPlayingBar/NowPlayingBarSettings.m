@@ -22,6 +22,9 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
     SGModRow *hdrQueue = SGWithSymbol(SGOptionRow(@"Quick Queue button", @"Add a compact queue toggle to the title row", SGRKeyPlayerHeaderShowQueue), @"list.bullet");
     hdrQueue.changed = ^(__unused BOOL on) { SGRPlayerRefreshHeaderLayout(); };
 
+    SGModRow *hideSR = SGWithSymbol(SGOptionRow(@"Hide Shuffle & Repeat", @"Spread Previous, Play/Pause, and Next wider apart", SGRKeyHideShuffleRepeat), @"shuffle");
+    hideSR.changed = ^(__unused BOOL on) { SGRPlayerRefreshControlsLayout(); };
+
     return [[SGModPage alloc] initWithTitle:@"Now playing" intro:SGRestartNote sections:@[
         SGSection(@"Design & Layout", @[
             layout,
@@ -34,6 +37,7 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
         ], @"Changes to header action buttons apply immediately."),
         SGRFluidMotionSection(YES),
         SGSection(@"Now Playing Controls", @[
+            hideSR,
             SGWithSymbol(SGSwitchRow(@"Prism ⋯ glass menu", @"Smooth Liquid Glass quick-settings popover on the Now Playing ⋯ button", SGRKeyPlayerGlassMenu), @"ellipsis.circle.fill"),
             SGWithSymbol(SGSwitchRow(@"Continue Playing queue", @"Apple Music-style queue sheet with Shuffle, Repeat, and Sleep Timer", SGRKeyContinuePlayingQueue), @"music.note.list"),
             SGWithSymbol(SGSwitchRow(@"Audio quality badge", @"Flat matte codec badge below the scrub bar; tap for live output route", SGRKeyAudioQualityPill), @"waveform"),
