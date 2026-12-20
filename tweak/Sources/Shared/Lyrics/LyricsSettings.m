@@ -191,13 +191,6 @@ SGModSection *SGLyricsChoreographySection(void) {
     ], @"Renderer and choreography settings apply live without restarting Spotify.");
 }
 
-SGModSection *SGLyricsCreditsSection(void) {
-    return SGNotedSection(@"Credits", @[
-        SGWithSymbol(SGLinkRow(@"Spicy Lyrics Mobile", @"TheX24 · Word-synced mobile lyrics engine", @"https://github.com/spicylyrics/mobile"), @"sparkles"),
-        SGWithSymbol(SGLinkRow(@"Spicy Lyrics", @"Spikerko · Original Spicy Lyrics renderer & catalogue", @"https://github.com/Spikerko/spicy-lyrics"), @"music.quarternote.3"),
-    ], @"Prism's Spicy Lyrics renderer is a native Swift + CoreAnimation port of Spicy Lyrics Mobile by TheX24, adapted from Spicy Lyrics by Spikerko.");
-}
-
 static void confirmClearLyricsCache(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear Lyrics Cache?"
                                                                   message:@"Removes cached lyrics tracks from memory and Documents/PrismCache. They will be re-fetched on playback."

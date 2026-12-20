@@ -4,6 +4,7 @@
 // (agent="v2" / "v1000" / "v2000") and tucked/parenthesized background vocal tracks (x-bg).
 
 import Foundation
+import UIKit
 
 @objc public enum SGSpicySyncType: Int, Codable {
     case syllable = 0   // Word / syllable timestamps (matches SGKaraokeTimingWords)
@@ -157,6 +158,10 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
     @objc public let lines: [SGSpicyLyricLine]
     @objc public let songwriters: [String]
     @objc public let mapperCredit: String?
+    @objc public let uploaderName: String?
+    @objc public let uploaderURL: String?
+    @objc public let makerName: String?
+    @objc public let makerURL: String?
     @objc public let isInstrumental: Bool
     @objc public let isrc: String?
     @objc public let title: String?
@@ -179,7 +184,13 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
         lines.contains { ($0.lead.translation?.isEmpty == false) }
     }
 
-    @objc public init(
+    @objc public var hasUploadAttributionLinks: Bool {
+        let hasUp = (uploaderName?.isEmpty == false)
+        let hasMk = (makerName?.isEmpty == false)
+        return hasUp || hasMk
+    }
+
+    @objc public convenience init(
         trackURI: String,
         sourceId: String,
         sourceName: String,
@@ -193,6 +204,44 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
         artist: String? = nil,
         album: String? = nil
     ) {
+        self.init(
+            trackURI: trackURI,
+            sourceId: sourceId,
+            sourceName: sourceName,
+            syncType: syncType,
+            lines: lines,
+            songwriters: songwriters,
+            mapperCredit: mapperCredit,
+            uploaderName: nil,
+            uploaderURL: nil,
+            makerName: nil,
+            makerURL: nil,
+            isInstrumental: isInstrumental,
+            isrc: isrc,
+            title: title,
+            artist: artist,
+            album: album
+        )
+    }
+
+    @objc public init(
+        trackURI: String,
+        sourceId: String,
+        sourceName: String,
+        syncType: SGSpicySyncType,
+        lines: [SGSpicyLyricLine],
+        songwriters: [String],
+        mapperCredit: String?,
+        uploaderName: String?,
+        uploaderURL: String?,
+        makerName: String?,
+        makerURL: String?,
+        isInstrumental: Bool,
+        isrc: String?,
+        title: String?,
+        artist: String?,
+        album: String?
+    ) {
         self.trackURI = trackURI
         self.sourceId = sourceId
         self.sourceName = sourceName
@@ -200,6 +249,10 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
         self.lines = lines
         self.songwriters = songwriters
         self.mapperCredit = mapperCredit?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.uploaderName = uploaderName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.uploaderURL = uploaderURL?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.makerName = makerName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.makerURL = makerURL?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.isInstrumental = isInstrumental
         self.isrc = isrc?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.title = title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -208,40 +261,52 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
         super.init()
     }
 
+    private static func providerBaseAttribution(sourceId: String, sourceName: String) -> String {
+        switch sourceId.lowercased() {
+        case "local":
+            return "Synced via Local Custom TTML"
+        case "unison":
+            return "Synced via Unison"
+        case "amll":
+            return "Synced via AMLL TTML DB"
+        case "apple_music", "applemusic", "apple music":
+            return "Synced by Apple Music"
+        case "spicy", "spicy_lyrics":
+            return "Synced via Spicy Lyrics"
+        case "binilyrics":
+            return "Synced via BiniLyrics"
+        case "musixmatch":
+            return "Synced via Musixmatch"
+        case "netease":
+            return "Synced via NetEase"
+        case "lrclib":
+            return "Synced via LRCLIB"
+        case "spotify":
+            return "Synced via Spotify"
+        default:
+            let label = sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? "Synced via Prism" : "Synced via \(label)"
+        }
+    }
+
+    private static func safeHTTPURL(from raw: String?) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        return url
+    }
+
     @objc public static func formatAttribution(
         sourceId: String,
         sourceName: String,
         mapperCredit: String?,
         songwriters: [String] = []
     ) -> String {
-        let base: String
-        switch sourceId.lowercased() {
-        case "local":
-            base = "Synced via Local Custom TTML"
-        case "unison":
-            base = "Synced via Unison"
-        case "amll":
-            base = "Synced via AMLL TTML DB"
-        case "apple_music", "applemusic", "apple music":
-            base = "Synced by Apple Music"
-        case "spicy":
-            base = "Synced via Spicy Lyrics"
-        case "binilyrics":
-            base = "Synced via BiniLyrics"
-        case "musixmatch":
-            base = "Synced via Musixmatch"
-        case "netease":
-            base = "Synced via NetEase"
-        case "lrclib":
-            base = "Synced via LRCLIB"
-        case "spotify":
-            base = "Synced via Spotify"
-        default:
-            let label = sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
-            base = label.isEmpty ? "Synced via Prism" : "Synced via \(label)"
-        }
-
-        var parts: [String] = [base]
+        var parts: [String] = [providerBaseAttribution(sourceId: sourceId, sourceName: sourceName)]
         if let mapper = mapperCredit?.trimmingCharacters(in: .whitespacesAndNewlines), !mapper.isEmpty {
             if mapper.lowercased().hasPrefix("mapped by") || mapper.lowercased().hasPrefix("synced by") {
                 parts.append(mapper)
@@ -249,7 +314,6 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
                 parts.append("Mapped by \(mapper)")
             }
         }
-        parts.append("Spicy Lyrics Mobile")
         if !songwriters.isEmpty {
             let writers = songwriters
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -262,12 +326,70 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
     }
 
     @objc public var attributionFooterText: String {
-        SGSpicyLyricDocument.formatAttribution(
+        if hasUploadAttributionLinks {
+            var parts: [String] = [SGSpicyLyricDocument.providerBaseAttribution(sourceId: sourceId, sourceName: sourceName)]
+            if let uploader = uploaderName, !uploader.isEmpty {
+                parts.append("Uploaded by \(uploader)")
+            }
+            if let maker = makerName, !maker.isEmpty {
+                parts.append("Made by \(maker)")
+            }
+            let writers = songwriters
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !writers.isEmpty {
+                return "Written by " + writers.joined(separator: ", ") + "\n" + parts.joined(separator: " · ")
+            }
+            return parts.joined(separator: " · ")
+        }
+        return SGSpicyLyricDocument.formatAttribution(
             sourceId: sourceId,
             sourceName: sourceName,
             mapperCredit: mapperCredit,
             songwriters: songwriters
         )
+    }
+
+    @objc public var attributionFooterAttributedText: NSAttributedString {
+        let baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+            .foregroundColor: UIColor(white: 1.0, alpha: 0.46),
+        ]
+        let out = NSMutableAttributedString()
+        let writers = songwriters
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !writers.isEmpty {
+            out.append(NSAttributedString(string: "Written by " + writers.joined(separator: ", ") + "\n", attributes: baseAttrs))
+        }
+
+        out.append(NSAttributedString(string: SGSpicyLyricDocument.providerBaseAttribution(sourceId: sourceId, sourceName: sourceName), attributes: baseAttrs))
+
+        func appendLinkedCredit(prefix: String, name: String, rawURL: String?) {
+            out.append(NSAttributedString(string: " · \(prefix) ", attributes: baseAttrs))
+            var attrs = baseAttrs
+            if let url = SGSpicyLyricDocument.safeHTTPURL(from: rawURL) {
+                attrs[.link] = url
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.foregroundColor] = UIColor(white: 1.0, alpha: 0.68)
+            }
+            out.append(NSAttributedString(string: name, attributes: attrs))
+        }
+
+        if hasUploadAttributionLinks {
+            if let uploader = uploaderName, !uploader.isEmpty {
+                appendLinkedCredit(prefix: "Uploaded by", name: uploader, rawURL: uploaderURL)
+            }
+            if let maker = makerName, !maker.isEmpty {
+                appendLinkedCredit(prefix: "Made by", name: maker, rawURL: makerURL)
+            }
+        } else if let mapper = mapperCredit?.trimmingCharacters(in: .whitespacesAndNewlines), !mapper.isEmpty {
+            let text = (mapper.lowercased().hasPrefix("mapped by") || mapper.lowercased().hasPrefix("synced by"))
+                ? mapper
+                : "Mapped by \(mapper)"
+            out.append(NSAttributedString(string: " · \(text)", attributes: baseAttrs))
+        }
+        return out
     }
 }
 

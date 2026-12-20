@@ -619,6 +619,47 @@ public final class SGSpicyLyricsParser: NSObject {
         return nil
     }
 
+    private static func extractUploadAttribution(from dict: [String: Any]) -> (uploaderName: String?, uploaderURL: String?, makerName: String?, makerURL: String?) {
+        let container = (dict["UploadAttribution"] as? [String: Any])
+            ?? (dict["uploadAttribution"] as? [String: Any])
+            ?? ((dict["metadata"] as? [String: Any])?["UploadAttribution"] as? [String: Any])
+            ?? ((dict["metadata"] as? [String: Any])?["uploadAttribution"] as? [String: Any])
+        guard let container else { return (nil, nil, nil, nil) }
+
+        func parseCredit(_ raw: Any?) -> (String?, String?) {
+            guard let entry = raw as? [String: Any] else { return (nil, nil) }
+            let nameKeys = ["username", "Username", "name", "Name", "displayName", "login"]
+            var name: String?
+            for k in nameKeys {
+                if let s = entry[k] as? String {
+                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { name = clean; break }
+                }
+            }
+            let urlKeys = ["url", "URL", "profileUrl", "profileURL"]
+            var url: String?
+            for k in urlKeys {
+                if let s = entry[k] as? String {
+                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { url = clean; break }
+                }
+            }
+            if url == nil {
+                if let idStr = entry["id"] as? String {
+                    let cleanId = idStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanId.isEmpty { url = "https://spicylyrics.org/uid/\(cleanId)" }
+                } else if let idNum = entry["id"] as? NSNumber {
+                    url = "https://spicylyrics.org/uid/\(idNum.stringValue)"
+                }
+            }
+            return (name, url)
+        }
+
+        let uploader = parseCredit(container["Uploader"] ?? container["uploader"])
+        let maker = parseCredit(container["Maker"] ?? container["maker"])
+        return (uploader.0, uploader.1, maker.0, maker.1)
+    }
+
     private static func withFallbackMapper(_ doc: SGSpicyLyricDocument, mapper: String?) -> SGSpicyLyricDocument {
         guard doc.mapperCredit == nil, let mapper, !mapper.isEmpty else { return doc }
         return SGSpicyLyricDocument(
@@ -629,6 +670,10 @@ public final class SGSpicyLyricsParser: NSObject {
             lines: doc.lines,
             songwriters: doc.songwriters,
             mapperCredit: mapper,
+            uploaderName: doc.uploaderName,
+            uploaderURL: doc.uploaderURL,
+            makerName: doc.makerName,
+            makerURL: doc.makerURL,
             isInstrumental: doc.isInstrumental,
             isrc: doc.isrc,
             title: doc.title,
@@ -769,6 +814,7 @@ public final class SGSpicyLyricsParser: NSObject {
 
         let songwriters = (dict["SongWriters"] as? [String]) ?? (dict["songwriters"] as? [String]) ?? []
         let mapper = extractMapperCredit(from: dict)
+        let uploadAttr = extractUploadAttribution(from: dict)
         let idsDict = dict["ids"] as? [String: Any]
         let isrc = (idsDict?["isrc"] as? String) ?? (dict["isrc"] as? String)
 
@@ -789,7 +835,24 @@ public final class SGSpicyLyricsParser: NSObject {
                 lines.append(SGSpicyLyricLine(startTimeMs: 0, endTimeMs: 0, syncType: .none, isBackgroundLine: isBg, lead: group))
             }
             guard !lines.isEmpty else { return nil }
-            return SGSpicyLyricDocument(trackURI: trackURI, sourceId: sourceId, sourceName: sourceName, syncType: .none, lines: lines, songwriters: songwriters, mapperCredit: mapper, isrc: isrc)
+            return SGSpicyLyricDocument(
+                trackURI: trackURI,
+                sourceId: sourceId,
+                sourceName: sourceName,
+                syncType: .none,
+                lines: lines,
+                songwriters: songwriters,
+                mapperCredit: mapper,
+                uploaderName: uploadAttr.uploaderName,
+                uploaderURL: uploadAttr.uploaderURL,
+                makerName: uploadAttr.makerName,
+                makerURL: uploadAttr.makerURL,
+                isInstrumental: false,
+                isrc: isrc,
+                title: nil,
+                artist: nil,
+                album: nil
+            )
         }
 
         let assumeSeconds = detectSecondsUnit(in: content)
@@ -872,7 +935,15 @@ public final class SGSpicyLyricsParser: NSObject {
             lines: lines,
             songwriters: songwriters,
             mapperCredit: mapper,
-            isrc: isrc
+            uploaderName: uploadAttr.uploaderName,
+            uploaderURL: uploadAttr.uploaderURL,
+            makerName: uploadAttr.makerName,
+            makerURL: uploadAttr.makerURL,
+            isInstrumental: false,
+            isrc: isrc,
+            title: nil,
+            artist: nil,
+            album: nil
         )
     }
 

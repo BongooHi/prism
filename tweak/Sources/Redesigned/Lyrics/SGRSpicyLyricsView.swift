@@ -814,6 +814,10 @@ private enum SpicySyllableSplitter {
             lines: splitLines,
             songwriters: document.songwriters,
             mapperCredit: document.mapperCredit,
+            uploaderName: document.uploaderName,
+            uploaderURL: document.uploaderURL,
+            makerName: document.makerName,
+            makerURL: document.makerURL,
             isInstrumental: document.isInstrumental,
             isrc: document.isrc,
             title: document.title,
@@ -3130,7 +3134,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let maskContainerView = UIView()
     private let edgeFadeMask = CAGradientLayer()
     private let scrollView = UIScrollView()
-    private let attributionLabel = UILabel()
+    private let attributionLabel = UITextView()
     private let loadingIndicator = SpicyLoadingIndicatorView()
     private let emptyStateLabel = UILabel()
     private var extrasButton: UIButton?
@@ -3224,10 +3228,18 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scrollView.delegate = self
         maskContainerView.addSubview(scrollView)
 
-        attributionLabel.numberOfLines = 0
-        attributionLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        attributionLabel.textColor = UIColor(white: 1.0, alpha: 0.46)
+        attributionLabel.backgroundColor = .clear
+        attributionLabel.isEditable = false
+        attributionLabel.isSelectable = true
+        attributionLabel.isScrollEnabled = false
+        attributionLabel.textContainerInset = .zero
+        attributionLabel.textContainer.lineFragmentPadding = 0
+        attributionLabel.dataDetectorTypes = []
         attributionLabel.textAlignment = .left
+        attributionLabel.linkTextAttributes = [
+            .foregroundColor: UIColor(white: 1.0, alpha: 0.68),
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
         attributionLabel.isHidden = true
         scrollView.addSubview(attributionLabel)
 
@@ -3241,7 +3253,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         loadingIndicator.alpha = 0
         addSubview(loadingIndicator)
 
-        emptyStateLabel.text = "Instrumental / No lyrics available"
+        emptyStateLabel.text = "No lyrics available for this track."
         emptyStateLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
         emptyStateLabel.textColor = UIColor(white: 1.0, alpha: 0.56)
         emptyStateLabel.textAlignment = .center
@@ -3785,10 +3797,23 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         if abs(scrollView.contentSize.height - targetH) > 0.5 || abs(scrollView.contentSize.width - built.width) > 0.5 {
             scrollView.contentSize = CGSize(width: built.width, height: targetH)
         }
+        let activeDoc = currentDocument
         if let text = attributionText, !text.isEmpty {
             let maxW = max(120, built.width - currentMargin * 2)
-            if attributionLabel.text != text {
-                attributionLabel.text = text
+            let desiredAttributed: NSAttributedString
+            if let doc = activeDoc, doc.hasUploadAttributionLinks {
+                desiredAttributed = doc.attributionFooterAttributedText
+            } else {
+                desiredAttributed = NSAttributedString(
+                    string: text,
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                        .foregroundColor: UIColor(white: 1.0, alpha: 0.46),
+                    ]
+                )
+            }
+            if attributionLabel.attributedText != desiredAttributed {
+                attributionLabel.attributedText = desiredAttributed
             }
             let fit = attributionLabel.sizeThatFits(CGSize(width: maxW, height: .greatestFiniteMagnitude))
             attributionLabel.frame = CGRect(x: currentMargin, y: built.footerTop + extraPush, width: maxW, height: ceil(fit.height))
@@ -4366,6 +4391,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         let pt = recognizer.location(in: scrollView)
+        if !attributionLabel.isHidden && attributionLabel.frame.contains(pt) {
+            return
+        }
         let halfGap = currentLineGap * 0.5
 
         for (idx, lineView) in mountedLines {
@@ -4403,6 +4431,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
         guard recognizer.state == .began, let doc = currentDocument, let layout = docLayout else { return }
         let pt = recognizer.location(in: scrollView)
+        if !attributionLabel.isHidden && attributionLabel.frame.contains(pt) {
+            return
+        }
         let halfGap = currentLineGap * 0.5
         for idx in mountedLines.keys {
             let l = layout.lines[idx]

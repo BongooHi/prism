@@ -27,6 +27,16 @@ static void enforceZeroWidth(UIView *view) {
     if (!zw.active) zw.active = YES;
 }
 
+static void restoreViewVisibility(UIView *view) {
+    if (!view) return;
+    NSLayoutConstraint *zw = objc_getAssociatedObject(view, &kZeroWidthKey);
+    if (zw && zw.active) zw.active = NO;
+    if (view.hidden) view.hidden = NO;
+    if (view.alpha < 0.99) view.alpha = 1.0;
+    if (!view.userInteractionEnabled) view.userInteractionEnabled = YES;
+    if (view.accessibilityElementsHidden) view.accessibilityElementsHidden = NO;
+}
+
 static CGRect visualRectForButton(UIView *arranged, UIView *host) {
     if (!arranged || !host) return CGRectZero;
     CGRect outer = SGFrameIn(arranged, host);
@@ -273,40 +283,94 @@ static BOOL isTrailingAttr(NSLayoutAttribute attr) {
     return attr == NSLayoutAttributeTrailing || attr == NSLayoutAttributeRight || attr == NSLayoutAttributeTrailingMargin;
 }
 
-static UIView *findVisibleAddButton(UIView *host, UIStackView *row, UIView *titleElement, UIView *moreBtn) {
+static BOOL isRemoveOrExcludeButton(UIView *view) {
+    if (!view) return NO;
+    __block BOOL matched = NO;
+    SGForEachView(view, ^(UIView *v) {
+        if (matched) return;
+        NSString *cls = NSStringFromClass(v.class);
+        if ([cls containsString:@"RemoveButtonElementUI"]) {
+            matched = YES;
+            return;
+        }
+        NSString *ident = v.accessibilityIdentifier.lowercaseString;
+        if (ident.length && ([ident containsString:@"remove"] || [ident containsString:@"exclude"] ||
+                             [ident containsString:@"dislike"] || [ident containsString:@"hide-button"] ||
+                             [ident containsString:@"x-button"] || [ident containsString:@"ban"])) {
+            matched = YES;
+        }
+    });
+    return matched;
+}
+
+static BOOL isAddOrCurationView(UIView *v, UIView *moreBtn) {
+    if (!v || v == moreBtn || [v isDescendantOfView:moreBtn]) return NO;
+    NSString *cls = NSStringFromClass(v.class);
+    if ([cls containsString:@"CurationButtonElementUI"] ||
+        [cls containsString:@"SkipAddButtonElementUI"] ||
+        [cls containsString:@"AddButtonElementUI"]) {
+        return YES;
+    }
+    NSString *ident = v.accessibilityIdentifier.lowercaseString;
+    if (!ident.length) return NO;
+    if ([ident containsString:@"remove"] || [ident containsString:@"exclude"] ||
+        [ident containsString:@"dislike"] || [ident containsString:@"more"] ||
+        [ident containsString:@"context"] || [ident containsString:@"share"] ||
+        [ident containsString:@"queue"] || [ident containsString:@"connect"]) {
+        return NO;
+    }
+    return [ident containsString:@"curation-button"] ||
+           [ident containsString:@"nowplaying-add"] ||
+           [ident containsString:@"add-to-button"] ||
+           [ident containsString:@"heart"] ||
+           [ident containsString:@"like"] ||
+           [ident containsString:@"save"] ||
+           [ident containsString:@"curation"] ||
+           [ident containsString:@"add"];
+}
+
+static UIView *findAddButton(UIView *host, UIStackView *row, UIView *titleElement, UIView *moreBtn) {
     UIView *cached = objc_getAssociatedObject(host, &kAddKey);
-    if (cached && (![cached isDescendantOfView:host] || cached.hidden || cached.alpha < 0.01 || cached.bounds.size.width < 1)) {
+    if (cached && ![cached isDescendantOfView:host]) {
         objc_setAssociatedObject(host, &kAddKey, nil, OBJC_ASSOCIATION_ASSIGN);
         cached = nil;
     }
-    UIView *add = cached ?: SGRFindByIdentifier(host, @"now-playing-add-to-button*", &kAddKey);
-    if (add && (add.hidden || add.alpha < 0.01 || add.bounds.size.width < 1)) add = nil;
-    if (!add) {
-        __block UIView *found = nil;
+    if (cached) return cached;
+
+    __block UIView *found = nil;
+    // Prefer Spotify 9.1.86's exact curation / add button classes first.
+    SGForEachView(host, ^(UIView *v) {
+        if (found || v == moreBtn || [v isDescendantOfView:moreBtn]) return;
+        NSString *cls = NSStringFromClass(v.class);
+        if ([cls containsString:@"CurationButtonElementUI"] ||
+            [cls containsString:@"SkipAddButtonElementUI"] ||
+            [cls containsString:@"AddButtonElementUI"]) {
+            found = v;
+        }
+    });
+    if (!found) {
         SGForEachView(host, ^(UIView *v) {
-            if (found || v == moreBtn || [v isDescendantOfView:moreBtn]) return;
-            if (v.hidden || v.alpha < 0.01 || v.bounds.size.width < 1) return;
-            NSString *ident = v.accessibilityIdentifier.lowercaseString;
-            if ([ident containsString:@"add"] || [ident containsString:@"heart"] ||
-                [ident containsString:@"save"] || [ident containsString:@"curation"] ||
-                [ident containsString:@"like"]) {
+            if (found) return;
+            if (isAddOrCurationView(v, moreBtn)) {
                 found = v;
             }
         });
-        add = found;
     }
-    if (!add && row && titleElement) {
+    if (!found && row && titleElement) {
         NSUInteger titleIdx = [row.arrangedSubviews indexOfObject:titleElement];
         if (titleIdx != NSNotFound) {
             for (NSInteger i = (NSInteger)row.arrangedSubviews.count - 1; i > (NSInteger)titleIdx; i--) {
                 UIView *sub = row.arrangedSubviews[i];
-                if (sub == moreBtn || sub.hidden || sub.alpha < 0.01 || sub.bounds.size.width < 1) continue;
-                add = sub;
+                if (sub == moreBtn || isRemoveOrExcludeButton(sub)) continue;
+                found = sub;
                 break;
             }
         }
     }
-    return add;
+    if (found) {
+        objc_setAssociatedObject(host, &kAddKey, found, OBJC_ASSOCIATION_ASSIGN);
+    }
+    return found;
 }
 
 static void fireNativeMoreDirectly(UIView *nativeBtn) {
@@ -409,7 +473,7 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         }
     }
 
-    UIView *add = findVisibleAddButton(host, row, titleElement, moreBtn);
+    UIView *add = findAddButton(host, row, titleElement, moreBtn);
     UIView *addArranged = nil;
     if (row && add && [add isDescendantOfView:row]) {
         for (UIView *v = add; v && v != row; v = v.superview) {
@@ -425,7 +489,10 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         }
     }
 
+    if (host.clipsToBounds) host.clipsToBounds = NO;
+    moreBtn.layer.zPosition = 2;
     if (titleElement) {
+        titleElement.layer.zPosition = 0;
         titleElement.clipsToBounds = YES;
         if (!CGAffineTransformIsIdentity(titleElement.transform)) {
             titleElement.transform = CGAffineTransformIdentity;
@@ -436,12 +503,20 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
             }
         });
     }
+    if (add) restoreViewVisibility(add);
+    if (addArranged && addArranged != moreBtn) {
+        restoreViewVisibility(addArranged);
+        if (addArranged.clipsToBounds) addArranged.clipsToBounds = NO;
+        addArranged.layer.zPosition = 1;
+    }
 
     // Suppress Spotify's Smart Shuffle exclude (×) button & dead leading spacers, then drive outerRow's
     // Auto Layout leading/trailing constraints so titleElement naturally spans from 18pt (normal) or
     // 88pt (inline lyrics) to strictly 12pt before the visible +/✓ glyph (which sits 10pt left of ⋯).
+    // Never blindly vanish an unidentified trailing action button (prevents hiding the Like/Plus button).
     CGFloat wantVisRight = CGRectGetMinX(btnFrame) - 10.0;
     if (row) {
+        if (row.clipsToBounds) row.clipsToBounds = NO;
         NSUInteger titleIdx = titleElement ? [row.arrangedSubviews indexOfObject:titleElement] : NSNotFound;
         NSUInteger idx = 0;
         for (UIView *sub in row.arrangedSubviews) {
@@ -449,7 +524,7 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
                 idx++;
                 continue;
             }
-            if (titleIdx != NSNotFound && idx != titleIdx) {
+            if (titleIdx != NSNotFound && (idx < titleIdx || isRemoveOrExcludeButton(sub))) {
                 SGRPlayerVanish(sub);
                 enforceZeroWidth(sub);
             }
@@ -478,6 +553,7 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         while ([outerRow.superview isKindOfClass:UIStackView.class] && outerRow.superview != host) {
             outerRow = (UIStackView *)outerRow.superview;
         }
+        if (outerRow.clipsToBounds) outerRow.clipsToBounds = NO;
         UIView *pinParent = outerRow.superview ?: host;
         CGFloat parentLeftInHost = (pinParent == host) ? 0.0 : CGRectGetMinX(SGFrameIn(pinParent, host));
         CGFloat parentRightInsetInHost = (pinParent == host) ? 0.0 : MAX(0.0, host.bounds.size.width - CGRectGetMaxX(SGFrameIn(pinParent, host)));
@@ -530,10 +606,15 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         CGRect visAdd = visualRectForButton(addArranged, host);
         CGFloat rawVisRight = CGRectGetMaxX(visAdd) - addArranged.transform.tx;
         CGFloat deltaX = wantVisRight - rawVisRight;
-        CGAffineTransform nudge = (fabs(deltaX) > 0.5) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
-        if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
-        CGRect finalVisAdd = visualRectForButton(addArranged, host);
-        rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
+        if (addArranged.bounds.size.width >= 8.0 && visAdd.size.width >= 8.0 && rawVisRight > 0.0 && fabs(deltaX) <= 120.0) {
+            CGAffineTransform nudge = (fabs(deltaX) > 0.5) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
+            if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
+            CGRect finalVisAdd = visualRectForButton(addArranged, host);
+            rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
+        } else {
+            if (!CGAffineTransformIsIdentity(addArranged.transform)) addArranged.transform = CGAffineTransformIdentity;
+            if (visAdd.size.width >= 8.0) rightLimit = MIN(rightLimit, CGRectGetMinX(visAdd));
+        }
     }
 
     if (titleElement && titleElement.bounds.size.height >= 1) {

@@ -192,9 +192,12 @@ SGLyricsAsk SGSpicyLyricsAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResu
                 NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
                 NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:query.trackID];
                 NSString *rawSource = SGLyricsString(root[@"source"]) ?: SGLyricsString(root[@"Type"]);
-                BOOL hasMapper = SGLyricsString(root[@"mapper"]).length > 0 || SGLyricsString(root[@"contributor"]).length > 0;
+                BOOL hasUploadAttr = [root[@"UploadAttribution"] isKindOfClass:NSDictionary.class] ||
+                                     [root[@"uploadAttribution"] isKindOfClass:NSDictionary.class];
+                BOOL hasMapper = hasUploadAttr || SGLyricsString(root[@"mapper"]).length > 0 || SGLyricsString(root[@"contributor"]).length > 0;
                 BOOL isAppleCatalog = !hasMapper && rawSource.length > 0 && [rawSource.lowercaseString containsString:@"apple"];
-                NSString *srcId = isAppleCatalog ? @"apple_music" : @"spicy";
+                BOOL isSpicyCommunity = [rawSource.lowercaseString isEqualToString:@"spicy_lyrics"] || hasUploadAttr;
+                NSString *srcId = isAppleCatalog ? @"apple_music" : (isSpicyCommunity ? @"spicy_lyrics" : @"spicy");
                 NSString *srcName = isAppleCatalog ? @"Apple Music" : @"Spicy Lyrics";
                 SGSpicyLyricDocument *doc = data.length
                     ? [SGSpicyLyricsParser parseJSON:data trackURI:trackURI sourceId:srcId sourceName:srcName preferredTranslationLang:SGLyricsTranslationLanguage()]

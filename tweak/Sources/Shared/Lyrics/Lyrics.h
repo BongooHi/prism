@@ -14,7 +14,6 @@
 // being where translations show), and whether lines timed only by the line are swept word by word.
 SGModSection *SGLyricsSourcesSection(BOOL namingSource);
 SGModSection *SGLyricsChoreographySection(void);
-SGModSection *SGLyricsCreditsSection(void);
 SGModRow *SGLyricsRendererModeRow(void);
 SGModRow *SGLyricsSyncPriorityRow(void);
 SGModRow *SGLyricsScrollSpeedRow(void);
