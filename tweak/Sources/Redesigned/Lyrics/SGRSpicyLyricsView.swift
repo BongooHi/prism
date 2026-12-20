@@ -748,8 +748,8 @@ private enum SpicySyllableSplitter {
         if let current = CFLocaleCopyCurrent(), CFStringIsHyphenationAvailableForLocale(current) {
             return current
         }
-        if let fallback = CFLocaleCreate(kCFAllocatorDefault, "en_US" as CFString),
-           CFStringIsHyphenationAvailableForLocale(fallback) {
+        let fallback = Locale(identifier: "en_US") as CFLocale
+        if CFStringIsHyphenationAvailableForLocale(fallback) {
             return fallback
         }
         return nil
