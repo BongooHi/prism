@@ -296,7 +296,7 @@ NSArray<NSString *> *SGLyricsOrderForPreset(SGLyricsPreset preset) {
         case SGLyricsPresetSyllableStrict:
             return @[@"local", @"unison", @"amll", @"spicy", @"binilyrics", @"musixmatch", @"qrc", @"krc", @"netease"];
         case SGLyricsPresetAsianAnime:
-            return @[@"local", @"amll", @"qrc", @"krc", @"netease", @"spicy", @"binilyrics", @"unison", @"lrclib"];
+            return @[@"qrc", @"krc", @"amll", @"netease", @"spicy", @"binilyrics", @"unison", @"local", @"lrclib"];
         case SGLyricsPresetCustom:
             return SGLyricsOrder();
     }
