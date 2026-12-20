@@ -25,3 +25,14 @@ extern NSNotificationName const SGCacheDidClearNotification;
 unsigned long long SGCacheDiskUsageBytes(void);
 NSString *SGCacheFormattedDiskUsage(void);
 void SGCacheClearAll(void);
+
+// Bounded LRU media cache (150 MB disk cap + 32 MB memory cap) under Library/Caches/com.prism.media,
+// kept separate from the lyrics cache so clearing one does not wipe the other.
+NSData *SGMediaCacheReadData(NSString *space, NSString *key, NSTimeInterval maxAge);
+void SGMediaCacheWriteData(NSString *space, NSString *key, NSData *data);
+void SGMediaCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image));
+void SGMediaCacheSaveMetadata(NSString *trackID, NSDictionary *metadata);
+NSDictionary *SGMediaCacheReadMetadata(NSString *trackID);
+unsigned long long SGMediaCacheDiskUsageBytes(void);
+NSString *SGMediaCacheFormattedDiskUsage(void);
+void SGMediaCacheClearAll(void);

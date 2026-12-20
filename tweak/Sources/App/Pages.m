@@ -97,10 +97,16 @@ static UIViewController *lyricsPage(void) {
     if (redesigned) {
         [sections addObject:SGLyricsChoreographySection()];
         [sections addObject:SGLyricsCustomizationSection()];
-        [sections addObject:SGSection(@"Display", @[SGRLyricsTextSizesRow(), SGLyricsTranslationLanguageRow(), SGLyricsMeaningsRow()])];
+        [sections addObject:SGSection(@"Display", @[
+            SGRLyricsTextSizesRow(),
+            SGLyricsTranslationLanguageRow(),
+            SGLyricsTargetLanguageRow(),
+            SGLyricsGeminiAPIKeyRow(),
+            SGLyricsMeaningsRow(),
+        ])];
     }
     [sections addObject:SGSection(nil, more)];
-    [sections addObject:SGSection(nil, @[SGLyricsClearCacheRow()])];
+    [sections addObject:SGSection(nil, @[SGLyricsClearCacheRow(), SGLyricsClearMediaCacheRow()])];
     return [[SGModPage alloc] initWithTitle:@"Lyrics" intro:SGRestartNote sections:sections footer:nil];
 }
 

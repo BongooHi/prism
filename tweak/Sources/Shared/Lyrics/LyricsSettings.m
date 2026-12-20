@@ -92,6 +92,53 @@ NSInteger SGLyricsTextAlignmentIndex(void) {
     return SGInt(SGKeyLyricsTextAlignment, 0) == 1 ? 1 : 0; // 0 = Left, 1 = Center
 }
 
+static NSArray<NSString *> *targetLanguageCodes(void) {
+    return @[@"en", @"es", @"ja", @"ko", @"zh-CN", @"vi", @"fr", @"de", @"pt", @"it", @"ru", @"ar"];
+}
+
+static NSArray<NSString *> *targetLanguageNames(void) {
+    return @[@"English", @"Spanish", @"Japanese", @"Korean", @"Chinese (Simplified)",
+             @"Vietnamese", @"French", @"German", @"Portuguese", @"Italian", @"Russian", @"Arabic"];
+}
+
+NSString *SGLyricsGeminiAPIKey(void) {
+    NSString *raw = [NSUserDefaults.standardUserDefaults stringForKey:SGKeyLyricsGeminiAPIKey];
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return trimmed.length ? trimmed : nil;
+}
+
+void SGSetLyricsGeminiAPIKey(NSString *key) {
+    NSString *trimmed = [key stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length) [NSUserDefaults.standardUserDefaults setObject:trimmed forKey:SGKeyLyricsGeminiAPIKey];
+    else [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyLyricsGeminiAPIKey];
+    notifyLyricsChoreographyChanged();
+}
+
+NSString *SGLyricsTargetLanguageCode(void) {
+    NSArray<NSString *> *codes = targetLanguageCodes();
+    NSInteger idx = SGInt(SGKeyLyricsTargetLanguage, 0);
+    if (idx < 0 || idx >= (NSInteger)codes.count) idx = 0;
+    return codes[(NSUInteger)idx];
+}
+
+NSString *SGLyricsTargetLanguageName(void) {
+    NSArray<NSString *> *names = targetLanguageNames();
+    NSInteger idx = SGInt(SGKeyLyricsTargetLanguage, 0);
+    if (idx < 0 || idx >= (NSInteger)names.count) idx = 0;
+    return names[(NSUInteger)idx];
+}
+
+SGLyricsTextDisplayMode SGLyricsGetTextDisplayMode(void) {
+    NSInteger raw = SGInt(SGKeyLyricsTextDisplayMode, SGLyricsTextDisplayOff);
+    if (raw < SGLyricsTextDisplayOff || raw > SGLyricsTextDisplayBoth) return SGLyricsTextDisplayOff;
+    return (SGLyricsTextDisplayMode)raw;
+}
+
+void SGLyricsSetTextDisplayMode(SGLyricsTextDisplayMode mode) {
+    SGSetInt(SGKeyLyricsTextDisplayMode, mode);
+    notifyLyricsChoreographyChanged();
+}
+
 SGModSection *SGLyricsSourcesSection(BOOL namingSource) {
     SGModRow *sources = SGPageRow(@"Sources", ^UIViewController *{ return SGLyricsSourcesPage(); });
     sources.value = ^NSString *{
@@ -282,6 +329,53 @@ static void confirmClearLyricsCache(void) {
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
+static void promptGeminiAPIKey(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Gemini API Key"
+        message:@"Enter your Google AI Studio Gemini API key to enable single-batch lyric translations. Stored locally on your device and cached per track."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"AIza...";
+        tf.text = SGLyricsGeminiAPIKey() ?: @"";
+        tf.secureTextEntry = YES;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        SGSetLyricsGeminiAPIKey(alert.textFields.firstObject.text);
+    }]];
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
+
+SGModRow *SGLyricsGeminiAPIKeyRow(void) {
+    SGModRow *row = SGStatActionRow(@"Gemini API key",
+                                    @"Powers single-batch lyric translations",
+                                    ^NSString *{ return SGLyricsGeminiAPIKey().length ? @"Configured" : @"Not set"; },
+                                    ^{ promptGeminiAPIKey(); });
+    return SGWithSymbol(row, @"sparkles");
+}
+
+SGModRow *SGLyricsTargetLanguageRow(void) {
+    SGModRow *row = SGChoiceRow(@"Target language", nil, SGKeyLyricsTargetLanguage, targetLanguageNames(), 0);
+    row.choiceFooter = @"Target language used for Gemini-powered lyric translations. Results are cached locally per track and language.";
+    row.chosen = ^(__unused NSInteger index) {
+        notifyLyricsChoreographyChanged();
+    };
+    return SGWithSymbol(row, @"globe");
+}
+
+static void confirmClearMediaCache(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear Media Cache?"
+                                                                  message:@"Removes cached high-res artwork, provider assets, and track metadata (up to 150 MB LRU). Lyrics cache is kept."
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Clear Media Cache" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        SGMediaCacheClearAll();
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
+
 SGModRow *SGLyricsClearCacheRow(void) {
     return SGWithSymbol(
         SGStatActionRow(@"Clear Lyrics Cache",
@@ -289,5 +383,15 @@ SGModRow *SGLyricsClearCacheRow(void) {
                         ^NSString *{ return SGLyricsCacheFormattedSize(); },
                         ^{ confirmClearLyricsCache(); }),
         @"trash"
+    );
+}
+
+SGModRow *SGLyricsClearMediaCacheRow(void) {
+    return SGWithSymbol(
+        SGStatActionRow(@"Clear Media Cache",
+                        @"Artwork, provider assets & metadata (150 MB LRU)",
+                        ^NSString *{ return SGMediaCacheFormattedDiskUsage(); },
+                        ^{ confirmClearMediaCache(); }),
+        @"photo.on.rectangle"
     );
 }

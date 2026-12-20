@@ -24,7 +24,10 @@ SGModRow *SGLockScreenLyricsRow(void);
 SGModRow *SGLyricsTranslationLanguageRow(void);
 SGModRow *SGLyricsWordTimingRow(void);
 SGModRow *SGLyricsSyllableTimingRow(void);
+SGModRow *SGLyricsGeminiAPIKeyRow(void);
+SGModRow *SGLyricsTargetLanguageRow(void);
 SGModRow *SGLyricsClearCacheRow(void);
+SGModRow *SGLyricsClearMediaCacheRow(void);
 
 // Sweeps a line timed only by the line word by word, on the estimate of when each word is sung, as if
 // the source had timed them. Off, such a line lights up whole as it starts. Off by default: the
@@ -48,6 +51,18 @@ SGModRow *SGLyricsClearCacheRow(void);
 #define SGKeyLyricsLineSpacingScale @"spotifyglass.lyricsLineSpacingScale"
 #define SGKeyLyricsBlurIntensity @"spotifyglass.lyricsBlurIntensity"
 #define SGKeyLyricsTextAlignment @"spotifyglass.lyricsTextAlignment"
+
+// Offline romanization & Gemini batched translation settings.
+#define SGKeyLyricsGeminiAPIKey @"spotifyglass.lyricsGeminiApiKey"
+#define SGKeyLyricsTargetLanguage @"spotifyglass.lyricsTargetLanguage"
+#define SGKeyLyricsTextDisplayMode @"spotifyglass.lyricsTextDisplayMode"
+
+typedef NS_ENUM(NSInteger, SGLyricsTextDisplayMode) {
+    SGLyricsTextDisplayOff = 0,
+    SGLyricsTextDisplayRomanization = 1,
+    SGLyricsTextDisplayTranslation = 2,
+    SGLyricsTextDisplayBoth = 3,
+};
 
 typedef NS_ENUM(NSInteger, SGLyricsRendererMode) {
     SGLyricsRendererSpicy = 0,      // 1:1 Spicy Lyrics Mobile renderer (default)
@@ -89,6 +104,12 @@ NSInteger SGLyricsFontWeightIndex(void);
 double SGLyricsLineSpacingScale(void);
 double SGLyricsBlurIntensity(void);
 NSInteger SGLyricsTextAlignmentIndex(void);
+NSString *SGLyricsGeminiAPIKey(void);
+void SGSetLyricsGeminiAPIKey(NSString *key);
+NSString *SGLyricsTargetLanguageCode(void);
+NSString *SGLyricsTargetLanguageName(void);
+SGLyricsTextDisplayMode SGLyricsGetTextDisplayMode(void);
+void SGLyricsSetTextDisplayMode(SGLyricsTextDisplayMode mode);
 
 // How finely a line was timed by where it came from. The words of a line timed by the line are still
 // there, each with an estimated time, for a page that wants to sweep them anyway; a line with no time

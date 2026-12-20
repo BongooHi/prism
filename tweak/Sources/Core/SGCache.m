@@ -154,22 +154,149 @@ void SGCacheWriteObject(NSString *space, NSString *key, id object, NSUInteger co
 }
 
 void SGCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image)) {
+    SGMediaCacheFetchArtwork(url, done);
+}
+
+#pragma mark - Bounded 150 MB LRU Media Cache (Artwork, Provider Assets, Track Metadata)
+
+static const NSUInteger kMediaMemoryDataLimit = 32 * 1024 * 1024;   // 32 MB raw media memory cache
+static const NSUInteger kMediaMemoryObjectCount = 120;
+static const unsigned long long kMediaDiskBudgetBytes = 150ULL * 1024ULL * 1024ULL; // 150 MB LRU disk cap
+static const NSTimeInterval kMediaMetadataMaxAge = 14 * 24 * 60 * 60;
+
+static NSCache<NSString *, NSData *> *mediaDataCache(void) {
+    static NSCache<NSString *, NSData *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.totalCostLimit = kMediaMemoryDataLimit;
+        cache.countLimit = 180;
+    });
+    return cache;
+}
+
+static NSCache<NSString *, id> *mediaObjectCache(void) {
+    static NSCache<NSString *, id> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = kMediaMemoryObjectCount;
+    });
+    return cache;
+}
+
+static NSString *mediaCacheRoot(void) {
+    static NSString *root;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+        root = [caches stringByAppendingPathComponent:@"com.prism.media"];
+    });
+    return root;
+}
+
+static NSString *mediaDiskPath(NSString *space, NSString *key) {
+    return [[mediaCacheRoot() stringByAppendingPathComponent:safeSpace(space)] stringByAppendingPathComponent:sha256Hex(key)];
+}
+
+static void pruneMediaDiskLRU(void) {
+    static NSUInteger writes;
+    if (++writes % 16 != 0) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *rootURL = [NSURL fileURLWithPath:mediaCacheRoot()];
+    NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:rootURL
+                                  includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLFileSizeKey, NSURLContentModificationDateKey]
+                                                     options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                errorHandler:nil];
+    NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
+    unsigned long long total = 0;
+    for (NSURL *url in en) {
+        NSNumber *isFile = nil, *size = nil;
+        NSDate *mtime = nil;
+        [url getResourceValue:&isFile forKey:NSURLIsRegularFileKey error:nil];
+        if (!isFile.boolValue) continue;
+        [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        [url getResourceValue:&mtime forKey:NSURLContentModificationDateKey error:nil];
+        unsigned long long bytes = size.unsignedLongLongValue;
+        total += bytes;
+        [files addObject:@{@"url": url, @"size": @(bytes), @"date": mtime ?: NSDate.distantPast}];
+    }
+    if (total <= kMediaDiskBudgetBytes) return;
+    // Evict least-recently-used entries first until down to 75% of budget (112.5 MB).
+    [files sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"date"] compare:b[@"date"]];
+    }];
+    unsigned long long target = kMediaDiskBudgetBytes * 3 / 4;
+    for (NSDictionary *entry in files) {
+        if (total <= target) break;
+        [fm removeItemAtURL:entry[@"url"] error:nil];
+        total -= [entry[@"size"] unsignedLongLongValue];
+    }
+}
+
+NSData *SGMediaCacheReadData(NSString *space, NSString *key, NSTimeInterval maxAge) {
+    if (!key.length) return nil;
+    NSString *mkey = memoryKey(space, key);
+    NSData *hit = [mediaDataCache() objectForKey:mkey];
+    if (hit) return hit;
+    if (!SGPowerDiskCacheEnabled()) return nil;
+
+    NSString *path = mediaDiskPath(space, key);
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    if (!attrs) return nil;
+    if (maxAge > 0) {
+        NSDate *modified = attrs[NSFileModificationDate];
+        if (modified && -modified.timeIntervalSinceNow > maxAge) {
+            dispatch_async(ioQueue(), ^{ [NSFileManager.defaultManager removeItemAtPath:path error:nil]; });
+            return nil;
+        }
+    }
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length) {
+        [mediaDataCache() setObject:data forKey:mkey cost:data.length];
+        // Refresh mtime for LRU ordering.
+        dispatch_async(ioQueue(), ^{
+            [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate: [NSDate date]} ofItemAtPath:path error:nil];
+        });
+    }
+    return data;
+}
+
+void SGMediaCacheWriteData(NSString *space, NSString *key, NSData *data) {
+    if (!key.length || !data.length) return;
+    NSString *mkey = memoryKey(space, key);
+    [mediaDataCache() setObject:data forKey:mkey cost:data.length];
+    if (!SGPowerDiskCacheEnabled()) return;
+
+    NSString *path = mediaDiskPath(space, key);
+    NSData *copy = [data copy];
+    dispatch_async(ioQueue(), ^{
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *dir = path.stringByDeletingLastPathComponent;
+        if (![fm fileExistsAtPath:dir]) [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        [copy writeToFile:path options:NSDataWritingAtomic error:nil];
+        pruneMediaDiskLRU();
+    });
+}
+
+void SGMediaCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image)) {
     if (!done) return;
     if (!url.absoluteString.length) {
         dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
         return;
     }
     NSString *key = url.absoluteString;
-    UIImage *cachedImg = SGCacheReadObject(@"artwork-img", key);
+    NSString *objKey = memoryKey(@"artwork-img", key);
+    UIImage *cachedImg = [mediaObjectCache() objectForKey:objKey];
     if ([cachedImg isKindOfClass:UIImage.class]) {
         dispatch_async(dispatch_get_main_queue(), ^{ done(cachedImg); });
         return;
     }
-    NSData *cachedData = SGCacheReadData(@"artwork", key, kArtworkMaxAge);
+    NSData *cachedData = SGMediaCacheReadData(@"artwork", key, kArtworkMaxAge);
     if (cachedData.length) {
         dispatch_async(ioQueue(), ^{
             UIImage *img = [UIImage imageWithData:cachedData];
-            if (img) SGCacheWriteObject(@"artwork-img", key, img, cachedData.length);
+            if (img) [mediaObjectCache() setObject:img forKey:objKey cost:cachedData.length];
             dispatch_async(dispatch_get_main_queue(), ^{ done(img); });
         });
         return;
@@ -179,11 +306,59 @@ void SGCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image)) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         UIImage *img = (!error && status >= 200 && status < 300 && data.length) ? [UIImage imageWithData:data] : nil;
         if (img) {
-            SGCacheWriteData(@"artwork", key, data);
-            SGCacheWriteObject(@"artwork-img", key, img, data.length);
+            SGMediaCacheWriteData(@"artwork", key, data);
+            [mediaObjectCache() setObject:img forKey:objKey cost:data.length];
         }
         dispatch_async(dispatch_get_main_queue(), ^{ done(img); });
     }] resume];
+}
+
+void SGMediaCacheSaveMetadata(NSString *trackID, NSDictionary *metadata) {
+    if (!trackID.length || ![metadata isKindOfClass:NSDictionary.class] || !metadata.count) return;
+    if (![NSJSONSerialization isValidJSONObject:metadata]) return;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:metadata options:0 error:nil];
+    if (json.length) SGMediaCacheWriteData(@"metadata", trackID, json);
+}
+
+NSDictionary *SGMediaCacheReadMetadata(NSString *trackID) {
+    if (!trackID.length) return nil;
+    NSData *data = SGMediaCacheReadData(@"metadata", trackID, kMediaMetadataMaxAge);
+    if (!data.length) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
+}
+
+unsigned long long SGMediaCacheDiskUsageBytes(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *rootURL = [NSURL fileURLWithPath:mediaCacheRoot()];
+    NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:rootURL
+                                  includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLFileSizeKey]
+                                                     options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                errorHandler:nil];
+    unsigned long long total = 0;
+    for (NSURL *url in en) {
+        NSNumber *isFile = nil, *size = nil;
+        [url getResourceValue:&isFile forKey:NSURLIsRegularFileKey error:nil];
+        if (!isFile.boolValue) continue;
+        [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        total += size.unsignedLongLongValue;
+    }
+    return total;
+}
+
+NSString *SGMediaCacheFormattedDiskUsage(void) {
+    unsigned long long bytes = SGMediaCacheDiskUsageBytes();
+    if (bytes == 0) return @"Empty";
+    return [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile];
+}
+
+void SGMediaCacheClearAll(void) {
+    [mediaDataCache() removeAllObjects];
+    [mediaObjectCache() removeAllObjects];
+    dispatch_sync(ioQueue(), ^{
+        [NSFileManager.defaultManager removeItemAtPath:mediaCacheRoot() error:nil];
+    });
+    SGLog(@"media cache: cleared memory and disk cache");
 }
 
 unsigned long long SGCacheDiskUsageBytes(void) {

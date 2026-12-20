@@ -142,12 +142,60 @@ static NSString *stringIn(id value) {
     return [value isKindOfClass:NSString.class] ? value : nil;
 }
 
-// The hit whose title and artist both agree with the track's; a song only near it would explain
-// lines it does not have.
+// Strip leftover HTML tags, decode common HTML entities, and normalize whitespace/linebreaks.
+static NSString *cleanGeniusBody(NSString *raw) {
+    if (!raw.length) return @"";
+    NSString *s = raw;
+    static NSRegularExpression *brRegex, *blockCloseRegex, *tagRegex, *multiNewlineRegex;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        brRegex = [NSRegularExpression regularExpressionWithPattern:@"<br\\s*/?>" options:NSRegularExpressionCaseInsensitive error:nil];
+        blockCloseRegex = [NSRegularExpression regularExpressionWithPattern:@"</(?:p|div|li|blockquote|h[1-6])>" options:NSRegularExpressionCaseInsensitive error:nil];
+        tagRegex = [NSRegularExpression regularExpressionWithPattern:@"<[^>]+>" options:0 error:nil];
+        multiNewlineRegex = [NSRegularExpression regularExpressionWithPattern:@"\\n{3,}" options:0 error:nil];
+    });
+    s = [brRegex stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@"\n"];
+    s = [blockCloseRegex stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@"\n\n"];
+    s = [tagRegex stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@""];
+    NSDictionary<NSString *, NSString *> *entities = @{
+        @"&amp;": @"&",
+        @"&lt;": @"<",
+        @"&gt;": @">",
+        @"&quot;": @"\"",
+        @"&apos;": @"'",
+        @"&#39;": @"'",
+        @"&#x27;": @"'",
+        @"&#x2F;": @"/",
+        @"&nbsp;": @" ",
+    };
+    for (NSString *ent in entities) {
+        if ([s containsString:ent]) s = [s stringByReplacingOccurrencesOfString:ent withString:entities[ent]];
+    }
+    s = [s stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    s = [multiNewlineRegex stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@"\n\n"];
+    return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+static NSString *primaryArtistName(NSString *artist) {
+    if (!artist.length) return @"";
+    NSString *lead = artist;
+    for (NSString *sep in @[@", ", @" feat. ", @" feat ", @" ft. ", @" ft ", @" & ", @" x "]) {
+        NSRange r = [lead rangeOfString:sep options:NSCaseInsensitiveSearch];
+        if (r.location != NSNotFound && r.location > 0) {
+            lead = [lead substringToIndex:r.location];
+        }
+    }
+    return [lead stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+// The hit whose title and primary artist both agree with the track's; fails silently if no match.
 static NSNumber *songIn(NSDictionary *response, NSString *title, NSString *artist) {
     NSString *wantTitle = folded(bareTitle(title));
-    NSString *wantArtist = folded([artist componentsSeparatedByString:@", "].firstObject);
+    NSString *wantArtist = folded(primaryArtistName(artist));
+    if (!wantTitle.length || !wantArtist.length) return nil;
     id sections = response[@"sections"];
+    NSNumber *fallbackID = nil;
     for (NSDictionary *section in [sections isKindOfClass:NSArray.class] ? sections : @[]) {
         id hits = [section isKindOfClass:NSDictionary.class] ? section[@"hits"] : nil;
         for (NSDictionary *hit in [hits isKindOfClass:NSArray.class] ? hits : @[]) {
@@ -155,13 +203,19 @@ static NSNumber *songIn(NSDictionary *response, NSString *title, NSString *artis
             if (![song isKindOfClass:NSDictionary.class] || ![song[@"id"] isKindOfClass:NSNumber.class]) continue;
             NSString *hitTitle = folded(bareTitle(stringIn(song[@"title"])));
             NSString *hitArtists = folded(stringIn(song[@"artist_names"]) ?: @"");
-            BOOL titled = [hitTitle isEqualToString:wantTitle];
-            BOOL byArtist = wantArtist.length && hitArtists.length
-                && ([hitArtists containsString:wantArtist] || [wantArtist containsString:hitArtists]);
-            if (titled && byArtist) return song[@"id"];
+            NSDictionary *primary = [song[@"primary_artist"] isKindOfClass:NSDictionary.class] ? song[@"primary_artist"] : nil;
+            NSString *hitPrimary = folded(stringIn(primary[@"name"]) ?: @"");
+            BOOL byArtist = (hitPrimary.length && ([hitPrimary isEqualToString:wantArtist] || [hitPrimary containsString:wantArtist] || [wantArtist containsString:hitPrimary]))
+                || (hitArtists.length && ([hitArtists containsString:wantArtist] || [wantArtist containsString:hitArtists]));
+            if (!byArtist) continue;
+            if ([hitTitle isEqualToString:wantTitle]) return song[@"id"];
+            if (!fallbackID && MIN(hitTitle.length, wantTitle.length) >= 5 &&
+                ([hitTitle containsString:wantTitle] || [wantTitle containsString:hitTitle])) {
+                fallbackID = song[@"id"];
+            }
         }
     }
-    return nil;
+    return fallbackID;
 }
 
 // By the annotation, not the referent: a referent the artist spoke to is "verified" as a whole, the
@@ -184,8 +238,8 @@ static void addMeanings(NSDictionary *response, NSMutableArray<SGLyricsMeaning *
             if (![annotation isKindOfClass:NSDictionary.class] || [annotation[@"deleted"] boolValue]) continue;
             if ([stringIn(annotation[@"state"]) isEqualToString:@"rejected"]) continue;
             id body = annotation[@"body"];
-            NSString *text = [stringIn([body isKindOfClass:NSDictionary.class] ? body[@"plain"] : nil)
-                              stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSString *rawText = [body isKindOfClass:NSDictionary.class] ? (stringIn(body[@"plain"]) ?: stringIn(body[@"html"])) : nil;
+            NSString *text = cleanGeniusBody(rawText);
             if (!text.length) continue;
             SGLyricsMeaning *meaning = [SGLyricsMeaning new];
             meaning.fragment = fragment;
@@ -213,8 +267,61 @@ static void fetchReferents(NSNumber *song, NSUInteger page, NSMutableArray<SGLyr
 static NSCache<NSString *, NSArray<SGLyricsMeaning *> *> *sg_meanings;
 static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 
+static NSArray<SGLyricsMeaning *> *loadParsedMeaningsFromDisk(NSString *trackID) {
+    NSData *data = SGCacheReadData(@"meanings-parsed", trackID, 14 * 24 * 60 * 60);
+    if (!data.length) return nil;
+    id arr = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![arr isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray<SGLyricsMeaning *> *out = [NSMutableArray array];
+    for (NSDictionary *d in (NSArray *)arr) {
+        if (![d isKindOfClass:NSDictionary.class]) continue;
+        NSString *frag = stringIn(d[@"f"]);
+        NSString *body = stringIn(d[@"b"]);
+        if (!frag.length || !body.length) continue;
+        SGLyricsMeaning *m = [SGLyricsMeaning new];
+        m.fragment = frag;
+        m.body = body;
+        m.author = (SGLyricsMeaningAuthor)[d[@"a"] unsignedIntegerValue];
+        m.url = stringIn(d[@"u"]);
+        [out addObject:m];
+    }
+    return out;
+}
+
+static void saveParsedMeaningsToDisk(NSString *trackID, NSArray<SGLyricsMeaning *> *meanings) {
+    if (!trackID.length || !meanings) return;
+    NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:meanings.count];
+    for (SGLyricsMeaning *m in meanings) {
+        if (!m.fragment.length || !m.body.length) continue;
+        NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"f": m.fragment,
+            @"b": m.body,
+            @"a": @(m.author),
+        }];
+        if (m.url.length) d[@"u"] = m.url;
+        [arr addObject:d];
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
+    if (data.length) SGCacheWriteData(@"meanings-parsed", trackID, data);
+}
+
+void SGLyricsMeaningsClearCache(void) {
+    [sg_meanings removeAllObjects];
+}
+
+__attribute__((constructor)) static void registerMeaningsCacheObserver(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:SGCacheDidClearNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGLyricsMeaningsClearCache();
+        });
+    }];
+}
+
 static void answer(NSString *trackID, NSArray<SGLyricsMeaning *> *meanings, BOOL keep) {
-    if (keep && meanings) [sg_meanings setObject:meanings forKey:trackID];
+    if (keep && meanings) {
+        [sg_meanings setObject:meanings forKey:trackID];
+        saveParsedMeaningsToDisk(trackID, meanings);
+    }
     NSArray *waiting = sg_waiting[trackID];
     [sg_waiting removeObjectForKey:trackID];
     for (void (^each)(NSArray<SGLyricsMeaning *> *) in waiting) each(meanings);
@@ -231,6 +338,12 @@ static void meaningsOf(NSString *trackID, void (^done)(NSArray<SGLyricsMeaning *
         done(known);
         return;
     }
+    NSArray<SGLyricsMeaning *> *fromDisk = loadParsedMeaningsFromDisk(trackID);
+    if (fromDisk) {
+        [sg_meanings setObject:fromDisk forKey:trackID];
+        done(fromDisk);
+        return;
+    }
     if (sg_waiting[trackID]) {
         [sg_waiting[trackID] addObject:[done copy]];
         return;
@@ -244,7 +357,7 @@ static void meaningsOf(NSString *trackID, void (^done)(NSArray<SGLyricsMeaning *
         answer(trackID, @[], NO);
         return;
     }
-    NSString *q = [NSString stringWithFormat:@"%@ %@", bareTitle(title), artist];
+    NSString *q = [NSString stringWithFormat:@"%@ %@", bareTitle(title), primaryArtistName(artist)];
     getJSON(kSearch, @{@"q": q, @"per_page": @"10"}, ^(NSDictionary *response) {
         NSNumber *song = songIn(response, title, artist);
         if (!song) {
