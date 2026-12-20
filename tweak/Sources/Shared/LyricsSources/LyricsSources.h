@@ -29,6 +29,21 @@
 #define SGKeyLyricsTranslationLanguage @"spotifyglass.lyricsTranslationLanguage"
 // Optional sanctioned Spicy Lyrics Developer API key (from developers.spicylyrics.org).
 #define SGKeySpicyAPIKey @"spotifyglass.spicyApiKey"
+// Selected preset for the grouped Sources UI (Balanced / Syllable Strict / Asian-Anime / Custom).
+#define SGKeyLyricsPreset @"spotifyglass.lyricsPreset"
+
+typedef NS_ENUM(NSInteger, SGLyricsTier) {
+    SGLyricsTierPrimary = 0,    // Primary (Syllable / Word)
+    SGLyricsTierRegional = 1,   // Extended / Regional (QQ Music, Kugou, NetEase)
+    SGLyricsTierFallback = 2,   // Fallback (Line-by-Line)
+};
+
+typedef NS_ENUM(NSInteger, SGLyricsPreset) {
+    SGLyricsPresetBalanced = 0,
+    SGLyricsPresetSyllableStrict = 1,
+    SGLyricsPresetAsianAnime = 2,
+    SGLyricsPresetCustom = 3,
+};
 
 // What a source answers with, and what the chain merges several of into one.
 @interface SGLyricsResult : NSObject
@@ -66,21 +81,29 @@ SGLyricsResult *SGLyricsResultFromSpicyDocument(SGSpicyLyricDocument *document);
 typedef void (^SGLyricsAsk)(SGLyricsQuery *query, void (^done)(SGLyricsResult *result));
 
 @interface SGLyricsProvider : NSObject
-@property (nonatomic, copy) NSString *key;      // stored in the order, never shown
-@property (nonatomic, copy) NSString *name;     // "Spicy Lyrics", what the settings row reads
-@property (nonatomic, copy) NSString *detail;   // one line under the name on the Lyrics page
+@property (nonatomic, copy) NSString *key;        // stored in the order, never shown
+@property (nonatomic, copy) NSString *name;       // "Spicy Lyrics", what the settings row reads
+@property (nonatomic, copy) NSString *detail;     // shown inside the tap-in provider detail view
+@property (nonatomic) SGLyricsTier tier;
+@property (nonatomic, copy) NSString *tierBadge;  // tiny pill label: "TTML", "SYL", "WRD", "LRC"
 @property (nonatomic) BOOL needsName;
 @property (nonatomic, copy) SGLyricsAsk ask;
 @end
 
 // Every source there is, in the canonical priority waterfall order.
 NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void);
+NSArray<SGLyricsProvider *> *SGLyricsProvidersInTier(SGLyricsTier tier);
+NSString *SGLyricsTierTitle(SGLyricsTier tier);
 SGLyricsProvider *SGLyricsProviderFor(NSString *key);
 // The keys in the user's order, the ones switched off left out. An empty list means the mod leaves
 // Spotify's own lyrics alone (native Spotify fallback).
 NSArray<NSString *> *SGLyricsOrder(void);
 void SGLyricsSetOrder(NSArray<NSString *> *keys);
 BOOL SGLyricsEnabled(void);   // any custom source at all is on
+SGLyricsPreset SGLyricsCurrentPreset(void);
+void SGLyricsSetPreset(SGLyricsPreset preset);
+NSArray<NSString *> *SGLyricsOrderForPreset(SGLyricsPreset preset);
+NSString *SGLyricsPresetName(SGLyricsPreset preset);
 
 // Optional Spicy Lyrics Developer API key helpers.
 NSString *SGSpicyDeveloperAPIKey(void);
@@ -152,6 +175,8 @@ extern SGLyricsAsk SGAMLLAsk;
 extern SGLyricsAsk SGSpicyLyricsAsk;
 extern SGLyricsAsk SGBiniLyricsAsk;
 extern SGLyricsAsk SGMusixmatchAsk;
+extern SGLyricsAsk SGQQMusicAsk;
+extern SGLyricsAsk SGKugouAsk;
 extern SGLyricsAsk SGNetEaseAsk;
 extern SGLyricsAsk SGLrcLibAsk;
 

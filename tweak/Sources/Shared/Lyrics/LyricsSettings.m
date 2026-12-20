@@ -61,6 +61,37 @@ BOOL SGLyricsInstrumentalDotsEnabled(void) {
     return SGEnabled(SGKeyLyricsInstrumentalDots);
 }
 
+double SGLyricsFontSizeScale(void) {
+    double v = SGDouble(SGKeyLyricsFontSizeScale, 1.0);
+    if (v < 0.75) return 0.75;
+    if (v > 1.40) return 1.40;
+    return v;
+}
+
+NSInteger SGLyricsFontWeightIndex(void) {
+    NSInteger raw = SGInt(SGKeyLyricsFontWeight, 3); // Bold default
+    if (raw < 0 || raw > 4) return 3;
+    return raw;
+}
+
+double SGLyricsLineSpacingScale(void) {
+    double v = SGDouble(SGKeyLyricsLineSpacingScale, 1.0);
+    if (v < 0.60) return 0.60;
+    if (v > 1.80) return 1.80;
+    return v;
+}
+
+double SGLyricsBlurIntensity(void) {
+    double v = SGDouble(SGKeyLyricsBlurIntensity, 0.50);
+    if (v < 0.0) return 0.0;
+    if (v > 1.0) return 1.0;
+    return v;
+}
+
+NSInteger SGLyricsTextAlignmentIndex(void) {
+    return SGInt(SGKeyLyricsTextAlignment, 0) == 1 ? 1 : 0; // 0 = Left, 1 = Center
+}
+
 SGModSection *SGLyricsSourcesSection(BOOL namingSource) {
     SGModRow *sources = SGPageRow(@"Sources", ^UIViewController *{ return SGLyricsSourcesPage(); });
     sources.value = ^NSString *{
@@ -189,6 +220,54 @@ SGModSection *SGLyricsChoreographySection(void) {
         SGLyricsWordTimingRow(),
         SGLyricsSyllableTimingRow(),
     ], @"Renderer and choreography settings apply live without restarting Spotify.");
+}
+
+SGModSection *SGLyricsCustomizationSection(void) {
+    SGModRow *fontSize = SGSliderRow(@"Font size", nil, 0.75, 1.40, 0.05,
+        ^double { return SGLyricsFontSizeScale(); },
+        ^(double v) {
+            SGSetDouble(SGKeyLyricsFontSizeScale, v);
+            notifyLyricsChoreographyChanged();
+        },
+        ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100.0]; });
+
+    SGModRow *fontWeight = SGChoiceRow(@"Font weight", nil, SGKeyLyricsFontWeight,
+                                       @[@"Regular", @"Medium", @"Semibold", @"Bold", @"Heavy"], 3);
+    fontWeight.chosen = ^(__unused NSInteger index) {
+        notifyLyricsChoreographyChanged();
+    };
+
+    SGModRow *lineSpacing = SGSliderRow(@"Line spacing", nil, 0.60, 1.80, 0.10,
+        ^double { return SGLyricsLineSpacingScale(); },
+        ^(double v) {
+            SGSetDouble(SGKeyLyricsLineSpacingScale, v);
+            notifyLyricsChoreographyChanged();
+        },
+        ^NSString *(double v) { return [NSString stringWithFormat:@"%.1fx", v]; });
+
+    SGModRow *blur = SGSliderRow(@"Inactive line blur", @"Distance-based depth blur on non-active lines", 0.0, 1.0, 0.05,
+        ^double { return SGLyricsBlurIntensity(); },
+        ^(double v) {
+            SGSetDouble(SGKeyLyricsBlurIntensity, v);
+            notifyLyricsChoreographyChanged();
+        },
+        ^NSString *(double v) {
+            return v <= 0.01 ? @"Off" : [NSString stringWithFormat:@"%.0f%%", v * 100.0];
+        });
+
+    SGModRow *alignment = SGChoiceRow(@"Text alignment", nil, SGKeyLyricsTextAlignment,
+                                      @[@"Left", @"Center"], 0);
+    alignment.chosen = ^(__unused NSInteger index) {
+        notifyLyricsChoreographyChanged();
+    };
+
+    return SGNotedSection(@"Appearance & Typography", @[
+        fontSize,
+        fontWeight,
+        lineSpacing,
+        blur,
+        alignment,
+    ], @"Changes apply immediately to both Spicy and Standard lyrics modes.");
 }
 
 static void confirmClearLyricsCache(void) {

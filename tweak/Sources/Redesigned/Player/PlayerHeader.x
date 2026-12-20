@@ -9,7 +9,16 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kAddKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey;
+static const CGFloat kHeaderEdgeMargin = 18.0;
+static const CGFloat kHeaderInlineThumbSide = 58.0;
+static const CGFloat kHeaderInlineThumbGap = 12.0;
+static const CGFloat kHeaderButtonSide = 32.0;
+static const CGFloat kHeaderActionGap = 10.0;
+static const CGFloat kHeaderTitleToActionsGap = 14.0;
+static const CGFloat kHeaderGrabberWidth = 38.0;
+static const CGFloat kHeaderGrabberHeight = 5.0;
+static const CGFloat kHeaderGrabberTop = 6.0;
 static __weak UIView *sg_nativeMoreButton;
 static __weak UIView *sg_infoHost;
 static __weak UIView *sg_titleElementRef;
@@ -424,8 +433,24 @@ static void styleTopGrabber(UIViewController *unit) {
     if (grabber.superview != host) [host addSubview:grabber];
     grabber.alpha = 1.0;
     CGFloat w = host.bounds.size.width;
-    CGRect gFrame = CGRectMake(round((w - 38.0) / 2.0), 6.0, 38.0, 5.0);
+    CGRect gFrame = CGRectMake(round((w - kHeaderGrabberWidth) / 2.0), kHeaderGrabberTop,
+                               kHeaderGrabberWidth, kHeaderGrabberHeight);
     if (!CGRectEqualToRect(grabber.frame, gFrame)) grabber.frame = gFrame;
+}
+
+static SGRGlyphButton *headerActionButton(UIView *host, const void *key, NSString *symbol, NSString *title) {
+    SGRGlyphButton *btn = objc_getAssociatedObject(host, key);
+    if (!btn) {
+        btn = [SGRGlyphButton buttonWithSymbol:symbol pointSize:15 title:title];
+        btn.glyph.tintColor = UIColor.whiteColor;
+        btn.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
+        btn.layer.cornerRadius = kHeaderButtonSide * 0.5;
+        btn.layer.cornerCurve = kCACornerCurveContinuous;
+        btn.clipsToBounds = YES;
+        objc_setAssociatedObject(host, key, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (btn.superview != host) [host addSubview:btn];
+    return btn;
 }
 
 void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
@@ -433,16 +458,12 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
     sg_inHeaderLayout = YES;
     sg_infoHost = host;
 
-    SGRGlyphButton *moreBtn = objc_getAssociatedObject(host, &kMovedMoreKey);
-    if (!moreBtn) {
-        moreBtn = [SGRGlyphButton buttonWithSymbol:@"ellipsis" pointSize:15 title:@"More"];
-        moreBtn.glyph.tintColor = UIColor.whiteColor;
-        moreBtn.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
-        moreBtn.layer.cornerRadius = 16;
-        moreBtn.layer.cornerCurve = kCACornerCurveContinuous;
-        moreBtn.clipsToBounds = YES;
-        objc_setAssociatedObject(host, &kMovedMoreKey, moreBtn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    BOOL showAdd = SGFlag(SGRKeyPlayerHeaderShowAdd, YES);
+    BOOL showMore = SGFlag(SGRKeyPlayerHeaderShowMore, YES);
+    BOOL showLyrics = SGFlag(SGRKeyPlayerHeaderShowLyrics, NO);
+    BOOL showQueue = SGFlag(SGRKeyPlayerHeaderShowQueue, NO);
+
+    SGRGlyphButton *moreBtn = headerActionButton(host, &kMovedMoreKey, @"ellipsis", @"More");
     __weak UIView *weakBtn = moreBtn;
     moreBtn.onTap = ^{
         if (SGFlag(SGRKeyPlayerGlassMenu, YES)) {
@@ -451,15 +472,41 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
             fireNativeMoreDirectly(sg_nativeMoreButton);
         }
     };
-    if (moreBtn.superview != host) [host addSubview:moreBtn];
+    moreBtn.hidden = !showMore;
+    moreBtn.userInteractionEnabled = showMore;
 
-    CGFloat side = 32.0;
-    CGFloat trailingMargin = 18.0;
-    CGFloat wantLeading = inlineOpen ? (18.0 + 58.0 + 12.0) : 18.0;
-    CGRect btnFrame = CGRectMake(host.bounds.size.width - trailingMargin - side,
-                                 round((host.bounds.size.height - side) / 2.0),
-                                 side, side);
-    if (!CGRectEqualToRect(moreBtn.frame, btnFrame)) moreBtn.frame = btnFrame;
+    SGRGlyphButton *quickQueueBtn = headerActionButton(host, &kQuickQueueKey, @"list.bullet", @"Queue");
+    quickQueueBtn.onTap = ^{ SGRPlayerToggleQueue(); };
+    BOOL qOpen = SGRPlayerQueueOpen();
+    quickQueueBtn.backgroundColor = qOpen ? [UIColor colorWithWhite:1 alpha:0.86] : [UIColor colorWithWhite:1 alpha:0.14];
+    quickQueueBtn.glyph.tintColor = qOpen ? UIColor.blackColor : UIColor.whiteColor;
+    quickQueueBtn.hidden = !showQueue;
+    quickQueueBtn.userInteractionEnabled = showQueue;
+
+    SGRGlyphButton *quickLyricsBtn = headerActionButton(host, &kQuickLyricsKey, @"quote.bubble", @"Lyrics");
+    quickLyricsBtn.onTap = ^{ SGRPlayerToggleLyrics(); };
+    BOOL lOpen = SGRPlayerLyricsOpen();
+    [quickLyricsBtn.glyph setSymbol:(lOpen ? @"quote.bubble.fill" : @"quote.bubble") animated:NO];
+    quickLyricsBtn.backgroundColor = lOpen ? [UIColor colorWithWhite:1 alpha:0.86] : [UIColor colorWithWhite:1 alpha:0.14];
+    quickLyricsBtn.glyph.tintColor = lOpen ? UIColor.blackColor : UIColor.whiteColor;
+    quickLyricsBtn.hidden = !showLyrics;
+    quickLyricsBtn.userInteractionEnabled = showLyrics;
+
+    CGFloat wantLeading = inlineOpen ? (kHeaderEdgeMargin + kHeaderInlineThumbSide + kHeaderInlineThumbGap) : kHeaderEdgeMargin;
+    CGFloat centerY = round((host.bounds.size.height - kHeaderButtonSide) / 2.0);
+    CGFloat cursorRight = host.bounds.size.width - kHeaderEdgeMargin;
+    NSInteger visibleCustomCount = 0;
+
+    for (SGRGlyphButton *actionBtn in @[moreBtn, quickQueueBtn, quickLyricsBtn]) {
+        if (actionBtn.hidden) continue;
+        CGRect f = CGRectMake(cursorRight - kHeaderButtonSide, centerY, kHeaderButtonSide, kHeaderButtonSide);
+        if (!CGRectEqualToRect(actionBtn.frame, f)) actionBtn.frame = f;
+        actionBtn.layer.zPosition = 2;
+        cursorRight = CGRectGetMinX(f) - kHeaderActionGap;
+        visibleCustomCount++;
+    }
+    // Right edge available to Spotify's native Like / Plus button (or title if add is hidden).
+    CGFloat wantVisRight = (visibleCustomCount > 0) ? cursorRight : (host.bounds.size.width - kHeaderEdgeMargin);
 
     UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleLabelKey);
     UIView *titleElement = nil;
@@ -503,18 +550,23 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
             }
         });
     }
-    if (add) restoreViewVisibility(add);
+    if (add) {
+        if (showAdd) restoreViewVisibility(add);
+        else SGRPlayerVanish(add);
+    }
     if (addArranged && addArranged != moreBtn) {
-        restoreViewVisibility(addArranged);
-        if (addArranged.clipsToBounds) addArranged.clipsToBounds = NO;
-        addArranged.layer.zPosition = 1;
+        if (showAdd) {
+            restoreViewVisibility(addArranged);
+            if (addArranged.clipsToBounds) addArranged.clipsToBounds = NO;
+            addArranged.layer.zPosition = 1;
+        } else {
+            SGRPlayerVanish(addArranged);
+            enforceZeroWidth(addArranged);
+        }
     }
 
     // Suppress Spotify's Smart Shuffle exclude (×) button & dead leading spacers, then drive outerRow's
-    // Auto Layout leading/trailing constraints so titleElement naturally spans from 18pt (normal) or
-    // 88pt (inline lyrics) to strictly 12pt before the visible +/✓ glyph (which sits 10pt left of ⋯).
-    // Never blindly vanish an unidentified trailing action button (prevents hiding the Like/Plus button).
-    CGFloat wantVisRight = CGRectGetMinX(btnFrame) - 10.0;
+    // Auto Layout leading/trailing constraints with consistent spacing constants.
     if (row) {
         if (row.clipsToBounds) row.clipsToBounds = NO;
         NSUInteger titleIdx = titleElement ? [row.arrangedSubviews indexOfObject:titleElement] : NSNotFound;
@@ -544,9 +596,9 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
             }
         }
 
-        CGFloat wantOuterRight = (addArranged && addArranged != moreBtn)
+        CGFloat wantOuterRight = (showAdd && addArranged && addArranged != moreBtn)
             ? (wantVisRight + rightPad)
-            : (CGRectGetMinX(btnFrame) - 12.0);
+            : (wantVisRight + (visibleCustomCount > 0 ? (kHeaderActionGap - kHeaderTitleToActionsGap) : 0.0));
         CGFloat wantTrailingInset = MAX(0.0, host.bounds.size.width - wantOuterRight);
 
         UIStackView *outerRow = row;
@@ -580,8 +632,8 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
             }
         }
 
-        if (titleElement && addArranged && addArranged.superview == row) {
-            CGFloat wantGap = MAX(0.0, 12.0 - leftPad);
+        if (titleElement && showAdd && addArranged && addArranged.superview == row) {
+            CGFloat wantGap = MAX(0.0, kHeaderTitleToActionsGap - leftPad);
             [row setCustomSpacing:wantGap afterView:titleElement];
         }
 
@@ -600,9 +652,9 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
     }
 
     // Re-verify visible +/✓ position after Auto Layout and clamp titleElement's single width constraint
-    // so it can never overlap + or ✓ even if Spotify rebuilds the button or swaps + <-> ✓.
-    CGFloat rightLimit = CGRectGetMinX(btnFrame);
-    if (addArranged && addArranged != moreBtn) {
+    // so it can never overlap any enabled header action button.
+    CGFloat rightLimit = (visibleCustomCount > 0) ? (cursorRight + kHeaderActionGap) : (host.bounds.size.width - kHeaderEdgeMargin);
+    if (showAdd && addArranged && addArranged != moreBtn) {
         CGRect visAdd = visualRectForButton(addArranged, host);
         CGFloat rawVisRight = CGRectGetMaxX(visAdd) - addArranged.transform.tx;
         CGFloat deltaX = wantVisRight - rawVisRight;
@@ -619,7 +671,7 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
 
     if (titleElement && titleElement.bounds.size.height >= 1) {
         CGRect elemFrame = SGFrameIn(titleElement, host);
-        CGFloat allowed = MAX(80.0, rightLimit - 12.0 - CGRectGetMinX(elemFrame));
+        CGFloat allowed = MAX(80.0, rightLimit - kHeaderTitleToActionsGap - CGRectGetMinX(elemFrame));
         NSLayoutConstraint *maxW = objc_getAssociatedObject(titleElement, &kMaxWidthKey);
         if (!maxW) {
             maxW = [titleElement.widthAnchor constraintLessThanOrEqualToConstant:allowed];
@@ -643,6 +695,14 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
 
 static void placeMoreInTitleRow(UIViewController *infoUnit) {
     SGRPlayerLayoutHeaderRow(infoUnit.viewIfLoaded, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+}
+
+void SGRPlayerRefreshHeaderLayout(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sg_infoHost) {
+            SGRPlayerLayoutHeaderRow(sg_infoHost, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+        }
+    });
 }
 
 @interface SGRPlayerHeaderMarqueeWatcher : NSObject <SGPlayerStateObserver>

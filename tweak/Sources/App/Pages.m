@@ -96,6 +96,7 @@ static UIViewController *lyricsPage(void) {
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObject:SGLyricsSourcesSection(redesigned)];
     if (redesigned) {
         [sections addObject:SGLyricsChoreographySection()];
+        [sections addObject:SGLyricsCustomizationSection()];
         [sections addObject:SGSection(@"Display", @[SGRLyricsTextSizesRow(), SGLyricsTranslationLanguageRow(), SGLyricsMeaningsRow()])];
     }
     [sections addObject:SGSection(nil, more)];

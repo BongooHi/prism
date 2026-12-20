@@ -60,6 +60,11 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     @objc func spicyLyricsEffectStrength() -> Double
     /// Default ON: synthesizes 3-dot interlude indicator on vocal gaps >= 2.2s
     @objc func spicyLyricsShouldShowInstrumentalDots() -> Bool
+    @objc func spicyLyricsFontSizeScale() -> Double
+    @objc func spicyLyricsFontWeightIndex() -> Int
+    @objc func spicyLyricsLineSpacingScale() -> Double
+    @objc func spicyLyricsBlurIntensity() -> Double
+    @objc func spicyLyricsTextAlignmentIndex() -> Int
     @objc func spicyLyricsShouldShowPronunciation() -> Bool
     @objc func spicyLyricsShouldShowTranslation() -> Bool
     /// Array of NSNumber: 0 = lyrics, 1 = pronunciation, 2 = translation (largest first).
@@ -449,6 +454,11 @@ private struct SpicyChoreographyConfig: Equatable {
     let showInstrumentalDots: Bool
     let simulateWords: Bool
     let simulateSyllables: Bool
+    let fontSizeScale: Double
+    let fontWeightIndex: Int
+    let lineSpacingScale: Double
+    let blurIntensity: Double
+    let textAlignment: Int // 0 = Left, 1 = Center
 
     static func current(from delegate: SGRSpicyLyricsHostDelegate?) -> SpicyChoreographyConfig {
         let mode = SpicyRendererMode(rawValue: delegate?.spicyLyricsRendererMode() ?? 0) ?? .spicy
@@ -459,6 +469,11 @@ private struct SpicyChoreographyConfig: Equatable {
         let dots = delegate?.spicyLyricsShouldShowInstrumentalDots() ?? true
         let sim = delegate?.spicyLyricsShouldSimulateWords() ?? false
         let simSyl = delegate?.spicyLyricsShouldSimulateSyllables() ?? false
+        let fontScale = max(0.75, min(1.40, delegate?.spicyLyricsFontSizeScale() ?? 1.0))
+        let weightIdx = max(0, min(4, delegate?.spicyLyricsFontWeightIndex() ?? 3))
+        let spacingScale = max(0.60, min(1.80, delegate?.spicyLyricsLineSpacingScale() ?? 1.0))
+        let blur = max(0.0, min(1.0, delegate?.spicyLyricsBlurIntensity() ?? 0.50))
+        let align = (delegate?.spicyLyricsTextAlignmentIndex() ?? 0) == 1 ? 1 : 0
         return SpicyChoreographyConfig(
             rendererMode: mode,
             syncPriority: sync,
@@ -466,8 +481,27 @@ private struct SpicyChoreographyConfig: Equatable {
             effectStrength: strength,
             showInstrumentalDots: dots,
             simulateWords: sim,
-            simulateSyllables: simSyl
+            simulateSyllables: simSyl,
+            fontSizeScale: fontScale,
+            fontWeightIndex: weightIdx,
+            lineSpacingScale: spacingScale,
+            blurIntensity: blur,
+            textAlignment: align
         )
+    }
+
+    func matchesLayout(of other: SpicyChoreographyConfig) -> Bool {
+        return rendererMode == other.rendererMode
+            && syncPriority == other.syncPriority
+            && scrollPreset == other.scrollPreset
+            && abs(effectStrength - other.effectStrength) < 0.001
+            && showInstrumentalDots == other.showInstrumentalDots
+            && simulateWords == other.simulateWords
+            && simulateSyllables == other.simulateSyllables
+            && abs(fontSizeScale - other.fontSizeScale) < 0.001
+            && fontWeightIndex == other.fontWeightIndex
+            && abs(lineSpacingScale - other.lineSpacingScale) < 0.001
+            && textAlignment == other.textAlignment
     }
 }
 
@@ -692,6 +726,7 @@ private struct SpicyLineLayout {
     let slotX: CGFloat
     let slotWidth: CGFloat
     let alignRight: Bool
+    let centerAlign: Bool
     let leadFont: UIFont
     let romanFont: UIFont?
     let transFont: UIFont?
@@ -1125,6 +1160,7 @@ private enum SpicyLayoutBuilder {
         rowStep: CGFloat,
         isRTL: Bool,
         alignRight: Bool,
+        centerAlign: Bool,
         enableHeldLetters: Bool
     ) -> (placements: [SpicySyllablePlacement], bottom: CGFloat) {
         guard !syllables.isEmpty else { return ([], topOffset) }
@@ -1280,7 +1316,7 @@ private enum SpicyLayoutBuilder {
             let w = isRTL ? ceil($0.advanceW) : $0.advanceW
             return CGRect(x: $0.x, y: topOffset + CGFloat($0.row) * rowStep, width: max(1.0, w), height: lineH)
         }
-        settleRowAlignment(&rects, rows: drafts.map(\.row), rowCount: rowCount, maxWidth: maxWidth, isRTL: isRTL, alignRight: alignRight)
+        settleRowAlignment(&rects, rows: drafts.map(\.row), rowCount: rowCount, maxWidth: maxWidth, isRTL: isRTL, alignRight: alignRight, centerAlign: centerAlign)
 
         // 6. Compute LyricsRenderer.scaleAnchor & held-word letter placements
         var placements: [SpicySyllablePlacement] = []
@@ -1341,6 +1377,7 @@ private enum SpicyLayoutBuilder {
         romanFont: UIFont?,
         maxWidth: CGFloat,
         alignRight: Bool,
+        centerAlign: Bool,
         enableHeldLetters: Bool
     ) -> SpicyGroupLayout {
         let joinedText = syllables.map(\.text).joined()
@@ -1357,6 +1394,7 @@ private enum SpicyLayoutBuilder {
             rowStep: rowStep,
             isRTL: isRTL,
             alignRight: alignRight,
+            centerAlign: centerAlign,
             enableHeldLetters: enableHeldLetters
         )
         var currentBottom: CGFloat = syllables.isEmpty ? 0 : leadFlow.bottom
@@ -1378,6 +1416,7 @@ private enum SpicyLayoutBuilder {
                     rowStep: rStep,
                     isRTL: false,
                     alignRight: alignRight,
+                    centerAlign: centerAlign,
                     enableHeldLetters: false
                 )
                 romPlacements = romFlow.placements
@@ -1411,7 +1450,8 @@ private enum SpicyLayoutBuilder {
         rowCount: Int,
         maxWidth: CGFloat,
         isRTL: Bool,
-        alignRight: Bool
+        alignRight: Bool,
+        centerAlign: Bool
     ) {
         if isRTL {
             for i in 0..<rects.count {
@@ -1424,13 +1464,28 @@ private enum SpicyLayoutBuilder {
                 extent = extent.union(rects[i])
             }
             guard !extent.isNull else { continue }
-            let shift = alignRight ? (maxWidth - extent.maxX) : (-extent.minX)
+            let shift: CGFloat
+            if centerAlign {
+                shift = round((maxWidth - extent.width) * 0.5) - extent.minX
+            } else {
+                shift = alignRight ? (maxWidth - extent.maxX) : (-extent.minX)
+                if alignRight && shift < 0 { continue }
+                if !alignRight && shift > 0 { continue }
+            }
             if abs(shift) < 0.01 { continue }
-            if alignRight && shift < 0 { continue }
-            if !alignRight && shift > 0 { continue }
             for i in 0..<rects.count where rows[i] == r {
                 rects[i].origin.x += shift
             }
+        }
+    }
+
+    private static func resolveLeadWeight(_ index: Int) -> UIFont.Weight {
+        switch index {
+        case 0:  return .regular
+        case 1:  return .medium
+        case 2:  return .semibold
+        case 4:  return .heavy
+        default: return .bold
         }
     }
 
@@ -1448,11 +1503,13 @@ private enum SpicyLayoutBuilder {
     ) -> SpicyDocumentLayout {
         let fullSlotWidth = max(120, viewportSize.width - margin * 2)
         let anchorRatio: CGFloat = 0.27
-        let hasDuet = document.lines.contains { $0.isOppositeAligned }
+        let centerAlign = (config.textAlignment == 1)
+        let hasDuet = !centerAlign && document.lines.contains { $0.isOppositeAligned }
         let duetColumnInset: CGFloat = hasDuet ? round(min(42.0, viewportSize.width * 0.085)) : 0.0
 
+        let leadWeight = resolveLeadWeight(config.fontWeightIndex)
         let sizes: [CGFloat] = [baseFontSize, round(baseFontSize * 0.65), round(baseFontSize * 0.54)]
-        var lyricsFont = UIFont.systemFont(ofSize: baseFontSize, weight: .bold)
+        var lyricsFont = UIFont.systemFont(ofSize: baseFontSize, weight: leadWeight)
         var romanFont: UIFont? = nil
         var transFont: UIFont? = nil
 
@@ -1463,7 +1520,7 @@ private enum SpicyLayoutBuilder {
             let pt = sizes[min(activeSlot, sizes.count - 1)]
             activeSlot += 1
             if item == 0 {
-                lyricsFont = UIFont.systemFont(ofSize: pt, weight: .bold)
+                lyricsFont = UIFont.systemFont(ofSize: pt, weight: leadWeight)
             } else if item == 1 {
                 romanFont = UIFont.systemFont(ofSize: pt, weight: .semibold)
             } else if item == 2 {
@@ -1471,7 +1528,7 @@ private enum SpicyLayoutBuilder {
             }
         }
 
-        let bgLeadFont = UIFont.systemFont(ofSize: round(lyricsFont.pointSize * bgScale), weight: .bold)
+        let bgLeadFont = UIFont.systemFont(ofSize: round(lyricsFont.pointSize * bgScale), weight: leadWeight)
         let bgRomanFont = romanFont.map { UIFont.systemFont(ofSize: round($0.pointSize * bgScale), weight: .semibold) }
         let dynamicBreakRowHeight = round(ceil(lyricsFont.lineHeight) * 0.96 + lineGap * 0.62)
 
@@ -1526,6 +1583,7 @@ private enum SpicyLayoutBuilder {
                 romanFont: effectiveRomanFont,
                 maxWidth: slotWidth,
                 alignRight: alignRight,
+                centerAlign: centerAlign,
                 enableHeldLetters: lineHeldLetters
             )
 
@@ -1545,6 +1603,7 @@ private enum SpicyLayoutBuilder {
                     romanFont: bgRomanFont,
                     maxWidth: slotWidth,
                     alignRight: alignRight,
+                    centerAlign: centerAlign,
                     enableHeldLetters: false
                 )
                 bgLayouts.append((top: bgTop, layout: measuredBg))
@@ -1571,6 +1630,7 @@ private enum SpicyLayoutBuilder {
                 slotX: slotX,
                 slotWidth: slotWidth,
                 alignRight: alignRight,
+                centerAlign: centerAlign,
                 leadFont: effectiveLeadFont,
                 romanFont: effectiveRomanFont,
                 transFont: transFont,
@@ -2451,6 +2511,58 @@ private final class SpicyLineView: UIView {
     private var currentOpacity: CGFloat = SpicyReference.lineOpacityNotSung
     private var isUserBrowsing: Bool = false
     private var appliedVerticalShift: CGFloat = 0
+    private var appliedBlurRadius: CGFloat = 0
+    private var hasGaussianFilter = false
+
+    private static let caFilterClass: AnyClass? = NSClassFromString("CAFilter")
+    private static let filterWithTypeSel = Selector(("filterWithType:"))
+
+    func applyDepthBlur(radius: CGFloat, animated: Bool) {
+        let clamped = radius <= 0.08 ? 0.0 : min(6.0, radius)
+        guard abs(clamped - appliedBlurRadius) > 0.12 || (clamped == 0.0 && hasGaussianFilter) else { return }
+        let prev = appliedBlurRadius
+        appliedBlurRadius = clamped
+
+        guard let filterCls = Self.caFilterClass as? NSObject.Type,
+              filterCls.responds(to: Self.filterWithTypeSel) else {
+            return
+        }
+
+        if clamped <= 0.0 {
+            if hasGaussianFilter {
+                layer.removeAnimation(forKey: "depthBlur")
+                layer.filters = nil
+                hasGaussianFilter = false
+            }
+            return
+        }
+
+        if !hasGaussianFilter {
+            guard let filter = filterCls.perform(Self.filterWithTypeSel, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else {
+                return
+            }
+            filter.setValue("gaussianBlur", forKey: "name")
+            filter.setValue(NSNumber(value: false), forKey: "inputNormalizeEdges")
+            filter.setValue(NSNumber(value: Double(animated ? prev : clamped)), forKey: "inputRadius")
+            layer.filters = [filter]
+            hasGaussianFilter = true
+        }
+
+        if animated {
+            let anim = CABasicAnimation(keyPath: "filters.gaussianBlur.inputRadius")
+            anim.fromValue = prev
+            anim.toValue = clamped
+            anim.duration = 0.28
+            anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(anim, forKey: "depthBlur")
+        } else {
+            layer.removeAnimation(forKey: "depthBlur")
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.setValue(NSNumber(value: Double(clamped)), forKeyPath: "filters.gaussianBlur.inputRadius")
+        CATransaction.commit()
+    }
 
     init(
         lineIndex: Int,
@@ -2466,7 +2578,7 @@ private final class SpicyLineView: UIView {
         let targetFrame = CGRect(x: layout.slotX, y: layout.top, width: layout.slotWidth, height: layout.height)
         super.init(frame: targetFrame)
 
-        let anchorX: CGFloat = layout.alignRight ? 1.0 : 0.0
+        let anchorX: CGFloat = layout.centerAlign ? 0.5 : (layout.alignRight ? 1.0 : 0.0)
         layer.anchorPoint = CGPoint(x: anchorX, y: 0.5)
         self.frame = targetFrame
         self.baseLayerPosition = layer.position
@@ -2496,6 +2608,7 @@ private final class SpicyLineView: UIView {
             romanFont: layout.romanFont,
             isBackground: line.isBackgroundLine,
             alignRight: layout.alignRight,
+            centerAlign: layout.centerAlign,
             sweepEnabled: sweepEnabled,
             mergeWords: mergeWords,
             isStaticDocument: isStaticDocument
@@ -2511,6 +2624,7 @@ private final class SpicyLineView: UIView {
                 romanFont: layout.bgRomanFont,
                 isBackground: true,
                 alignRight: layout.alignRight,
+                centerAlign: layout.centerAlign,
                 sweepEnabled: sweepEnabled,
                 mergeWords: mergeWords,
                 isStaticDocument: isStaticDocument
@@ -2523,7 +2637,7 @@ private final class SpicyLineView: UIView {
             lbl.numberOfLines = 0
             lbl.font = tFont
             lbl.textColor = UIColor(white: 1.0, alpha: isStaticDocument ? 0.72 : 0.62)
-            lbl.textAlignment = layout.alignRight ? .right : .left
+            lbl.textAlignment = layout.centerAlign ? .center : (layout.alignRight ? .right : .left)
             lbl.text = trans
             addSubview(lbl)
             staticAuxLabels.append(lbl)
@@ -2556,6 +2670,7 @@ private final class SpicyLineView: UIView {
         romanFont: UIFont?,
         isBackground: Bool,
         alignRight: Bool,
+        centerAlign: Bool,
         sweepEnabled: Bool,
         mergeWords: Bool,
         isStaticDocument: Bool
@@ -2642,7 +2757,7 @@ private final class SpicyLineView: UIView {
                 lbl.numberOfLines = 0
                 lbl.font = rFont
                 lbl.textColor = UIColor(white: 1.0, alpha: isStaticDocument ? 0.72 : 0.62)
-                lbl.textAlignment = alignRight ? .right : .left
+                lbl.textAlignment = centerAlign ? .center : (alignRight ? .right : .left)
                 lbl.text = rPlain
                 addSubview(lbl)
                 staticAuxLabels.append(lbl)
@@ -3159,7 +3274,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         effectStrength: 1.0,
         showInstrumentalDots: true,
         simulateWords: false,
-        simulateSyllables: false
+        simulateSyllables: false,
+        fontSizeScale: 1.0,
+        fontWeightIndex: 3,
+        lineSpacingScale: 1.0,
+        blurIntensity: 0.50,
+        textAlignment: 0
     )
     private var layoutGeneration = 0
     private var lastBuiltSize: CGSize = .zero
@@ -3497,12 +3617,14 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private var currentBaseFontSize: CGFloat {
-        bounds.height < 430 ? 24.0 : 30.0
+        let base: CGFloat = bounds.height < 430 ? 24.0 : 30.0
+        return max(16.0, min(48.0, round(base * CGFloat(activeConfig.fontSizeScale))))
     }
 
     private var currentLineGap: CGFloat {
         // LyricsLayoutMetrics.kt: SPRING_GAP_EM ≈ 0.58 * fontSize (distinct separation between lines vs wrapped rows)
-        bounds.height < 430 ? 17.0 : 22.0
+        let base: CGFloat = bounds.height < 430 ? 17.0 : 22.0
+        return max(10.0, min(44.0, round(base * CGFloat(activeConfig.lineSpacingScale))))
     }
 
     public override func didMoveToWindow() {
@@ -3582,6 +3704,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                         let pushY: CGFloat = idx >= activeBreakBeforeLine ? activeBreakPushHeight : 0
                         lv.applyDynamicVerticalShift(pushY)
                     }
+                    applyDepthBlurToMountedLines(animated: true)
                 }
             }
         }
@@ -3608,7 +3731,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     @objc private func handleChoreographySettingsChanged() {
         let nextCfg = SpicyChoreographyConfig.current(from: hostDelegate)
         guard nextCfg != activeConfig else { return }
+        let needsLayout = !nextCfg.matchesLayout(of: activeConfig)
         activeConfig = nextCfg
+        if !needsLayout {
+            applyDepthBlurToMountedLines(animated: true)
+            return
+        }
         if currentDocument != nil && bounds.width > 80 {
             rebuildDocumentLayout()
         }
@@ -3948,6 +4076,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             view.applyDynamicVerticalShift(pushY + rippleY)
             scrollView.addSubview(view)
             mountedLines[idx] = view
+            view.applyDepthBlur(radius: depthBlurRadius(forLineIndex: idx), animated: false)
 
             if !isStatic {
                 view.transitionToState(
@@ -4114,6 +4243,30 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scrollView.contentOffset = CGPoint(x: 0, y: currentAutoScrollY)
     }
 
+    private func depthBlurRadius(forLineIndex idx: Int) -> CGFloat {
+        let intensity = activeConfig.blurIntensity
+        guard intensity > 0.01,
+              !isUserScrolling,
+              !lastKnownThrottled,
+              (renderedDocument ?? currentDocument)?.syncType != .none,
+              focusLineIndex >= 0 else {
+            return 0.0
+        }
+        if activeIndices.contains(idx) || idx == focusLineIndex {
+            return 0.0
+        }
+        let distance = abs(idx - focusLineIndex)
+        guard distance >= 1 else { return 0.0 }
+        let raw = (0.85 + Double(min(distance, 5) - 1) * 1.15) * intensity
+        return CGFloat(min(5.5, raw))
+    }
+
+    private func applyDepthBlurToMountedLines(animated: Bool) {
+        for (idx, lineView) in mountedLines {
+            lineView.applyDepthBlur(radius: depthBlurRadius(forLineIndex: idx), animated: animated)
+        }
+    }
+
     private func applyDynamicOffsetsToMountedLines() {
         let rippleOn = rippleScroll.isActive && !isUserScrolling
         for (idx, lineView) in mountedLines {
@@ -4268,6 +4421,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 standardMode: standardMode,
                 effectStrength: strength
             )
+            lv.applyDepthBlur(radius: depthBlurRadius(forLineIndex: idx), animated: !bigJump)
         }
 
         // Settled target Y (LyricsView.kt settledYScratch): because slot.baseY == layout.lines[slot.beforeLine].top,
@@ -4332,6 +4486,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
         isAutoScrollAnimating = true
         virtualizeVisibleLines(animatedStyle: true, standardMode: isEffectiveStandardMode())
+        applyDepthBlurToMountedLines(animated: true)
     }
 
     private func scheduleIdleAutoSync() {
@@ -4360,6 +4515,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 lineView.applyDynamicVerticalShift(pushY)
             }
             virtualizeVisibleLines(animatedStyle: true, standardMode: isEffectiveStandardMode())
+            applyDepthBlurToMountedLines(animated: true)
         }
     }
 

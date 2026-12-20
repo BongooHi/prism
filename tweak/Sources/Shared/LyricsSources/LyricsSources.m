@@ -234,28 +234,83 @@ NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void) {
     static NSArray<SGLyricsProvider *> *all;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        SGLyricsProvider *(^make)(NSString *, NSString *, NSString *, BOOL, SGLyricsAsk) =
-        ^(NSString *key, NSString *name, NSString *detail, BOOL needsName, SGLyricsAsk ask) {
+        SGLyricsProvider *(^make)(NSString *, NSString *, NSString *, SGLyricsTier, NSString *, BOOL, SGLyricsAsk) =
+        ^(NSString *key, NSString *name, NSString *detail, SGLyricsTier tier, NSString *badge, BOOL needsName, SGLyricsAsk ask) {
             SGLyricsProvider *provider = [SGLyricsProvider new];
             provider.key = key;
             provider.name = name;
             provider.detail = detail;
+            provider.tier = tier;
+            provider.tierBadge = badge;
             provider.needsName = needsName;
             provider.ask = ask;
             return provider;
         };
         all = @[
-            make(@"local",      @"Local Custom TTML", @"Your .ttml, .json, or .lrc files in Documents/Lyrics",         NO,  SGLocalTTMLAsk),
-            make(@"unison",     @"Unison",            @"Hand-timed community TTML",                                    YES, SGUnisonAsk),
-            make(@"amll",       @"AMLL TTML DB",      @"Community-contributed TTML archive",                           NO,  SGAMLLAsk),
-            make(@"spicy",      @"Spicy Lyrics",      @"Community-synced & Apple Music syllable timing",               YES, SGSpicyLyricsAsk),
-            make(@"binilyrics", @"BiniLyrics",        @"Apple Music syllable & TTML mirror",                           YES, SGBiniLyricsAsk),
-            make(@"musixmatch", @"Musixmatch",        @"Spotify's licensed line & word-synced catalogue",              NO,  SGMusixmatchAsk),
-            make(@"netease",    @"NetEase",           @"Community syllable timing (censored lyrics)",                  YES, SGNetEaseAsk),
-            make(@"lrclib",     @"LRCLIB",            @"Open-source line-synced fallback",                             YES, SGLrcLibAsk),
+            make(@"local",      @"Local Custom TTML", @"Your .ttml, .json, or .lrc files in Documents/Lyrics.",                 SGLyricsTierPrimary,  @"TTML", NO,  SGLocalTTMLAsk),
+            make(@"unison",     @"Unison",            @"Hand-timed community TTML syllable & word lyrics.",                     SGLyricsTierPrimary,  @"SYL",  YES, SGUnisonAsk),
+            make(@"amll",       @"AMLL TTML DB",      @"Community-contributed TTML archive with rich timing & translations.",   SGLyricsTierPrimary,  @"SYL",  NO,  SGAMLLAsk),
+            make(@"spicy",      @"Spicy Lyrics",      @"Apple Music syllable timing & optional sanctioned community API.",      SGLyricsTierPrimary,  @"SYL",  YES, SGSpicyLyricsAsk),
+            make(@"binilyrics", @"BiniLyrics",        @"Apple Music syllable & TTML mirror.",                                   SGLyricsTierPrimary,  @"SYL",  YES, SGBiniLyricsAsk),
+            make(@"musixmatch", @"Musixmatch",        @"Spotify's licensed line & word-synced catalogue.",                      SGLyricsTierPrimary,  @"WRD",  NO,  SGMusixmatchAsk),
+            make(@"qrc",        @"QQ Music",          @"Native QRC syllable-synced lyrics (TripleDES + zlib, ±3s match).",      SGLyricsTierRegional, @"SYL",  YES, SGQQMusicAsk),
+            make(@"krc",        @"Kugou",             @"Native KRC syllable-synced lyrics (XOR + zlib, ±3s match).",            SGLyricsTierRegional, @"SYL",  YES, SGKugouAsk),
+            make(@"netease",    @"NetEase",           @"Community word timing (±3s match; censors profanity with asterisks).",  SGLyricsTierRegional, @"WRD",  YES, SGNetEaseAsk),
+            make(@"lrclib",     @"LRCLIB",            @"Open-source line-synced fallback catalogue.",                           SGLyricsTierFallback, @"LRC",  YES, SGLrcLibAsk),
         ];
     });
     return all;
+}
+
+NSArray<SGLyricsProvider *> *SGLyricsProvidersInTier(SGLyricsTier tier) {
+    NSMutableArray<SGLyricsProvider *> *out = [NSMutableArray array];
+    for (SGLyricsProvider *p in SGLyricsAllProviders()) {
+        if (p.tier == tier) [out addObject:p];
+    }
+    return out;
+}
+
+NSString *SGLyricsTierTitle(SGLyricsTier tier) {
+    switch (tier) {
+        case SGLyricsTierPrimary:  return @"Primary (Syllable / Word)";
+        case SGLyricsTierRegional: return @"Extended / Regional";
+        case SGLyricsTierFallback: return @"Fallback (Line-by-Line)";
+    }
+    return @"Providers";
+}
+
+SGLyricsPreset SGLyricsCurrentPreset(void) {
+    NSInteger raw = SGInt(SGKeyLyricsPreset, SGLyricsPresetCustom);
+    if (raw < SGLyricsPresetBalanced || raw > SGLyricsPresetCustom) return SGLyricsPresetCustom;
+    return (SGLyricsPreset)raw;
+}
+
+void SGLyricsSetPreset(SGLyricsPreset preset) {
+    SGSetInt(SGKeyLyricsPreset, preset);
+}
+
+NSArray<NSString *> *SGLyricsOrderForPreset(SGLyricsPreset preset) {
+    switch (preset) {
+        case SGLyricsPresetBalanced:
+            return @[@"local", @"unison", @"amll", @"spicy", @"binilyrics", @"musixmatch", @"lrclib"];
+        case SGLyricsPresetSyllableStrict:
+            return @[@"local", @"unison", @"amll", @"spicy", @"binilyrics", @"musixmatch", @"qrc", @"krc", @"netease"];
+        case SGLyricsPresetAsianAnime:
+            return @[@"local", @"amll", @"qrc", @"krc", @"netease", @"spicy", @"binilyrics", @"unison", @"lrclib"];
+        case SGLyricsPresetCustom:
+            return SGLyricsOrder();
+    }
+    return @[];
+}
+
+NSString *SGLyricsPresetName(SGLyricsPreset preset) {
+    switch (preset) {
+        case SGLyricsPresetBalanced:       return @"Balanced";
+        case SGLyricsPresetSyllableStrict: return @"Syllable Strict";
+        case SGLyricsPresetAsianAnime:     return @"Asian / Anime";
+        case SGLyricsPresetCustom:         return @"Custom";
+    }
+    return @"Custom";
 }
 
 SGLyricsProvider *SGLyricsProviderFor(NSString *key) {

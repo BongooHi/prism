@@ -13,10 +13,25 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
     SGModRow *layout = SGWithSymbol(SGPageRow(@"Artwork & Album CD", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");
     layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
 
+    SGModRow *hdrAdd = SGWithSymbol(SGSwitchRow(@"Like / Plus button", @"Show save/heart button beside the title", SGRKeyPlayerHeaderShowAdd), @"plus.circle.fill");
+    hdrAdd.changed = ^(__unused BOOL on) { SGRPlayerRefreshHeaderLayout(); };
+    SGModRow *hdrMore = SGWithSymbol(SGSwitchRow(@"More (⋯) button", @"Show track options menu beside the title", SGRKeyPlayerHeaderShowMore), @"ellipsis.circle.fill");
+    hdrMore.changed = ^(__unused BOOL on) { SGRPlayerRefreshHeaderLayout(); };
+    SGModRow *hdrLyrics = SGWithSymbol(SGOptionRow(@"Quick Lyrics button", @"Add a compact lyrics toggle to the title row", SGRKeyPlayerHeaderShowLyrics), @"quote.bubble");
+    hdrLyrics.changed = ^(__unused BOOL on) { SGRPlayerRefreshHeaderLayout(); };
+    SGModRow *hdrQueue = SGWithSymbol(SGOptionRow(@"Quick Queue button", @"Add a compact queue toggle to the title row", SGRKeyPlayerHeaderShowQueue), @"list.bullet");
+    hdrQueue.changed = ^(__unused BOOL on) { SGRPlayerRefreshHeaderLayout(); };
+
     return [[SGModPage alloc] initWithTitle:@"Now playing" intro:SGRestartNote sections:@[
         SGSection(@"Design & Layout", @[
             layout,
         ]),
+        SGNotedSection(@"Header Actions", @[
+            hdrAdd,
+            hdrMore,
+            hdrLyrics,
+            hdrQueue,
+        ], @"Changes to header action buttons apply immediately."),
         SGRFluidMotionSection(YES),
         SGSection(@"Now Playing Controls", @[
             SGWithSymbol(SGSwitchRow(@"Prism ⋯ glass menu", @"Smooth Liquid Glass quick-settings popover on the Now Playing ⋯ button", SGRKeyPlayerGlassMenu), @"ellipsis.circle.fill"),

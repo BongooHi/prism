@@ -89,6 +89,11 @@
                           sourceName:(NSString *)sourceName;
 @end
 
+@interface SGRegionalLyricsDecoder : NSObject
++ (SGSpicyLyricDocument *)decodeKRC:(NSString *)base64Content trackURI:(NSString *)trackURI;
++ (SGSpicyLyricDocument *)decodeQRC:(NSString *)hexOrPlainContent trackURI:(NSString *)trackURI translationBase64:(NSString *)translationBase64;
+@end
+
 @interface SGSpicyLyricsCache : NSObject
 @property (class, nonatomic, readonly) SGSpicyLyricsCache *shared;
 + (NSString *)canonicalTrackID:(NSString *)trackOrURI;

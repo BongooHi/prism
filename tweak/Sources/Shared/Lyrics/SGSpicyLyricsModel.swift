@@ -279,6 +279,10 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
             return "Synced via Musixmatch"
         case "netease":
             return "Synced via NetEase"
+        case "qrc":
+            return "Synced via QQ Music"
+        case "krc":
+            return "Synced via Kugou"
         case "lrclib":
             return "Synced via LRCLIB"
         case "spotify":

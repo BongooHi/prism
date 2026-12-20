@@ -29,6 +29,11 @@
 - (NSInteger)spicyLyricsScrollSpeed;
 - (double)spicyLyricsEffectStrength;
 - (BOOL)spicyLyricsShouldShowInstrumentalDots;
+- (double)spicyLyricsFontSizeScale;
+- (NSInteger)spicyLyricsFontWeightIndex;
+- (double)spicyLyricsLineSpacingScale;
+- (double)spicyLyricsBlurIntensity;
+- (NSInteger)spicyLyricsTextAlignmentIndex;
 - (BOOL)spicyLyricsShouldShowPronunciation;
 - (BOOL)spicyLyricsShouldShowTranslation;
 - (NSArray<NSNumber *> *)spicyLyricsTextOrder;
@@ -136,6 +141,26 @@
 
 - (BOOL)spicyLyricsShouldShowInstrumentalDots {
     return SGLyricsInstrumentalDotsEnabled();
+}
+
+- (double)spicyLyricsFontSizeScale {
+    return SGLyricsFontSizeScale();
+}
+
+- (NSInteger)spicyLyricsFontWeightIndex {
+    return SGLyricsFontWeightIndex();
+}
+
+- (double)spicyLyricsLineSpacingScale {
+    return SGLyricsLineSpacingScale();
+}
+
+- (double)spicyLyricsBlurIntensity {
+    return SGLyricsBlurIntensity();
+}
+
+- (NSInteger)spicyLyricsTextAlignmentIndex {
+    return SGLyricsTextAlignmentIndex();
 }
 
 - (BOOL)spicyLyricsShouldShowPronunciation {

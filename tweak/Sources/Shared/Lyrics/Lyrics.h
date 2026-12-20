@@ -14,6 +14,7 @@
 // being where translations show), and whether lines timed only by the line are swept word by word.
 SGModSection *SGLyricsSourcesSection(BOOL namingSource);
 SGModSection *SGLyricsChoreographySection(void);
+SGModSection *SGLyricsCustomizationSection(void);
 SGModRow *SGLyricsRendererModeRow(void);
 SGModRow *SGLyricsSyncPriorityRow(void);
 SGModRow *SGLyricsScrollSpeedRow(void);
@@ -40,6 +41,13 @@ SGModRow *SGLyricsClearCacheRow(void);
 #define SGKeyLyricsScrollSpeed @"spotifyglass.lyricsScrollSpeed"
 #define SGKeyLyricsEffectStrength @"spotifyglass.lyricsEffectStrength.v2"
 #define SGKeyLyricsInstrumentalDots @"spotifyglass.lyricsInstrumentalDots"
+
+// Live-applying lyrics customization controls (Mod Settings -> Player -> Lyrics).
+#define SGKeyLyricsFontSizeScale @"spotifyglass.lyricsFontSizeScale"
+#define SGKeyLyricsFontWeight @"spotifyglass.lyricsFontWeight"
+#define SGKeyLyricsLineSpacingScale @"spotifyglass.lyricsLineSpacingScale"
+#define SGKeyLyricsBlurIntensity @"spotifyglass.lyricsBlurIntensity"
+#define SGKeyLyricsTextAlignment @"spotifyglass.lyricsTextAlignment"
 
 typedef NS_ENUM(NSInteger, SGLyricsRendererMode) {
     SGLyricsRendererSpicy = 0,      // 1:1 Spicy Lyrics Mobile renderer (default)
@@ -76,6 +84,11 @@ SGLyricsScrollSpeed SGLyricsPreferredScrollSpeed(void);
 SGLyricsEffectStrength SGLyricsPreferredEffectStrength(void);
 double SGLyricsEffectStrengthMultiplier(void);
 BOOL SGLyricsInstrumentalDotsEnabled(void);
+double SGLyricsFontSizeScale(void);
+NSInteger SGLyricsFontWeightIndex(void);
+double SGLyricsLineSpacingScale(void);
+double SGLyricsBlurIntensity(void);
+NSInteger SGLyricsTextAlignmentIndex(void);
 
 // How finely a line was timed by where it came from. The words of a line timed by the line are still
 // there, each with an estimated time, for a page that wants to sweep them anyway; a line with no time
