@@ -131,6 +131,7 @@ NSString *SGLyricsString(id value);
 extern NSString *const SGLyricsStatusDidChangeNotification;
 BOOL SGLyricsIsFetchingForTrack(NSString *trackID);
 BOOL SGLyricsDidExhaustForTrack(NSString *trackID);
+void SGLyricsCancelFetchForTrack(NSString *trackID);
 void SGLyricsNotifyStatusChange(void);
 NSString *SGLyricsCacheFormattedSize(void);
 void SGLyricsCacheClearAll(void);

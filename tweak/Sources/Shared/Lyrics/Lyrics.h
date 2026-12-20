@@ -23,12 +23,17 @@ SGModRow *SGLyricsInstrumentalDotsRow(void);
 SGModRow *SGLockScreenLyricsRow(void);
 SGModRow *SGLyricsTranslationLanguageRow(void);
 SGModRow *SGLyricsWordTimingRow(void);
+SGModRow *SGLyricsSyllableTimingRow(void);
 SGModRow *SGLyricsClearCacheRow(void);
 
 // Sweeps a line timed only by the line word by word, on the estimate of when each word is sung, as if
 // the source had timed them. Off, such a line lights up whole as it starts. Off by default: the
 // estimate is a guess dressed up as timing.
 #define SGKeyLyricsSimulateWords @"spotifyglass.lyricsSimulateWords"
+
+// Splits word-synced tracks that lack native syllable timing into syllables 100% locally using
+// CoreFoundation hyphenation, CJK per-character splitting, and a vowel-cluster fallback.
+#define SGKeyLyricsSimulateSyllables @"spotifyglass.lyricsSimulateSyllables"
 
 // Spicy Lyrics & Standard (Word-by-Word) renderer & choreography settings (Mod Settings -> Player -> Lyrics).
 #define SGKeyLyricsRendererMode @"spotifyglass.lyricsRendererMode"
@@ -165,6 +170,8 @@ void SGKaraokeRememberTrack(SPTPlayerTrack *track);
 void SGKaraokeClearMemoryCache(void);
 // Re-triggers a lyrics fetch if the active playing track currently has no kept lyrics.
 void SGKaraokeRefreshIfNeeded(void);
+// Cancels any in-flight lyrics fetch for a track that is no longer playing.
+void SGKaraokeCancelFetchForTrack(NSString *trackID);
 // Returns YES if spclient color-lyrics fetch for trackID is currently in flight or exhausted empty.
 BOOL SGKaraokeIsFetchingSpotify(NSString *trackID);
 BOOL SGKaraokeDidExhaustSpotify(NSString *trackID);

@@ -230,6 +230,8 @@ static NSDictionary<NSString *, NSString *> *crossTweakAliases(void) {
             @"lock_screen_lyrics": @"spotifyglass.lockScreenLyrics",
             @"simulatewords": @"spotifyglass.lyricsSimulateWords",
             @"lyrics_simulate_words": @"spotifyglass.lyricsSimulateWords",
+            @"simulatesyllables": @"spotifyglass.lyricsSimulateSyllables",
+            @"lyrics_simulate_syllables": @"spotifyglass.lyricsSimulateSyllables",
             // Privacy & clutter
             @"blocktelemetry": @"spotifyglass.blockTelemetry",
             @"block_telemetry": @"spotifyglass.blockTelemetry",

@@ -171,6 +171,14 @@ SGModRow *SGLyricsWordTimingRow(void) {
     return row;
 }
 
+SGModRow *SGLyricsSyllableTimingRow(void) {
+    SGModRow *row = SGOptionRow(@"Simulate syllable", @"Split word-synced tracks into syllables locally", SGKeyLyricsSimulateSyllables);
+    row.changed = ^(__unused BOOL on) {
+        notifyLyricsChoreographyChanged();
+    };
+    return row;
+}
+
 SGModSection *SGLyricsChoreographySection(void) {
     return SGNotedSection(@"Choreography", @[
         SGLyricsRendererModeRow(),
@@ -179,6 +187,7 @@ SGModSection *SGLyricsChoreographySection(void) {
         SGLyricsEffectStrengthRow(),
         SGLyricsInstrumentalDotsRow(),
         SGLyricsWordTimingRow(),
+        SGLyricsSyllableTimingRow(),
     ], @"Renderer and choreography settings apply live without restarting Spotify.");
 }
 

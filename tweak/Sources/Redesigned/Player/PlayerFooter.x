@@ -67,7 +67,7 @@ static CGFloat moveTo(UIView *arranged, UIView *view, CGPoint point, UIView *hos
 void SGRPlayerLyricsChanged(void) {
     SGRGlyphButton *glyph = sg_lyricsGlyph;
     if (glyph) {
-        BOOL enabled = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen(), open = SGRPlayerLyricsOpen();
+        BOOL enabled = YES, open = SGRPlayerLyricsOpen();
         BOOL wasOpen = [glyph.glyph.symbol isEqualToString:kLyricsSymbolOpen];
         if (glyph.enabled != enabled || wasOpen != open) {
             BOOL animated = glyph.window && !SGRPlayerIsTransitioning();

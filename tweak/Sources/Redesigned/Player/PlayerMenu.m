@@ -276,7 +276,7 @@ void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
     NSArray<SGRGlassMenuItem *> *items = @[
         makeItem(@"Lyrics", lyricsOpen ? @"On" : (lyricsAvail ? @"Off" : @"None"),
                  lyricsOpen ? @"quote.bubble.fill" : @"quote.bubble",
-                 lyricsAvail, lyricsOpen, NO, ^{
+                 YES, lyricsOpen, NO, ^{
             SGRPlayerToggleLyrics();
         }),
         makeItem(@"Continue Playing", SGRPlayerQueueOpen() ? @"On" : nil, @"list.bullet", YES, SGRPlayerQueueOpen(), NO, ^{

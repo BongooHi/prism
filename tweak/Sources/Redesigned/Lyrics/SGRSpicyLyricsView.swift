@@ -27,6 +27,7 @@
 import UIKit
 import QuartzCore
 import CoreText
+import CoreFoundation
 
 // MARK: - Data Source / Host Delegate Protocol (bridged to Objective-C)
 
@@ -44,8 +45,11 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     @objc(spicyLyricsDidExhaustForTrackID:)
     func spicyLyricsDidExhaust(forTrackID trackID: String) -> Bool
     @objc func spicyLyricsRequestRefresh()
+    @objc(spicyLyricsCancelFetchForTrackID:)
+    func spicyLyricsCancelFetch(forTrackID trackID: String)
     @objc func spicyLyricsShouldShowAttribution() -> Bool
     @objc func spicyLyricsShouldSimulateWords() -> Bool
+    @objc func spicyLyricsShouldSimulateSyllables() -> Bool
     /// 0 = Spicy Lyrics (1:1 spicylyrics/mobile, default), 1 = Standard (Word-by-Word)
     @objc func spicyLyricsRendererMode() -> Int
     /// 0 = Syllable > Word > Line (default), 1 = Word > Line, 2 = Line Sync Only
@@ -444,6 +448,7 @@ private struct SpicyChoreographyConfig: Equatable {
     let effectStrength: Double
     let showInstrumentalDots: Bool
     let simulateWords: Bool
+    let simulateSyllables: Bool
 
     static func current(from delegate: SGRSpicyLyricsHostDelegate?) -> SpicyChoreographyConfig {
         let mode = SpicyRendererMode(rawValue: delegate?.spicyLyricsRendererMode() ?? 0) ?? .spicy
@@ -453,13 +458,15 @@ private struct SpicyChoreographyConfig: Equatable {
         let strength = mode == .standard ? 0.0 : max(0.0, min(2.4, rawStrength))
         let dots = delegate?.spicyLyricsShouldShowInstrumentalDots() ?? true
         let sim = delegate?.spicyLyricsShouldSimulateWords() ?? false
+        let simSyl = delegate?.spicyLyricsShouldSimulateSyllables() ?? false
         return SpicyChoreographyConfig(
             rendererMode: mode,
             syncPriority: sync,
             scrollPreset: scroll,
             effectStrength: strength,
             showInstrumentalDots: dots,
-            simulateWords: sim
+            simulateWords: sim,
+            simulateSyllables: simSyl
         )
     }
 }
@@ -714,6 +721,334 @@ private struct SpicyDocumentLayout {
     let footerTop: CGFloat
     let contentHeight: CGFloat
     let anchorRatio: CGFloat
+}
+
+// MARK: - Local Syllable Splitter (100% Offline, Background Thread)
+
+private enum SpicySyllableSplitter {
+    private static let minSplitDurationMs = 180
+    private static let finalSyllableHoldWeight = 1.125 // +12.5% hold weight on final syllable
+
+    private static let cjkScalarSet: CharacterSet = {
+        var set = CharacterSet()
+        set.insert(charactersIn: Unicode.Scalar(0x3040)!...Unicode.Scalar(0x30FF)!) // Hiragana & Katakana
+        set.insert(charactersIn: Unicode.Scalar(0x3400)!...Unicode.Scalar(0x4DBF)!) // CJK Unified Ext A
+        set.insert(charactersIn: Unicode.Scalar(0x4E00)!...Unicode.Scalar(0x9FFF)!) // CJK Unified Ideographs
+        set.insert(charactersIn: Unicode.Scalar(0xAC00)!...Unicode.Scalar(0xD7A3)!) // Hangul Syllables
+        set.insert(charactersIn: Unicode.Scalar(0xF900)!...Unicode.Scalar(0xFAFF)!) // CJK Compatibility Ideographs
+        set.insert(charactersIn: Unicode.Scalar(0xFF66)!...Unicode.Scalar(0xFF9D)!) // Halfwidth Katakana
+        return set
+    }()
+
+    private static let latinVowels: Set<Character> = Set(
+        "aeiouyAEIOUYàáâãäåèéêëìíîïòóôõöùúûüýÿÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÝ"
+    )
+
+    private static let cachedHyphenLocale: CFLocale? = {
+        if let current = CFLocaleCopyCurrent(), CFStringIsHyphenationAvailableForLocale(current) {
+            return current
+        }
+        if let fallback = CFLocaleCreate(kCFAllocatorDefault, "en_US" as CFString),
+           CFStringIsHyphenationAvailableForLocale(fallback) {
+            return fallback
+        }
+        return nil
+    }()
+
+    private static func containsLetterOrDigit(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+    }
+
+    private static func isCJKCharacter(_ ch: Character) -> Bool {
+        ch.unicodeScalars.contains { cjkScalarSet.contains($0) }
+    }
+
+    /// True when the document already carries native intra-word syllable joins between letter tokens.
+    static func hasNativeSyllableTiming(_ document: SGSpicyLyricDocument) -> Bool {
+        func groupHasNativeJoins(_ group: SGSpicyVocalGroup) -> Bool {
+            let syls = group.syllables
+            guard syls.count >= 2 else { return false }
+            for i in 1..<syls.count {
+                let glued = syls[i].joinedToPrevious || syls[i - 1].isPartOfWord
+                if glued && containsLetterOrDigit(syls[i - 1].text) && containsLetterOrDigit(syls[i].text) {
+                    return true
+                }
+            }
+            return false
+        }
+        for line in document.lines where line.syncType == .syllable {
+            if groupHasNativeJoins(line.lead) { return true }
+            if line.backgrounds.contains(where: groupHasNativeJoins) { return true }
+        }
+        return false
+    }
+
+    static func simulate(document: SGSpicyLyricDocument) -> SGSpicyLyricDocument {
+        guard !document.isInstrumental,
+              document.syncType == .syllable,
+              !hasNativeSyllableTiming(document) else {
+            return document
+        }
+
+        let splitLines = document.lines.map { line -> SGSpicyLyricLine in
+            guard line.syncType == .syllable else { return line }
+            let lead = splitGroup(line.lead)
+            let bgs = line.backgrounds.map { splitGroup($0) }
+            return SGSpicyLyricLine(
+                startTimeMs: line.startTimeMs,
+                endTimeMs: line.endTimeMs,
+                syncType: line.syncType,
+                agent: line.agent,
+                isOppositeAligned: line.isOppositeAligned,
+                isBackgroundLine: line.isBackgroundLine,
+                lead: lead,
+                backgrounds: bgs
+            )
+        }
+
+        return SGSpicyLyricDocument(
+            trackURI: document.trackURI,
+            sourceId: document.sourceId,
+            sourceName: document.sourceName,
+            syncType: document.syncType,
+            lines: splitLines,
+            songwriters: document.songwriters,
+            mapperCredit: document.mapperCredit,
+            isInstrumental: document.isInstrumental,
+            isrc: document.isrc,
+            title: document.title,
+            artist: document.artist,
+            album: document.album
+        )
+    }
+
+    private static func splitGroup(_ group: SGSpicyVocalGroup) -> SGSpicyVocalGroup {
+        var expanded: [SGSpicySyllable] = []
+        expanded.reserveCapacity(group.syllables.count * 2)
+        for syl in group.syllables {
+            expanded.append(contentsOf: splitSyllable(syl))
+        }
+        return SGSpicyVocalGroup(
+            syllables: expanded,
+            startTimeMs: group.startTimeMs,
+            endTimeMs: group.endTimeMs,
+            isBackground: group.isBackground,
+            romanizedSyllables: group.romanizedSyllables,
+            romanizedPlain: group.romanizedPlain,
+            translation: group.translation
+        )
+    }
+
+    private static func splitSyllable(_ syl: SGSpicySyllable) -> [SGSpicySyllable] {
+        // Skip fast words (< 180ms) and words already joined natively.
+        guard syl.durationMs >= minSplitDurationMs,
+              !syl.isPartOfWord,
+              !syl.joinedToPrevious,
+              syl.text.count >= 2 else {
+            return [syl]
+        }
+
+        let parts = splitWordPreservingPunctuation(syl.text)
+        guard parts.count >= 2 else { return [syl] }
+
+        // Weight each syllable's share by character length, with +12.5% hold weight on the final syllable.
+        let weights: [Double] = parts.enumerated().map { idx, part in
+            let base = max(1.0, Double(part.count))
+            return (idx == parts.count - 1) ? (base * finalSyllableHoldWeight) : base
+        }
+        let totalWeight = weights.reduce(0.0, +)
+        guard totalWeight > 0 else { return [syl] }
+
+        let totalMs = syl.durationMs
+        let hardEnd = syl.endTimeMs
+        var cursorMs = syl.startTimeMs
+        var out: [SGSpicySyllable] = []
+        out.reserveCapacity(parts.count)
+
+        for (idx, part) in parts.enumerated() {
+            let isLast = (idx == parts.count - 1)
+            let endMs: Int
+            if isLast {
+                endMs = hardEnd
+            } else {
+                let share = Int((Double(totalMs) * weights[idx] / totalWeight).rounded())
+                endMs = min(hardEnd, max(cursorMs, cursorMs + max(1, share)))
+            }
+            out.append(SGSpicySyllable(
+                text: part,
+                startTimeMs: cursorMs,
+                endTimeMs: max(cursorMs, endMs),
+                isPartOfWord: !isLast,
+                joinedToPrevious: idx > 0,
+                romanizedText: idx == 0 ? syl.romanizedText : nil
+            ))
+            cursorMs = max(cursorMs, endMs)
+        }
+        return out
+    }
+
+    private static func splitWordPreservingPunctuation(_ raw: String) -> [String] {
+        let chars = Array(raw)
+        guard let firstCore = chars.firstIndex(where: { $0.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) } }),
+              let lastCore = chars.lastIndex(where: { $0.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) } }),
+              firstCore <= lastCore else {
+            return [raw]
+        }
+
+        let leading = firstCore > 0 ? String(chars[0..<firstCore]) : ""
+        let trailing = lastCore + 1 < chars.count ? String(chars[(lastCore + 1)..<chars.count]) : ""
+        let core = String(chars[firstCore...lastCore])
+        guard core.count >= 2 else { return [raw] }
+
+        var parts = splitCoreRuns(core)
+        guard parts.count >= 2 else { return [raw] }
+        if !leading.isEmpty { parts[0] = leading + parts[0] }
+        if !trailing.isEmpty { parts[parts.count - 1] += trailing }
+        return parts
+    }
+
+    private static func splitCoreRuns(_ core: String) -> [String] {
+        var result: [String] = []
+        var buffer = ""
+        var currentIsCJK: Bool? = nil
+
+        func flushBuffer() {
+            guard !buffer.isEmpty else { return }
+            if currentIsCJK == true {
+                for ch in buffer { result.append(String(ch)) }
+            } else {
+                result.append(contentsOf: splitNonCJKWord(buffer))
+            }
+            buffer = ""
+        }
+
+        for ch in core {
+            let isCJK = isCJKCharacter(ch)
+            if let active = currentIsCJK, active != isCJK {
+                flushBuffer()
+            }
+            currentIsCJK = isCJK
+            buffer.append(ch)
+        }
+        flushBuffer()
+
+        guard result.count >= 2, result.joined() == core else { return [core] }
+        return result
+    }
+
+    private static func splitNonCJKWord(_ word: String) -> [String] {
+        guard word.count >= 3 else { return [word] }
+        let hyphenated = splitWithCoreFoundationHyphenation(word)
+        if hyphenated.count >= 2 {
+            return hyphenated
+        }
+        return splitWithVowelClusterFallback(word)
+    }
+
+    private static func splitWithCoreFoundationHyphenation(_ word: String) -> [String] {
+        guard let locale = cachedHyphenLocale else { return [word] }
+        let cfStr = word as CFString
+        let length = CFStringGetLength(cfStr)
+        guard length >= 3 else { return [word] }
+
+        let limit = CFRangeMake(0, length)
+        var breaks: [CFIndex] = []
+        var idx = length
+        while idx > 0 {
+            let loc = CFStringGetHyphenationLocationBeforeIndex(cfStr, idx, limit, 0, locale, nil)
+            if loc == kCFNotFound || loc <= 0 || loc >= idx { break }
+            breaks.append(loc)
+            idx = loc
+        }
+        guard !breaks.isEmpty else { return [word] }
+        breaks.reverse()
+
+        let utf16 = word.utf16
+        let totalUnits = utf16.count
+        var pieces: [String] = []
+        var prev = 0
+        for b in breaks {
+            guard b > prev, b < totalUnits,
+                  let start = utf16.index(utf16.startIndex, offsetBy: prev, limitedBy: utf16.endIndex),
+                  let end = utf16.index(utf16.startIndex, offsetBy: b, limitedBy: utf16.endIndex),
+                  let sIdx = start.samePosition(in: word),
+                  let eIdx = end.samePosition(in: word),
+                  sIdx < eIdx else {
+                continue
+            }
+            pieces.append(String(word[sIdx..<eIdx]))
+            prev = b
+        }
+        if prev < totalUnits,
+           let start = utf16.index(utf16.startIndex, offsetBy: prev, limitedBy: utf16.endIndex),
+           let sIdx = start.samePosition(in: word),
+           sIdx < word.endIndex {
+            pieces.append(String(word[sIdx...]))
+        }
+
+        guard pieces.count >= 2, pieces.joined() == word else { return [word] }
+        return pieces
+    }
+
+    private static func splitWithVowelClusterFallback(_ word: String) -> [String] {
+        let chars = Array(word)
+        let n = chars.count
+        guard n >= 3 else { return [word] }
+
+        var clusters: [(start: Int, end: Int)] = []
+        var i = 0
+        while i < n {
+            if latinVowels.contains(chars[i]) {
+                let start = i
+                while i + 1 < n && latinVowels.contains(chars[i + 1]) {
+                    i += 1
+                }
+                clusters.append((start: start, end: i))
+            }
+            i += 1
+        }
+
+        // Ignore a lone silent trailing 'e' preceded by a consonant (e.g. "love", "make", "time").
+        if clusters.count >= 2,
+           let last = clusters.last,
+           last.start == n - 1,
+           last.end == n - 1,
+           (chars[n - 1] == "e" || chars[n - 1] == "E") {
+            let prevChar = chars[n - 2]
+            if prevChar != "l" && prevChar != "L" {
+                clusters.removeLast()
+            }
+        }
+
+        guard clusters.count >= 2 else { return [word] }
+
+        var breakIndices: [Int] = []
+        for idx in 0..<(clusters.count - 1) {
+            let currEnd = clusters[idx].end
+            let nextStart = clusters[idx + 1].start
+            let consonants = nextStart - currEnd - 1
+            if consonants <= 0 { continue }
+            let splitAt = (consonants == 1) ? nextStart : (currEnd + 2)
+            if splitAt > 0 && splitAt < n && breakIndices.last != splitAt {
+                breakIndices.append(splitAt)
+            }
+        }
+        guard !breakIndices.isEmpty else { return [word] }
+
+        var pieces: [String] = []
+        var prev = 0
+        for b in breakIndices {
+            if b > prev {
+                pieces.append(String(chars[prev..<b]))
+                prev = b
+            }
+        }
+        if prev < n {
+            pieces.append(String(chars[prev..<n]))
+        }
+        guard pieces.count >= 2, pieces.joined() == word else { return [word] }
+        return pieces
+    }
 }
 
 // MARK: - Layout Engine (Thread-Safe CoreText Word-Cluster, Scale Anchor & Held-Letter Layout)
@@ -2806,6 +3141,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var displayLink: CADisplayLink?
     private var currentTrackID: String?
     private var currentDocument: SGSpicyLyricDocument?
+    private var renderedDocument: SGSpicyLyricDocument?
+    private var simulatedDocument: SGSpicyLyricDocument?
+    private var simulatedSourceDocID: ObjectIdentifier?
+    private var simulatedForTrackID: String?
+    private var fetchTask: Task<Void, Never>?
+    private var activeFetchTrackID: String?
     private var docLayout: SpicyDocumentLayout?
     private var activeConfig = SpicyChoreographyConfig(
         rendererMode: .spicy,
@@ -2813,7 +3154,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scrollPreset: .slowGraceful,
         effectStrength: 1.0,
         showInstrumentalDots: true,
-        simulateWords: false
+        simulateWords: false,
+        simulateSyllables: false
     )
     private var layoutGeneration = 0
     private var lastBuiltSize: CGSize = .zero
@@ -2899,7 +3241,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         loadingIndicator.alpha = 0
         addSubview(loadingIndicator)
 
-        emptyStateLabel.text = "No lyrics available for this track."
+        emptyStateLabel.text = "Instrumental / No lyrics available"
         emptyStateLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
         emptyStateLabel.textColor = UIColor(white: 1.0, alpha: 0.56)
         emptyStateLabel.textAlignment = .center
@@ -2914,6 +3256,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        fetchTask?.cancel()
+        fetchTask = nil
         autoResumeWorkItem?.cancel()
         displayLink?.invalidate()
         NotificationCenter.default.removeObserver(self)
@@ -2981,10 +3325,62 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
     }
 
-    @objc public func reloadCurrentTrack() {
-        currentTrackID = nil
+    private func handleTrackChange(to newTrackID: String?) {
+        let prevTrackID = currentTrackID
+        fetchTask?.cancel()
+        fetchTask = nil
+        activeFetchTrackID = nil
+        if let prev = prevTrackID, !prev.isEmpty, prev != newTrackID {
+            hostDelegate?.spicyLyricsCancelFetch(forTrackID: prev)
+        }
+        currentTrackID = newTrackID
         currentDocument = nil
+        renderedDocument = nil
+        simulatedDocument = nil
+        simulatedSourceDocID = nil
+        simulatedForTrackID = nil
         resetDocumentViews()
+    }
+
+    private func scheduleFetchTask(forTrackID tid: String) {
+        guard !tid.isEmpty else { return }
+        if activeFetchTrackID == tid && fetchTask != nil { return }
+        fetchTask?.cancel()
+        activeFetchTrackID = tid
+        fetchTask = Task { [weak self] in
+            let fetchedTrackID = tid
+            await MainActor.run {
+                guard !Task.isCancelled, let self,
+                      fetchedTrackID == self.currentTrackID,
+                      let delegate = self.hostDelegate else { return }
+                defer {
+                    if self.activeFetchTrackID == fetchedTrackID {
+                        self.fetchTask = nil
+                        self.activeFetchTrackID = nil
+                    }
+                }
+                if self.currentDocument == nil, let doc = delegate.spicyLyricsDocument(forTrackID: fetchedTrackID) {
+                    guard !Task.isCancelled, fetchedTrackID == self.currentTrackID else { return }
+                    self.currentDocument = doc
+                    self.renderedDocument = doc
+                    self.activeConfig = SpicyChoreographyConfig.current(from: delegate)
+                    if self.bounds.width > 80 {
+                        self.rebuildDocumentLayout()
+                    }
+                } else if self.currentDocument == nil {
+                    let isFetching = delegate.spicyLyricsIsFetching(forTrackID: fetchedTrackID)
+                    let isExhausted = delegate.spicyLyricsDidExhaust(forTrackID: fetchedTrackID)
+                    if !isFetching && !isExhausted {
+                        delegate.spicyLyricsRequestRefresh()
+                    }
+                }
+                self.updateStatusOverlay(trackID: fetchedTrackID)
+            }
+        }
+    }
+
+    @objc public func reloadCurrentTrack() {
+        handleTrackChange(to: nil)
         updateStatusOverlay(trackID: hostDelegate?.spicyLyricsCurrentTrackID())
     }
 
@@ -2992,20 +3388,20 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         guard let delegate = hostDelegate else { return }
         let activeTrack = delegate.spicyLyricsCurrentTrackID()
         if activeTrack != currentTrackID {
-            currentTrackID = activeTrack
-            currentDocument = nil
-            resetDocumentViews()
+            handleTrackChange(to: activeTrack)
         }
         let latestCfg = SpicyChoreographyConfig.current(from: delegate)
         if currentDocument == nil, let tid = activeTrack, !tid.isEmpty {
             if let doc = delegate.spicyLyricsDocument(forTrackID: tid) {
+                guard tid == currentTrackID else { return }
                 currentDocument = doc
+                renderedDocument = doc
                 activeConfig = latestCfg
                 if bounds.width > 80 {
                     rebuildDocumentLayout()
                 }
             } else {
-                delegate.spicyLyricsRequestRefresh()
+                scheduleFetchTask(forTrackID: tid)
             }
         } else if currentDocument != nil && latestCfg != activeConfig && bounds.width > 80 {
             activeConfig = latestCfg
@@ -3028,16 +3424,22 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private func updateStatusOverlay(trackID: String?) {
-        let hasLyrics = currentDocument != nil
+        if let requested = trackID, requested != currentTrackID { return }
         let tid = trackID ?? currentTrackID
-        let fetching = !hasLyrics && (tid.flatMap { $0.isEmpty ? nil : hostDelegate?.spicyLyricsIsFetching(forTrackID: $0) } ?? false)
-        let exhausted = !hasLyrics && !fetching && (tid.flatMap { $0.isEmpty ? nil : hostDelegate?.spicyLyricsDidExhaust(forTrackID: $0) } ?? false)
+        let hasTrack = (tid.map { !$0.isEmpty } ?? false)
+        let activeDoc = renderedDocument ?? currentDocument
+        let docIsInstrumental = activeDoc?.isInstrumental ?? false
+        let hasLyrics = activeDoc.map { !$0.isInstrumental && !$0.lines.isEmpty } ?? false
+        let isFetching = hasTrack && !hasLyrics && !docIsInstrumental && (tid.flatMap { hostDelegate?.spicyLyricsIsFetching(forTrackID: $0) } ?? false)
+        let isExhausted = hasTrack && !hasLyrics && (docIsInstrumental || (!isFetching && (tid.flatMap { hostDelegate?.spicyLyricsDidExhaust(forTrackID: $0) } ?? false)))
+        let showEmpty = !hasLyrics && (!hasTrack || isExhausted)
+        let showLoading = !hasLyrics && hasTrack && !showEmpty
 
-        setShowing(hasLyrics || fetching || exhausted)
+        setShowing(hasLyrics || showLoading || showEmpty)
 
-        if fetching != isShowingLoading {
-            isShowingLoading = fetching
-            if fetching {
+        if showLoading != isShowingLoading {
+            isShowingLoading = showLoading
+            if showLoading {
                 loadingIndicator.isHidden = false
                 setNeedsLayout()
                 loadingIndicator.startAnimating()
@@ -3056,9 +3458,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             }
         }
 
-        if exhausted != isShowingEmpty {
-            isShowingEmpty = exhausted
-            if exhausted {
+        if showEmpty != isShowingEmpty {
+            isShowingEmpty = showEmpty
+            if showEmpty {
                 emptyStateLabel.isHidden = false
                 setNeedsLayout()
                 UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -3094,6 +3496,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            fetchTask?.cancel()
+            fetchTask = nil
+            activeFetchTrackID = nil
             autoResumeWorkItem?.cancel()
             autoResumeWorkItem = nil
             manualScrollIdleDeadline = 0
@@ -3174,12 +3579,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     @objc private func handleLyricsStatusChanged() {
         let tid = hostDelegate?.spicyLyricsCurrentTrackID()
         if tid != currentTrackID {
-            currentTrackID = tid
-            currentDocument = nil
-            resetDocumentViews()
+            handleTrackChange(to: tid)
         }
         if currentDocument == nil, let tid, !tid.isEmpty, let doc = hostDelegate?.spicyLyricsDocument(forTrackID: tid) {
+            guard tid == currentTrackID else { return }
             currentDocument = doc
+            renderedDocument = doc
             activeConfig = SpicyChoreographyConfig.current(from: hostDelegate)
             if bounds.width > 80 {
                 rebuildDocumentLayout()
@@ -3282,6 +3687,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         configureScrollSpringFrequency()
         let cfg = activeConfig
         let gen = layoutGeneration
+        let fetchedTrackID = currentTrackID
+        let rawDocID = ObjectIdentifier(doc)
+        let needsSim = cfg.simulateSyllables && doc.syncType == .syllable && !doc.isInstrumental
+        let cachedSim = (needsSim && simulatedForTrackID == fetchedTrackID && simulatedSourceDocID == rawDocID)
+            ? simulatedDocument
+            : nil
 
         let viewport = bounds.size
         let margin = currentMargin
@@ -3294,14 +3705,22 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
         let showCredit = hostDelegate?.spicyLyricsShouldShowAttribution() ?? true
         let attrText: String? = showCredit
-            ? (hostDelegate?.spicyLyricsAttribution(forTrackID: currentTrackID ?? "") ?? doc.attributionFooterText)
+            ? (hostDelegate?.spicyLyricsAttribution(forTrackID: fetchedTrackID ?? "") ?? doc.attributionFooterText)
             : nil
 
         refreshExtrasMenu()
 
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            let renderDoc: SGSpicyLyricDocument
+            if let cachedSim {
+                renderDoc = cachedSim
+            } else if needsSim {
+                renderDoc = SpicySyllableSplitter.simulate(document: doc)
+            } else {
+                renderDoc = doc
+            }
             let computed = SpicyLayoutBuilder.buildDocumentLayout(
-                document: doc,
+                document: renderDoc,
                 viewportSize: viewport,
                 margin: margin,
                 baseFontSize: fontSize,
@@ -3313,7 +3732,15 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 attributionText: attrText
             )
             DispatchQueue.main.async {
-                guard let self, self.layoutGeneration == gen else { return }
+                guard let self,
+                      self.layoutGeneration == gen,
+                      fetchedTrackID == self.currentTrackID else { return }
+                if needsSim && cachedSim == nil {
+                    self.simulatedDocument = renderDoc
+                    self.simulatedSourceDocID = rawDocID
+                    self.simulatedForTrackID = fetchedTrackID
+                }
+                self.renderedDocument = renderDoc
                 self.applyBuiltLayout(computed, attributionText: attrText)
             }
         }
@@ -3432,7 +3859,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private func virtualizeVisibleLines(animatedStyle: Bool, standardMode: Bool) {
-        guard let doc = currentDocument, let layout = docLayout, !layout.lines.isEmpty else { return }
+        guard let doc = renderedDocument ?? currentDocument, let layout = docLayout, !layout.lines.isEmpty else { return }
 
         let viewH = max(1, scrollView.bounds.height)
         let offsetY = scrollView.contentOffset.y
@@ -3675,19 +4102,22 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         guard let delegate = hostDelegate else { return }
 
         let trackID = delegate.spicyLyricsCurrentTrackID()
-        if trackID != currentTrackID {
-            currentTrackID = trackID
-            currentDocument = nil
-            resetDocumentViews()
+        let trackChanged = (trackID != currentTrackID)
+        if trackChanged {
+            handleTrackChange(to: trackID)
         }
 
-        if let tid = trackID {
+        if let tid = trackID, !tid.isEmpty {
             let latestDoc = delegate.spicyLyricsDocument(forTrackID: tid)
             if let latestDoc, latestDoc !== currentDocument {
+                guard tid == currentTrackID else { return }
                 currentDocument = latestDoc
+                renderedDocument = latestDoc
                 if bounds.width > 80 {
                     rebuildDocumentLayout()
                 }
+            } else if trackChanged && currentDocument == nil {
+                scheduleFetchTask(forTrackID: tid)
             }
         }
 
@@ -3757,7 +4187,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private func evaluateActiveLines(nowMs: Double, initialSnap: Bool, standardMode: Bool) {
-        guard let doc = currentDocument, let layout = docLayout, !doc.lines.isEmpty else { return }
+        guard let doc = renderedDocument ?? currentDocument, let layout = docLayout, !doc.lines.isEmpty else { return }
         let nowInt = Int(floor(nowMs))
         let openBreak = activeBreakIndex
         let preHidden = activeBreakPreHidden
