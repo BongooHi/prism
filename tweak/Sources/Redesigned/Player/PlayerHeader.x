@@ -609,7 +609,13 @@ static char kMoreFallbackTargetKey, kMoreMenuNativeKey;
 - (void)fireNativeMore { fireNativeMoreDirectly(sg_nativeMoreButton); }
 @end
 
-void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
+static BOOL sg_headerTransitioning;
+
+void SGRPlayerSetHeaderTransitioning(BOOL moving) {
+    sg_headerTransitioning = moving;
+}
+
+static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
     if (!host || host.bounds.size.width < 120 || sg_inHeaderLayout) return;
     sg_inHeaderLayout = YES;
     sg_infoHost = host;
@@ -816,10 +822,12 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
             outerRow.frame = f;
         }
 
-        [pinParent layoutIfNeeded];
-        if (pinParent != host) [host layoutIfNeeded];
-        [outerRow layoutIfNeeded];
-        if (row != outerRow) [row layoutIfNeeded];
+        if (layoutNow) {
+            [pinParent layoutIfNeeded];
+            if (pinParent != host) [host layoutIfNeeded];
+            [outerRow layoutIfNeeded];
+            if (row != outerRow) [row layoutIfNeeded];
+        }
     }
 
     // Lock Star/Add and the custom action buttons (..., Queue, Lyrics) together inside one
@@ -837,19 +845,38 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         : (host.bounds.size.width - kHeaderEdgeMargin);
     CGFloat rightLimit = (visibleCustomCount > 0) ? (cursorRight + kHeaderActionGap) : (host.bounds.size.width - kHeaderEdgeMargin);
     if (showAdd && addArranged && addArranged != moreBtn) {
-        [UIView performWithoutAnimation:^{
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            CGRect visAdd = visualRectForButton(addArranged, host);
-            CGFloat rawVisRight = CGRectGetMaxX(visAdd) - addArranged.transform.tx;
-            CGFloat deltaX = hardMaxVisRight - rawVisRight;
-            if (addArranged.bounds.size.width >= 8.0 && visAdd.size.width >= 8.0 && rawVisRight > 0.0 && fabs(deltaX) <= 160.0) {
-                if (rawVisRight + deltaX > hardMaxVisRight) deltaX = hardMaxVisRight - rawVisRight;
-                CGAffineTransform nudge = (fabs(deltaX) > 0.25) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
-                if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
-            } else {
-                if (!CGAffineTransformIsIdentity(addArranged.transform)) addArranged.transform = CGAffineTransformIdentity;
-            }
+        if (layoutNow) {
+            [UIView performWithoutAnimation:^{
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                CGRect visAdd = visualRectForButton(addArranged, host);
+                CGFloat rawVisRight = CGRectGetMaxX(visAdd) - addArranged.transform.tx;
+                CGFloat deltaX = hardMaxVisRight - rawVisRight;
+                if (addArranged.bounds.size.width >= 8.0 && visAdd.size.width >= 8.0 && rawVisRight > 0.0 && fabs(deltaX) <= 160.0) {
+                    if (rawVisRight + deltaX > hardMaxVisRight) deltaX = hardMaxVisRight - rawVisRight;
+                    CGAffineTransform nudge = (fabs(deltaX) > 0.25) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
+                    if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
+                } else {
+                    if (!CGAffineTransformIsIdentity(addArranged.transform)) addArranged.transform = CGAffineTransformIdentity;
+                }
+                if (leftmostCustomBtn && addArranged.superview && addArranged.superview == leftmostCustomBtn.superview) {
+                    NSLayoutConstraint *lockC = objc_getAssociatedObject(addArranged, &kStarLockTrailingKey);
+                    if (lockC && lockC.secondItem != leftmostCustomBtn) {
+                        lockC.active = NO;
+                        lockC = nil;
+                    }
+                    if (!lockC) {
+                        lockC = [addArranged.trailingAnchor constraintLessThanOrEqualToAnchor:leftmostCustomBtn.leadingAnchor constant:-kHeaderActionGap];
+                        lockC.priority = UILayoutPriorityRequired;
+                        lockC.active = YES;
+                        objc_setAssociatedObject(addArranged, &kStarLockTrailingKey, lockC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                }
+                [CATransaction commit];
+            }];
+            CGRect finalVisAdd = visualRectForButton(addArranged, host);
+            if (finalVisAdd.size.width >= 8.0) rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
+        } else {
             if (leftmostCustomBtn && addArranged.superview && addArranged.superview == leftmostCustomBtn.superview) {
                 NSLayoutConstraint *lockC = objc_getAssociatedObject(addArranged, &kStarLockTrailingKey);
                 if (lockC && lockC.secondItem != leftmostCustomBtn) {
@@ -863,15 +890,15 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
                     objc_setAssociatedObject(addArranged, &kStarLockTrailingKey, lockC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
             }
-            [CATransaction commit];
-        }];
-        CGRect finalVisAdd = visualRectForButton(addArranged, host);
-        if (finalVisAdd.size.width >= 8.0) rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
+            CGRect finalVisAdd = visualRectForButton(addArranged, host);
+            if (finalVisAdd.size.width >= 8.0) rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
+        }
     }
 
     if (titleElement && titleElement.bounds.size.height >= 1) {
         CGRect elemFrame = SGFrameIn(titleElement, host);
-        CGFloat allowed = MAX(80.0, rightLimit - kHeaderTitleToActionsGap - CGRectGetMinX(elemFrame));
+        CGFloat targetMinX = layoutNow ? CGRectGetMinX(elemFrame) : wantLeading;
+        CGFloat allowed = MAX(80.0, rightLimit - kHeaderTitleToActionsGap - targetMinX);
         NSLayoutConstraint *maxW = objc_getAssociatedObject(titleElement, &kMaxWidthKey);
         if (!maxW) {
             maxW = [titleElement.widthAnchor constraintLessThanOrEqualToConstant:allowed];
@@ -880,17 +907,27 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         }
         if (fabs(maxW.constant - allowed) > 0.5) maxW.constant = allowed;
         if (!maxW.active) maxW.active = YES;
-        [host layoutIfNeeded];
-        if (row) [row layoutIfNeeded];
+        if (layoutNow) {
+            [host layoutIfNeeded];
+            if (row) [row layoutIfNeeded];
 
-        BOOL paused = SGPlayerState().isPaused;
-        resetMarqueeIfNeeded(titleElement, allowed, inlineOpen);
-        if (paused) SGRPlayerResetMarquee(titleElement, YES);
-        SGRPlayerApplyMarqueeMask(titleElement, allowed, paused);
-        updateMarqueeTimer();
+            BOOL paused = SGPlayerState().isPaused;
+            resetMarqueeIfNeeded(titleElement, allowed, inlineOpen);
+            if (paused) SGRPlayerResetMarquee(titleElement, YES);
+            SGRPlayerApplyMarqueeMask(titleElement, allowed, paused);
+            updateMarqueeTimer();
+        }
     }
 
     sg_inHeaderLayout = NO;
+}
+
+void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
+    layoutHeaderRow(host, inlineOpen, YES);
+}
+
+void SGRPlayerUpdateHeaderRowConstraints(UIView *host, BOOL inlineOpen) {
+    layoutHeaderRow(host, inlineOpen, NO);
 }
 
 NSString *SGRPlayerNativeContextTitle(void) {
@@ -923,12 +960,13 @@ NSString *SGRPlayerNativeContextTitle(void) {
 }
 
 static void placeMoreInTitleRow(UIViewController *infoUnit) {
+    if (sg_headerTransitioning) return;
     SGRPlayerLayoutHeaderRow(infoUnit.viewIfLoaded, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
 }
 
 void SGRPlayerRefreshHeaderLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_infoHost) {
+        if (sg_infoHost && !sg_headerTransitioning) {
             SGRPlayerLayoutHeaderRow(sg_infoHost, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
         }
     });
@@ -969,27 +1007,28 @@ void SGRPlayerRefreshHeaderLayout(void) {
             [elem.layer addAnimation:fade forKey:@"sgr.titleCrossfade"];
         }
     }
-    if (host) {
+    if (host && !sg_headerTransitioning) {
         __weak UIView *weakHostSync = host;
         SGRPlayerLayoutHeaderRow(host, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
         if (trackChanged) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIView *h = weakHostSync;
-                if (h) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+                if (h && !sg_headerTransitioning) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
             });
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIView *h = weakHostSync;
-                if (h) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+                if (h && !sg_headerTransitioning) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
             });
         }
     }
-    if (elem && (paused || trackChanged || pauseChanged)) {
+    if (elem && !sg_headerTransitioning && (paused || trackChanged || pauseChanged)) {
         SGRPlayerResetMarquee(elem, paused);
         SGRPlayerApplyMarqueeMask(elem, sg_lastAllowedWidth, paused);
         if (paused || trackChanged) {
             __weak UIView *weakHost = host;
             __weak UIView *weakElem = elem;
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (sg_headerTransitioning) return;
                 UIView *h = weakHost;
                 if (h) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
                 UIView *e = weakElem;

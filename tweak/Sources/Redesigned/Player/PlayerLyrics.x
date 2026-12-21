@@ -355,6 +355,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     };
     void (^settled)(BOOL) = ^(BOOL finished) {
         sg_moving = NO;
+        SGRPlayerSetHeaderTransitioning(NO);
         UIView *info = sg_info.viewIfLoaded;
         if (info) SGRPlayerLayoutHeaderRow(info, isAnyOverlayOpen());
         if (sg_mode != SGRPlayerOverlayNone) return;
@@ -368,56 +369,62 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         settled(YES);
     } else if (willOpen) {
         sg_moving = YES;
+        SGRPlayerSetHeaderTransitioning(YES);
         SGRAnimate(SGRMotionLayout, move, settled);
         [UIView animateWithDuration:kLyricsIn delay:kLyricsInDelay
                             options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
                          animations:show completion:nil];
     } else {
-        // Coordinated close spring: move the title/Star/... row cleanly out below the shrinking
-        // thumbnail BEFORE the artwork expands across the middle, so artwork never overlaps the header.
+        // Coordinated close spring: flush current Lyrics layout once, then animate artwork expansion,
+        // corner radius, shadow plate, AND header row horizontal (constraints) + vertical (transform)
+        // simultaneously inside one single UIViewPropertyAnimator with mid-flight hooks paused.
         sg_moving = YES;
+        SGRPlayerSetHeaderTransitioning(YES);
         UIView *info = sg_info.viewIfLoaded;
-        if (info) {
-            // Pre-lock Star right next to ... without animation before dropping the header row.
-            [UIView performWithoutAnimation:^{
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            if (info) {
                 SGRPlayerLayoutHeaderRow(info, YES);
-                [info layoutIfNeeded];
-            }];
-        }
-        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.88 initialVelocity:CGVectorMake(0, 0)];
-        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:timing];
+                info.transform = CGAffineTransformMakeTranslation(0, round(l.lift));
+            }
+            overlay.thumb.transform = away;
+            overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+            syncThumbPlate(overlay, l, YES);
+            [host layoutIfNeeded];
+            [CATransaction commit];
+        }];
+        [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            overlay.stage.alpha = 0;
+            overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
+        } completion:nil];
+        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86 initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.42 timingParameters:timing];
         [anim addAnimations:^{
-            [UIView animateKeyframesWithDuration:0.44 delay:0 options:UIViewKeyframeAnimationOptionCalculationModeCubic animations:^{
-                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.20 animations:^{
-                    overlay.stage.alpha = 0;
-                    overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
-                }];
-                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.38 animations:^{
-                    if (info) {
-                        info.transform = CGAffineTransformMakeTranslation(0, round(l.lift * 0.30));
-                    }
-                    sg_floating.viewIfLoaded.alpha = 0;
-                }];
-                [UIView addKeyframeWithRelativeStartTime:0.14 relativeDuration:0.86 animations:^{
-                    overlay.thumb.transform = CGAffineTransformIdentity;
-                    overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
-                    syncThumbPlate(overlay, l, NO);
-                }];
-                [UIView addKeyframeWithRelativeStartTime:0.30 relativeDuration:0.70 animations:^{
-                    if (info) {
-                        info.transform = CGAffineTransformMakeTranslation(0, -8.0);
-                    }
-                }];
-            } completion:nil];
+            overlay.thumb.transform = CGAffineTransformIdentity;
+            overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
+            syncThumbPlate(overlay, l, NO);
+            if (info) {
+                info.transform = CGAffineTransformMakeTranslation(0, -8.0);
+                SGRPlayerUpdateHeaderRowConstraints(info, NO);
+            }
+            sg_floating.viewIfLoaded.alpha = 0;
+            [host layoutIfNeeded];
         }];
         [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
-            if (info) {
-                [UIView performWithoutAnimation:^{
-                    SGRPlayerLayoutHeaderRow(info, isAnyOverlayOpen());
-                    [info layoutIfNeeded];
-                }];
-            }
-            settled(YES);
+            [UIView performWithoutAnimation:^{
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                if (info) {
+                    info.transform = CGAffineTransformMakeTranslation(0, -8.0);
+                }
+                overlay.thumb.transform = CGAffineTransformIdentity;
+                overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
+                syncThumbPlate(overlay, l, NO);
+                [CATransaction commit];
+                settled(YES);
+                if (info) [info layoutIfNeeded];
+            }];
         }];
         [anim startAnimation];
     }

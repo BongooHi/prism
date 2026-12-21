@@ -468,6 +468,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
 
     UITapGestureRecognizer *compactLeftTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(compactLeftTapped)];
     compactLeftTap.cancelsTouchesInView = NO;
+    compactLeftTap.delegate = self;
     [_compactLeftGlass addGestureRecognizer:compactLeftTap];
 
     // 4) Detached right interactive native iOS 26 Liquid Glass circle (Your Library).
@@ -1292,58 +1293,68 @@ static void itemDidLayOut(UIView *item) {
 }
 %end
 
-// Strict drag-only state machine: evaluates direction ONLY while user is actively dragging
-// (isDragging == YES && isDecelerating == NO), ignores bounce/overscroll and horizontal carousels,
-// requires >= 48pt down to contract / >= 40pt up to expand, and locks state until the next
-// intentional drag in the opposite direction.
-static char kLastOffsetKey, kDragCommittedKey;
+// Responsive iOS 26 minimize-on-scroll: always expands near top, ignores bottom rubber-band rebound
+// and horizontal carousels, uses lowered drag thresholds (22pt down / 18pt up) plus fast-flick
+// velocity checks (even during deceleration), and prevents jitter with a short 0.20s cooldown.
+static char kLastOffsetKey;
+static CFTimeInterval sg_lastTabBarFlipTime;
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {
     %orig;
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || apple.hidden || !apple.window || !SGRUsesAppleMusicBars() || SGAppIsBackgrounded()) return;
-    if (!self.isDragging || self.isDecelerating) {
-        objc_setAssociatedObject(self, &kLastOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(self, &kDragCommittedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
+    if (self.window != apple.window || self.hidden || self.alpha < 0.01) return;
     if (self.bounds.size.height < 420 || self.contentSize.height <= self.bounds.size.height + 160) return;
 
     // Ignore horizontal carousels embedded inside vertical feeds.
     if (self.contentSize.width > self.bounds.size.width + 20 && self.contentSize.height <= self.bounds.size.height + 20) return;
     CGPoint vel = [self.panGestureRecognizer velocityInView:self];
-    if (fabs(vel.x) > fabs(vel.y) + 10.0) return;
+    if (fabs(vel.x) > fabs(vel.y) + 10.0 && (self.isDragging || self.isDecelerating)) return;
 
-    // Strictly ignore top/bottom rubber-band bounce and contentOffset.y <= 0.
     CGFloat minY = -self.adjustedContentInset.top;
     CGFloat maxY = MAX(minY, self.contentSize.height + self.adjustedContentInset.bottom - self.bounds.size.height);
-    if (offset.y <= 0.0 || offset.y <= minY || offset.y >= maxY) return;
+    CFTimeInterval now = CACurrentMediaTime();
 
-    NSNumber *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
-    if (!anchor) {
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(self, &kDragCommittedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-
-    // Lock the committed state for this drag until the finger lifts or deliberately reverses far enough.
-    BOOL committed = [objc_getAssociatedObject(self, &kDragCommittedKey) boolValue];
-    CGFloat anchorY = anchor.doubleValue;
-    CGFloat delta = offset.y - anchorY;
-    if (committed) {
-        // Track reversal anchor cleanly without re-flipping on small jitters.
-        if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
+    // Always expand at or near the top resting offset, and never contract on top rubber-band rebound.
+    if (offset.y <= minY + 24.0) {
+        if (apple.scrollCollapsed) {
+            sg_lastTabBarFlipTime = now;
+            objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [apple setScrollCollapsed:NO animated:YES];
+        } else {
             objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }
 
-    if (!apple.scrollCollapsed && delta >= 48.0) {
-        objc_setAssociatedObject(self, &kDragCommittedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // Ignore bottom-edge rubber-band rebound only.
+    if (offset.y >= maxY - 12.0) return;
+
+    if (!self.isDragging && !self.isDecelerating) {
+        objc_setAssociatedObject(self, &kLastOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    NSNumber *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
+    if (!anchor) {
+        anchor = @(offset.y);
+        objc_setAssociatedObject(self, &kLastOffsetKey, anchor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if ((now - sg_lastTabBarFlipTime) < 0.20) {
+        return;
+    }
+
+    CGFloat anchorY = anchor.doubleValue;
+    CGFloat delta = offset.y - anchorY;
+    // Fast-flick velocity check works right as dragging transitions into deceleration:
+    // positive vel.y (swiping content down toward top) expands; negative vel.y contracts.
+    if (!apple.scrollCollapsed && (vel.y < -350.0 || delta >= 22.0)) {
+        sg_lastTabBarFlipTime = now;
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [apple setScrollCollapsed:YES animated:YES];
-    } else if (apple.scrollCollapsed && delta <= -40.0) {
-        objc_setAssociatedObject(self, &kDragCommittedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (apple.scrollCollapsed && (vel.y > 350.0 || delta <= -18.0)) {
+        sg_lastTabBarFlipTime = now;
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [apple setScrollCollapsed:NO animated:YES];
     } else if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
