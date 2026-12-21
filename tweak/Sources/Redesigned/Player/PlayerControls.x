@@ -721,11 +721,13 @@ static void updateSyncedTimerSchedule(void) {
     }
     [self updateContainerFrameForWidth:totalW];
     CGFloat h = MAX(self.bounds.size.height, ceil(_monoFont.lineHeight));
-    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW - 2.0) : 0.0;
+    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW - 1.0) : 0.0;
     for (NSUInteger i = 0; i < _slotLabels.count && i < widths.count; i++) {
         CGFloat w = widths[i].doubleValue;
-        if (CGAffineTransformIsIdentity(_slotLabels[i].transform)) {
-            _slotLabels[i].frame = CGRectMake(x, 0, w, h);
+        UILabel *slot = _slotLabels[i];
+        slot.textAlignment = (i == 0 && !_rightAligned) ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+        if (CGAffineTransformIsIdentity(slot.transform)) {
+            slot.frame = CGRectMake(x, 0, w, h);
         }
         x += w;
     }
@@ -808,6 +810,7 @@ static void updateSyncedTimerSchedule(void) {
         }
 
         UILabel *incoming = [self makeCharLabel:newCh];
+        incoming.textAlignment = (i == 0 && !_rightAligned) ? NSTextAlignmentLeft : NSTextAlignmentCenter;
         incoming.frame = targetFrame;
         incoming.alpha = 0.0;
         incoming.transform = CGAffineTransformMakeTranslation(0, dir * h * 0.72);
@@ -880,76 +883,135 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     UIView *parent = target.superview ?: host;
     CGFloat wantLead = SGRPlayerEdgeMargin;
     CGFloat wantTrail = SGRPlayerEdgeMargin;
+    CGFloat wantMaxX = host.bounds.size.width - wantTrail;
+    CGFloat wantW = MAX(80.0, wantMaxX - wantLead);
 
-    // Measure if the slider's visual track capsule pokes left/right of `slider`'s own bounds
-    // (e.g., negative leading inset or rounded cap overhang).
-    CGFloat leftOverhang = 0.0;
-    CGFloat rightOverhang = 0.0;
+    // Clear any internal layout margins on intermediate stack/container views so they don't add inset.
+    for (UIView *v = slider.superview; v && v != host; v = v.superview) {
+        if ([v isKindOfClass:UIStackView.class]) {
+            UIStackView *sv = (UIStackView *)v;
+            if (sv.isLayoutMarginsRelativeArrangement && (sv.directionalLayoutMargins.leading > 0.5 || sv.directionalLayoutMargins.trailing > 0.5)) {
+                NSDirectionalEdgeInsets m = sv.directionalLayoutMargins;
+                m.leading = 0.0;
+                m.trailing = 0.0;
+                sv.directionalLayoutMargins = m;
+            }
+        }
+    }
+
+    // Measure the slider's true painted track rect in `host` coordinates (scanning both subviews and
+    // sublayers so custom capsule tracks drawn directly with CALayer/CAShapeLayer are caught).
     CGRect sliderRectInHost = [host convertRect:slider.bounds fromView:slider];
     __block CGRect trackRectInHost = CGRectNull;
     SGForEachView(slider, ^(UIView *v) {
         if (v == slider || v.hidden || v.alpha < 0.01) return;
         CGFloat h = v.bounds.size.height;
         CGFloat w = v.bounds.size.width;
-        if (h > 0.5 && h <= 16.0 && w > slider.bounds.size.width * 0.55) {
+        if (h > 0.5 && h <= 24.0 && w > slider.bounds.size.width * 0.55) {
             CGRect r = [host convertRect:v.bounds fromView:v];
             if (CGRectIsNull(trackRectInHost) || r.size.width > trackRectInHost.size.width) {
                 trackRectInHost = r;
             }
         }
     });
+    if (CGRectIsNull(trackRectInHost)) {
+        for (CALayer *sub in slider.layer.sublayers) {
+            if (sub.hidden || sub.opacity < 0.01) continue;
+            CGFloat h = sub.bounds.size.height;
+            CGFloat w = sub.bounds.size.width;
+            if (h > 0.5 && h <= 24.0 && w > slider.bounds.size.width * 0.55) {
+                CGRect r = [host.layer convertRect:sub.bounds fromLayer:sub];
+                if (CGRectIsNull(trackRectInHost) || r.size.width > trackRectInHost.size.width) {
+                    trackRectInHost = r;
+                }
+            }
+        }
+    }
+    if (CGRectIsNull(trackRectInHost) && [slider isKindOfClass:UISlider.class]) {
+        CGRect tr = [(UISlider *)slider trackRectForBounds:slider.bounds];
+        if (!CGRectIsEmpty(tr) && tr.size.width > 40.0) {
+            trackRectInHost = [host convertRect:tr fromView:slider];
+        }
+    }
+
+    CGFloat leftOverhang = 0.0;
+    CGFloat rightOverhang = 0.0;
     if (!CGRectIsNull(trackRectInHost) && trackRectInHost.size.width > 40.0) {
         leftOverhang = MAX(0.0, CGRectGetMinX(sliderRectInHost) - CGRectGetMinX(trackRectInHost));
         rightOverhang = MAX(0.0, CGRectGetMaxX(trackRectInHost) - CGRectGetMaxX(sliderRectInHost));
     }
 
+    // Update Auto Layout leading/trailing constraints owned by any ancestor between `parent` and `host`.
     CGFloat targetLeadInParent = wantLead + leftOverhang;
     CGFloat targetTrailInParent = wantTrail + rightOverhang;
-    BOOL updatedLead = NO, updatedTrail = NO;
-    for (NSLayoutConstraint *c in parent.constraints) {
-        if (c.firstItem == target && isLeadingAttrCtrl(c.firstAttribute)) {
-            if (fabs(c.constant - targetLeadInParent) > 0.5) c.constant = targetLeadInParent;
-            updatedLead = YES;
-        } else if (c.secondItem == target && isLeadingAttrCtrl(c.secondAttribute)) {
-            if (fabs(c.constant + targetLeadInParent) > 0.5) c.constant = -targetLeadInParent;
-            updatedLead = YES;
-        } else if (c.firstItem == target && isTrailingAttrCtrl(c.firstAttribute)) {
-            if (fabs(c.constant + targetTrailInParent) > 0.5) c.constant = -targetTrailInParent;
-            updatedTrail = YES;
-        } else if (c.secondItem == target && isTrailingAttrCtrl(c.secondAttribute)) {
-            if (fabs(c.constant - targetTrailInParent) > 0.5) c.constant = targetTrailInParent;
-            updatedTrail = YES;
-        }
+    NSMutableArray<UIView *> *owners = [NSMutableArray array];
+    for (UIView *o = parent; o; o = o.superview) {
+        [owners addObject:o];
+        if (o == host) break;
     }
-    if (updatedLead || updatedTrail) {
-        [parent layoutIfNeeded];
-    } else {
-        // Fallback when constraints live elsewhere: compute direct horizontal inset on the slider's frame.
-        CGRect curTrack = !CGRectIsNull(trackRectInHost) ? trackRectInHost : sliderRectInHost;
-        CGFloat dx = wantLead - CGRectGetMinX(curTrack);
-        CGFloat targetW = (host.bounds.size.width - wantTrail - wantLead) - (leftOverhang + rightOverhang);
-        if (fabs(dx) > 0.5 || fabs(sliderRectInHost.size.width - targetW) > 0.5) {
-            CGRect f = slider.frame;
-            f.origin.x += dx;
-            if (targetW > 80.0) f.size.width = targetW;
-            slider.frame = f;
-        }
-    }
-    // Remove any negative overhang left at value=0 by aligning trackRect directly when UISlider reports one.
-    if ([slider isKindOfClass:UISlider.class]) {
-        UISlider *uislider = (UISlider *)slider;
-        CGRect tRect = [uislider trackRectForBounds:uislider.bounds];
-        if (tRect.origin.x < -0.5 && uislider.superview) {
-            CGRect tInHost = [host convertRect:tRect fromView:uislider];
-            CGFloat fixX = wantLead - CGRectGetMinX(tInHost);
-            if (fabs(fixX) > 0.5 && fabs(fixX) < 32.0) {
-                CGAffineTransform nudge = CGAffineTransformMakeTranslation(round(fixX), 0);
-                if (!CGAffineTransformEqualToTransform(uislider.transform, nudge)) uislider.transform = nudge;
+    BOOL updatedConstraint = NO;
+    for (UIView *owner in owners) {
+        for (NSLayoutConstraint *c in owner.constraints) {
+            if (c.firstItem == target && isLeadingAttrCtrl(c.firstAttribute)) {
+                if (fabs(c.constant - targetLeadInParent) > 0.25) c.constant = targetLeadInParent;
+                updatedConstraint = YES;
+            } else if (c.secondItem == target && isLeadingAttrCtrl(c.secondAttribute)) {
+                if (fabs(c.constant + targetLeadInParent) > 0.25) c.constant = -targetLeadInParent;
+                updatedConstraint = YES;
+            } else if (c.firstItem == target && isTrailingAttrCtrl(c.firstAttribute)) {
+                if (fabs(c.constant + targetTrailInParent) > 0.25) c.constant = -targetTrailInParent;
+                updatedConstraint = YES;
+            } else if (c.secondItem == target && isTrailingAttrCtrl(c.secondAttribute)) {
+                if (fabs(c.constant - targetTrailInParent) > 0.25) c.constant = targetTrailInParent;
+                updatedConstraint = YES;
             }
-        } else if (!CGAffineTransformIsIdentity(uislider.transform)) {
-            uislider.transform = CGAffineTransformIdentity;
         }
     }
+    if (updatedConstraint) [host layoutIfNeeded];
+
+    // Measure the true final untransformed visual track edges and eliminate any remaining 2-6pt
+    // cap/thumb overhang via a precise horizontal transform on `slider` (survives Auto Layout).
+    CGAffineTransform prevTx = slider.transform;
+    slider.transform = CGAffineTransformIdentity;
+    CGRect finalTrack = CGRectNull;
+    __block CGRect found = CGRectNull;
+    SGForEachView(slider, ^(UIView *v) {
+        if (v == slider || v.hidden || v.alpha < 0.01) return;
+        CGFloat h = v.bounds.size.height;
+        CGFloat w = v.bounds.size.width;
+        if (h > 0.5 && h <= 24.0 && w > slider.bounds.size.width * 0.55) {
+            CGRect r = [host convertRect:v.bounds fromView:v];
+            if (CGRectIsNull(found) || r.size.width > found.size.width) found = r;
+        }
+    });
+    if (!CGRectIsNull(found)) finalTrack = found;
+    else if ([slider isKindOfClass:UISlider.class]) {
+        CGRect tr = [(UISlider *)slider trackRectForBounds:slider.bounds];
+        if (tr.size.width > 40.0) finalTrack = [host convertRect:tr fromView:slider];
+    }
+    if (CGRectIsNull(finalTrack)) finalTrack = [host convertRect:slider.bounds fromView:slider];
+
+    CGFloat dx = wantLead - CGRectGetMinX(finalTrack);
+    CGFloat dRight = wantMaxX - CGRectGetMaxX(finalTrack);
+    CGFloat curW = finalTrack.size.width;
+    CGAffineTransform nextTx = CGAffineTransformIdentity;
+    if (fabs(dx) > 0.25 || fabs(dRight) > 0.25) {
+        CGFloat scaleX = (curW > 40.0 && fabs(curW - wantW) > 0.5 && fabs(curW - wantW) < 28.0) ? (wantW / curW) : 1.0;
+        CGFloat finalMidX = CGRectGetMidX(finalTrack);
+        CGFloat wantMidX = wantLead + wantW * 0.5;
+        CGFloat shiftX = (scaleX != 1.0) ? (wantMidX - finalMidX) : (fabs(dx) < 28.0 ? dx : 0.0);
+        nextTx = CGAffineTransformConcat(CGAffineTransformMakeScale(scaleX, 1.0),
+                                         CGAffineTransformMakeTranslation(round(shiftX * 2.0) / 2.0, 0.0));
+    }
+    if (!CGAffineTransformEqualToTransform(prevTx, nextTx) || !CGAffineTransformEqualToTransform(slider.transform, nextTx)) {
+        slider.transform = nextTx;
+    }
+
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SGLog(@"redesign player: scrub aligned to %.1f..%.1f (raw track %.1f..%.1f, tx %.1f)",
+              wantLead, wantMaxX, CGRectGetMinX(finalTrack), CGRectGetMaxX(finalTrack), nextTx.tx);
+    });
 }
 
 // The action the play button's own UIButton sends (objc-methods.txt: -[PlayButtonView uiButtonTapped]).

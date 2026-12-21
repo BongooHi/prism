@@ -9,7 +9,7 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey, kStarLockTrailingKey;
 static const CGFloat kHeaderEdgeMargin = SGRPlayerEdgeMargin;
 static const CGFloat kHeaderInlineThumbSide = 66.0;
 static const CGFloat kHeaderInlineThumbGap = 12.0;
@@ -822,22 +822,51 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
         if (row != outerRow) [row layoutIfNeeded];
     }
 
+    // Lock Star/Add and the custom action buttons (..., Queue, Lyrics) together inside one
+    // non-animated layout block so the Star can NEVER shift right of ... during Lyrics open/close.
+    UIView *leftmostCustomBtn = nil;
+    for (UIView *actionBtn in @[moreBtn, quickQueueBtn, quickLyricsBtn]) {
+        if (actionBtn.hidden) continue;
+        leftmostCustomBtn = actionBtn;
+    }
+
     // Re-verify visible +/✓ position after Auto Layout and clamp titleElement's single width constraint
     // so it can never overlap any enabled header action button.
+    CGFloat hardMaxVisRight = leftmostCustomBtn
+        ? (CGRectGetMinX(leftmostCustomBtn.frame) - kHeaderActionGap)
+        : (host.bounds.size.width - kHeaderEdgeMargin);
     CGFloat rightLimit = (visibleCustomCount > 0) ? (cursorRight + kHeaderActionGap) : (host.bounds.size.width - kHeaderEdgeMargin);
     if (showAdd && addArranged && addArranged != moreBtn) {
-        CGRect visAdd = visualRectForButton(addArranged, host);
-        CGFloat rawVisRight = CGRectGetMaxX(visAdd) - addArranged.transform.tx;
-        CGFloat deltaX = wantVisRight - rawVisRight;
-        if (addArranged.bounds.size.width >= 8.0 && visAdd.size.width >= 8.0 && rawVisRight > 0.0 && fabs(deltaX) <= 120.0) {
-            CGAffineTransform nudge = (fabs(deltaX) > 0.5) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
-            if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
-            CGRect finalVisAdd = visualRectForButton(addArranged, host);
-            rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
-        } else {
-            if (!CGAffineTransformIsIdentity(addArranged.transform)) addArranged.transform = CGAffineTransformIdentity;
-            if (visAdd.size.width >= 8.0) rightLimit = MIN(rightLimit, CGRectGetMinX(visAdd));
-        }
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            CGRect visAdd = visualRectForButton(addArranged, host);
+            CGFloat rawVisRight = CGRectGetMaxX(visAdd) - addArranged.transform.tx;
+            CGFloat deltaX = hardMaxVisRight - rawVisRight;
+            if (addArranged.bounds.size.width >= 8.0 && visAdd.size.width >= 8.0 && rawVisRight > 0.0 && fabs(deltaX) <= 160.0) {
+                if (rawVisRight + deltaX > hardMaxVisRight) deltaX = hardMaxVisRight - rawVisRight;
+                CGAffineTransform nudge = (fabs(deltaX) > 0.25) ? CGAffineTransformMakeTranslation(round(deltaX), 0) : CGAffineTransformIdentity;
+                if (!CGAffineTransformEqualToTransform(addArranged.transform, nudge)) addArranged.transform = nudge;
+            } else {
+                if (!CGAffineTransformIsIdentity(addArranged.transform)) addArranged.transform = CGAffineTransformIdentity;
+            }
+            if (leftmostCustomBtn && addArranged.superview && addArranged.superview == leftmostCustomBtn.superview) {
+                NSLayoutConstraint *lockC = objc_getAssociatedObject(addArranged, &kStarLockTrailingKey);
+                if (lockC && lockC.secondItem != leftmostCustomBtn) {
+                    lockC.active = NO;
+                    lockC = nil;
+                }
+                if (!lockC) {
+                    lockC = [addArranged.trailingAnchor constraintLessThanOrEqualToAnchor:leftmostCustomBtn.leadingAnchor constant:-kHeaderActionGap];
+                    lockC.priority = UILayoutPriorityRequired;
+                    lockC.active = YES;
+                    objc_setAssociatedObject(addArranged, &kStarLockTrailingKey, lockC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+            [CATransaction commit];
+        }];
+        CGRect finalVisAdd = visualRectForButton(addArranged, host);
+        if (finalVisAdd.size.width >= 8.0) rightLimit = MIN(rightLimit, CGRectGetMinX(finalVisAdd));
     }
 
     if (titleElement && titleElement.bounds.size.height >= 1) {

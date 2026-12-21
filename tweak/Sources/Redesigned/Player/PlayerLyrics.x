@@ -54,7 +54,7 @@ typedef NS_ENUM(NSInteger, SGRPlayerOverlayMode) {
     SGRPlayerOverlayQueue = 2,
 };
 
-static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey, kQueueScrimKey;
+static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey;
 static SGRPlayerOverlayMode sg_mode;
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
 static __weak UIView *sg_host;              // SPTNowPlayingView
@@ -161,66 +161,6 @@ static SGRPlayerLyricsOverlay *overlayIn(UIView *host) {
     // Spotify keeps between the two (01.txt:72) would be free to draw over the lines.
     if (overlay.superview != host) [host addSubview:overlay];
     return overlay;
-}
-
-// Smooth full-screen adaptive dark vertical gradient scrim mounted behind the overlay when Queue is
-// open so white titles, durations, pills, and Select stay crisply legible on bright album artwork.
-static CAGradientLayer *queueScrimIn(UIView *host) {
-    CAGradientLayer *scrim = objc_getAssociatedObject(host, &kQueueScrimKey);
-    if (!scrim) {
-        scrim = [CAGradientLayer layer];
-        scrim.colors = @[
-            (id)[UIColor colorWithWhite:0.0 alpha:0.38].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.54].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.68].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.78].CGColor,
-        ];
-        scrim.locations = @[@0.0, @0.22, @0.65, @1.0];
-        scrim.startPoint = CGPointMake(0.5, 0.0);
-        scrim.endPoint = CGPointMake(0.5, 1.0);
-        scrim.opacity = 0.0f;
-        scrim.actions = @{@"bounds": NSNull.null, @"position": NSNull.null};
-        objc_setAssociatedObject(host, &kQueueScrimKey, scrim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return scrim;
-}
-
-static void syncQueueScrim(UIView *host, BOOL show, BOOL animated) {
-    if (!host) return;
-    CAGradientLayer *scrim = queueScrimIn(host);
-    SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
-    if (show && scrim.superlayer != host.layer) {
-        if (overlay && overlay.superview == host) [host.layer insertSublayer:scrim below:overlay.layer];
-        else [host.layer addSublayer:scrim];
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    scrim.frame = host.bounds;
-    [CATransaction commit];
-
-    float target = show ? 1.0f : 0.0f;
-    if (fabsf(scrim.opacity - target) < 0.005f) {
-        if (!show && scrim.superlayer) [scrim removeFromSuperlayer];
-        return;
-    }
-    if (animated && !SGRReduceMotion()) {
-        [CATransaction begin];
-        [CATransaction setAnimationDuration:show ? 0.30 : 0.22];
-        [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
-        if (!show) {
-            [CATransaction setCompletionBlock:^{
-                if (sg_mode != SGRPlayerOverlayQueue && scrim.superlayer) [scrim removeFromSuperlayer];
-            }];
-        }
-        scrim.opacity = target;
-        [CATransaction commit];
-    } else {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        scrim.opacity = target;
-        [CATransaction commit];
-        if (!show && scrim.superlayer) [scrim removeFromSuperlayer];
-    }
 }
 
 #pragma mark - the measurements
@@ -362,8 +302,8 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
 
     sg_mode = targetMode;
     SGRPlayerLyricsChanged();
+    // Darken ONLY the moving artwork background layer strictly behind all Lyrics/Queue UI.
     [SGRPlayerField() setLyricsReadabilityActive:(targetMode == SGRPlayerOverlayLyrics || targetMode == SGRPlayerOverlayQueue) animated:animated];
-    syncQueueScrim(host, targetMode == SGRPlayerOverlayQueue, animated);
 
     SGRPlayerLyricsOverlay *overlay = overlayIn(host);
     place(overlay, host, l);
@@ -422,16 +362,64 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         [overlay removeFromSuperview];
     };
 
-    if (!animated) {
+    if (!animated || SGRReduceMotion()) {
         move();
         show();
         settled(YES);
-    } else {
+    } else if (willOpen) {
         sg_moving = YES;
         SGRAnimate(SGRMotionLayout, move, settled);
-        [UIView animateWithDuration:willOpen ? kLyricsIn : kLyricsOut delay:willOpen ? kLyricsInDelay : 0
+        [UIView animateWithDuration:kLyricsIn delay:kLyricsInDelay
                             options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
                          animations:show completion:nil];
+    } else {
+        // Coordinated close spring: move the title/Star/... row cleanly out below the shrinking
+        // thumbnail BEFORE the artwork expands across the middle, so artwork never overlaps the header.
+        sg_moving = YES;
+        UIView *info = sg_info.viewIfLoaded;
+        if (info) {
+            // Pre-lock Star right next to ... without animation before dropping the header row.
+            [UIView performWithoutAnimation:^{
+                SGRPlayerLayoutHeaderRow(info, YES);
+                [info layoutIfNeeded];
+            }];
+        }
+        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.88 initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:timing];
+        [anim addAnimations:^{
+            [UIView animateKeyframesWithDuration:0.44 delay:0 options:UIViewKeyframeAnimationOptionCalculationModeCubic animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.20 animations:^{
+                    overlay.stage.alpha = 0;
+                    overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.38 animations:^{
+                    if (info) {
+                        info.transform = CGAffineTransformMakeTranslation(0, round(l.lift * 0.30));
+                    }
+                    sg_floating.viewIfLoaded.alpha = 0;
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.14 relativeDuration:0.86 animations:^{
+                    overlay.thumb.transform = CGAffineTransformIdentity;
+                    overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
+                    syncThumbPlate(overlay, l, NO);
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.30 relativeDuration:0.70 animations:^{
+                    if (info) {
+                        info.transform = CGAffineTransformMakeTranslation(0, -8.0);
+                    }
+                }];
+            } completion:nil];
+        }];
+        [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+            if (info) {
+                [UIView performWithoutAnimation:^{
+                    SGRPlayerLayoutHeaderRow(info, isAnyOverlayOpen());
+                    [info layoutIfNeeded];
+                }];
+            }
+            settled(YES);
+        }];
+        [anim startAnimation];
     }
 }
 
@@ -493,10 +481,7 @@ static void replace(void) {
     overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
     syncThumbPlate(overlay, l, YES);
     if (sg_mode == SGRPlayerOverlayLyrics) overlay.lyrics.frame = overlay.stage.bounds;
-    else if (sg_mode == SGRPlayerOverlayQueue) {
-        overlay.queueView.frame = overlay.stage.bounds;
-        syncQueueScrim(host, YES, NO);
-    }
+    else if (sg_mode == SGRPlayerOverlayQueue) overlay.queueView.frame = overlay.stage.bounds;
     SGRPlayerCoverList().alpha = 0;
 }
 
