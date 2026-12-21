@@ -13,6 +13,11 @@
 
 BOOL SGRUsesAppleMusicBars(void);
 void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated);
+// Coordinated morph hooks invoked by TabBar.x inside its single shared UIViewPropertyAnimator
+// so the mini player and tab bar contract/expand together as one interruptible unit.
+void SGRNowPlayingBarApplyCoordinatedScale(CGFloat scale);
+void SGRNowPlayingBarApplyCoordinatedState(BOOL collapsed);
+void SGRNowPlayingBarFinishCoordinatedState(BOOL collapsed);
 // Forwards a hit-test in `fromView`'s coordinates to the live Apple Music miniplayer pill if visible.
 UIView *SGRNowPlayingBarHitTest(UIView *fromView, CGPoint point, UIEvent *event);
 

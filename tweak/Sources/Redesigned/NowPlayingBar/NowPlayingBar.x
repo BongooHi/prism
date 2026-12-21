@@ -20,6 +20,16 @@ static __weak UIView *sg_barContainerView;
 static __weak UIView *sg_appleMiniBar;
 static UIViewPropertyAnimator *sg_barCollapseAnim;
 static BOOL sg_barCollapsed;
+static BOOL sg_inCoordinatedMorph;
+
+static UIVisualEffect *chromaDarkGlassEffect(void) {
+    UIVisualEffect *effect = SGInteractiveGlassEffect();
+    SEL setTint = NSSelectorFromString(@"setTintColor:");
+    if ([effect respondsToSelector:setTint]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(effect, setTint, [UIColor colorWithWhite:0.04 alpha:0.55]);
+    }
+    return effect;
+}
 
 BOOL SGRUsesAppleMusicBars(void) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
@@ -76,6 +86,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
 @implementation SGRAppleMiniBar {
     UIVisualEffectView *_glassView;
+    UIView *_darkTintFilm;
     UIImageView *_artworkView;
     UIView *_textWrap;
     CAGradientLayer *_textFadeMask;
@@ -93,13 +104,21 @@ static void triggerSpotifyBarOpen(UIView *root) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
 
-    // Pure iOS 26 interactive Liquid Glass capsule (zero opaque grey blur slab inside).
-    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    // Chroma-style dark smoke translucent iOS 26 Liquid Glass capsule with crisp specular rim.
+    _glassView = [[UIVisualEffectView alloc] initWithEffect:chromaDarkGlassEffect()];
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _glassView.userInteractionEnabled = YES;
     _glassView.contentView.clipsToBounds = YES;
     SGShapeGlass(_glassView, kCardRadius, YES);
     [self addSubview:_glassView];
+
+    _darkTintFilm = [UIView new];
+    _darkTintFilm.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.42];
+    _darkTintFilm.userInteractionEnabled = NO;
+    _darkTintFilm.layer.cornerCurve = kCACornerCurveContinuous;
+    _darkTintFilm.layer.borderWidth = 0.65;
+    _darkTintFilm.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
+    [_glassView.contentView addSubview:_darkTintFilm];
 
     _openTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openFullPlayer)];
     _openTap.cancelsTouchesInView = NO;
@@ -367,6 +386,10 @@ static void triggerSpotifyBarOpen(UIView *root) {
     CGFloat r = b.size.height / 2.0;
     _glassView.frame = b;
     SGShapeGlass(_glassView, r, YES);
+    if (_darkTintFilm) {
+        _darkTintFilm.frame = _glassView.contentView.bounds;
+        _darkTintFilm.layer.cornerRadius = r;
+    }
 
     CGFloat artSide = _compact ? 32.0 : 38.0;
     CGFloat artX = _compact ? 8.0 : 7.0;
@@ -418,6 +441,44 @@ static CGRect appleBarTargetFrame(UIView *container, BOOL collapsed) {
     return CGRectMake(inset, y, MAX(140.0, w - inset * 2.0), pillH);
 }
 
+void SGRNowPlayingBarApplyCoordinatedScale(CGFloat scale) {
+    SGRAppleMiniBar *mini = (SGRAppleMiniBar *)sg_appleMiniBar;
+    if (!mini) return;
+    sg_inCoordinatedMorph = (fabs(scale - 1.0) > 0.001);
+    mini.transform = (fabs(scale - 1.0) < 0.001) ? CGAffineTransformIdentity : CGAffineTransformMakeScale(scale, scale);
+}
+
+void SGRNowPlayingBarApplyCoordinatedState(BOOL collapsed) {
+    if (!SGRUsesAppleMusicBars()) collapsed = NO;
+    sg_barCollapsed = collapsed;
+    sg_inCoordinatedMorph = YES;
+    UIView *container = sg_barContainerView;
+    SGRAppleMiniBar *mini = (SGRAppleMiniBar *)sg_appleMiniBar;
+    if (!container || !mini) return;
+    CGRect target = appleBarTargetFrame(container, collapsed);
+    mini.compact = collapsed;
+    // Set bounds + center rather than frame so an active anticipation scale never distorts bounds.
+    mini.bounds = CGRectMake(0, 0, target.size.width, target.size.height);
+    mini.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+    [mini layoutIfNeeded];
+}
+
+void SGRNowPlayingBarFinishCoordinatedState(BOOL collapsed) {
+    if (!SGRUsesAppleMusicBars()) collapsed = NO;
+    sg_barCollapsed = collapsed;
+    sg_inCoordinatedMorph = NO;
+    UIView *container = sg_barContainerView;
+    SGRAppleMiniBar *mini = (SGRAppleMiniBar *)sg_appleMiniBar;
+    if (!container || !mini) return;
+    mini.transform = CGAffineTransformIdentity;
+    CGRect target = appleBarTargetFrame(container, collapsed);
+    mini.compact = collapsed;
+    mini.bounds = CGRectMake(0, 0, target.size.width, target.size.height);
+    mini.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+    [mini syncFromState:SGPlayerState()];
+    [mini layoutIfNeeded];
+}
+
 void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
     if (sg_barCollapsed == collapsed) return;
@@ -428,10 +489,7 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
 
     CGRect targetFrame = appleBarTargetFrame(container, collapsed);
     if (!animated || UIAccessibilityIsReduceMotionEnabled() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
-        mini.compact = collapsed;
-        mini.frame = targetFrame;
-        [mini syncFromState:SGPlayerState()];
-        [mini layoutIfNeeded];
+        SGRNowPlayingBarFinishCoordinatedState(collapsed);
         return;
     }
     [sg_barCollapseAnim stopAnimation:YES];
@@ -439,13 +497,13 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.46 timingParameters:timing];
     [anim addAnimations:^{
         mini.compact = collapsed;
-        mini.frame = targetFrame;
+        mini.bounds = CGRectMake(0, 0, targetFrame.size.width, targetFrame.size.height);
+        mini.center = CGPointMake(CGRectGetMidX(targetFrame), CGRectGetMidY(targetFrame));
         [mini layoutIfNeeded];
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
         if (sg_barCollapseAnim == anim) sg_barCollapseAnim = nil;
-        [mini syncFromState:SGPlayerState()];
-        [mini layoutIfNeeded];
+        SGRNowPlayingBarFinishCoordinatedState(sg_barCollapsed);
     }];
     sg_barCollapseAnim = anim;
     [anim startAnimation];
@@ -582,11 +640,11 @@ static void styleNowPlayingBar(UIViewController *container) {
         sg_appleMiniBar = mini;
         sg_cardGlass = mini.glassView;
         sg_cardArtwork = mini.artworkView;
-        if (!sg_barCollapseAnim || sg_barCollapseAnim.state != UIViewAnimatingStateActive) {
+        if (!sg_inCoordinatedMorph && (!sg_barCollapseAnim || sg_barCollapseAnim.state != UIViewAnimatingStateActive)) {
             mini.compact = sg_barCollapsed;
             CGRect target = appleBarTargetFrame(container.view, sg_barCollapsed);
             BOOL frameChanged = !CGRectEqualToRect(mini.frame, target);
-            if (frameChanged) mini.frame = target;
+            if (frameChanged && CGAffineTransformIsIdentity(mini.transform)) mini.frame = target;
             if (created || frameChanged) SGRRefreshTabBarBackdrop();
         }
         return;

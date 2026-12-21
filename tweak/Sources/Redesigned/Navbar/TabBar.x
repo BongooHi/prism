@@ -334,6 +334,64 @@ static UIView *findPlatterIn(UIView *view) {
 }
 @end
 
+static UIVisualEffect *chromaTabDarkGlassEffect(void) {
+    UIVisualEffect *effect = SGInteractiveGlassEffect();
+    SEL setTint = NSSelectorFromString(@"setTintColor:");
+    if ([effect respondsToSelector:setTint]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(effect, setTint, [UIColor colorWithWhite:0.04 alpha:0.55]);
+    }
+    return effect;
+}
+
+static char kPlatterFilmKey;
+static void styleTabBarDarkPlatter(UITabBar *tabBar) {
+    if (!tabBar) return;
+    UIView *platter = findPlatterIn(tabBar);
+    if (!platter || platter.bounds.size.width < 40.0 || platter.bounds.size.height < 36.0) return;
+
+    // Tint any internal UIGlassEffect inside the platter dark smoke while keeping Apple's drag loupe intact.
+    SGForEachView(platter, ^(UIView *v) {
+        if ([v isKindOfClass:UIVisualEffectView.class]) {
+            UIVisualEffect *eff = ((UIVisualEffectView *)v).effect;
+            SEL setTint = NSSelectorFromString(@"setTintColor:");
+            if (eff && [eff respondsToSelector:setTint]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(eff, setTint, [UIColor colorWithWhite:0.04 alpha:0.52]);
+            }
+        }
+    });
+
+    UIView *film = objc_getAssociatedObject(platter, &kPlatterFilmKey);
+    if (!film) {
+        film = [UIView new];
+        film.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.38];
+        film.userInteractionEnabled = NO;
+        film.accessibilityElementsHidden = YES;
+        film.layer.cornerCurve = kCACornerCurveContinuous;
+        film.layer.borderWidth = 0.65;
+        film.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
+        film.layer.zPosition = -0.5;
+        objc_setAssociatedObject(platter, &kPlatterFilmKey, film, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (film.superview != platter) [platter insertSubview:film atIndex:0];
+    CGRect bounds = platter.bounds;
+    if (!CGRectEqualToRect(film.frame, bounds)) film.frame = bounds;
+    CGFloat r = bounds.size.height / 2.0;
+    if (fabs(film.layer.cornerRadius - r) > 0.25) film.layer.cornerRadius = r;
+}
+
+static UIView *newDarkGlassFilm(UIVisualEffectView *glassView) {
+    UIView *film = [UIView new];
+    film.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.42];
+    film.userInteractionEnabled = NO;
+    film.accessibilityElementsHidden = YES;
+    film.layer.cornerCurve = kCACornerCurveContinuous;
+    film.layer.borderWidth = 0.65;
+    film.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
+    glassView.contentView.clipsToBounds = YES;
+    [glassView.contentView insertSubview:film atIndex:0];
+    return film;
+}
+
 @implementation SGRAppleTabBar {
     // Unified progressive blur + dark gradient scrim behind the bottom chrome (strictly behind
     // glass pills, zPosition <= -9 so BarTransition.x never mistakes it for a glass platter).
@@ -350,11 +408,13 @@ static UIView *findPlatterIn(UIView *view) {
     // Detached right interactive Liquid Glass circle (Your Library) aligned to the live PlatterView.
     UIView *_rightCircle;
     UIVisualEffectView *_rightGlass;
+    UIView *_rightDarkFilm;
     UIImageView *_rightIcon;
 
     // Scroll-collapse 48pt left interactive Liquid Glass circle (takes over from _leftTabBar on scroll).
     UIView *_compactLeftCircle;
     UIVisualEffectView *_compactLeftGlass;
+    UIView *_compactLeftDarkFilm;
     UIImageView *_compactLeftIcon;
 
     NSArray<UIView *> *_sources;
@@ -364,6 +424,7 @@ static UIView *findPlatterIn(UIView *view) {
     NSUInteger _selectedSourceIndex;
     CGRect _cachedPlatterRect;
     UIViewPropertyAnimator *_morphAnim;
+    BOOL _animTargetContracted;
     BOOL _inMorphAnim;
     BOOL _holdingHome;
 }
@@ -376,40 +437,43 @@ static UIView *findPlatterIn(UIView *view) {
     _rightSourceIndex = NSNotFound;
     _selectedSourceIndex = 0;
     _cachedPlatterRect = CGRectNull;
-    _restingBackdropTop = -28.0;
+    _restingBackdropTop = -36.0;
 
     CGFloat initW = MAX(320.0, frame.size.width);
     CGFloat initH = MAX(83.0, frame.size.height);
-    CGRect initBackdropFrame = CGRectMake(0, -28.0, initW, initH + 28.0);
+    CGRect initBackdropFrame = CGRectMake(0, -36.0, initW, initH + 36.0);
 
-    // 1) Unified dark scrim (behind blur) + progressive frosted blur behind the bottom chrome.
+    // 1) Deep dark progressive scrim + clean dark blur mask (no milky grey haze) so scrolling
+    // lists dissolve smoothly behind the Chroma-style smoked Liquid Glass bar.
     _bottomScrim = [[SGRBottomScrimView alloc] initWithFrame:initBackdropFrame];
     _bottomScrim.userInteractionEnabled = NO;
     _bottomScrim.layer.zPosition = -11;
     CAGradientLayer *scrimGrad = (CAGradientLayer *)_bottomScrim.layer;
     scrimGrad.colors = @[
         (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.14].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.34].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:0.54].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.24].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.58].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:0.84].CGColor,
     ];
-    scrimGrad.locations = @[@0.0, @0.28, @0.65, @1.0];
+    scrimGrad.locations = @[@0.0, @0.30, @0.68, @1.0];
     [self addSubview:_bottomScrim];
 
-    _bottomBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    _bottomBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
     _bottomBlur.frame = initBackdropFrame;
     _bottomBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _bottomBlur.userInteractionEnabled = NO;
     _bottomBlur.layer.zPosition = -10;
+    _bottomBlur.alpha = 0.78;
     _bottomBlurMask = [CAGradientLayer layer];
     _bottomBlurMask.frame = _bottomBlur.bounds;
     _bottomBlurMask.colors = @[
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.72].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.94].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.18].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.54].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.86].CGColor,
         (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
     ];
-    _bottomBlurMask.locations = @[@0.0, @0.18, @0.50, @1.0];
+    _bottomBlurMask.locations = @[@0.0, @0.22, @0.52, @0.80, @1.0];
     _bottomBlur.layer.mask = _bottomBlurMask;
     [self addSubview:_bottomBlur];
 
@@ -420,6 +484,12 @@ static UIView *findPlatterIn(UIView *view) {
     _leftTabBar.tintColor = SGRAccent();
     _leftTabBar.unselectedItemTintColor = UIColor.whiteColor;
     _leftTabBar.clipsToBounds = NO;
+    UITabBarAppearance *tabApp = [[UITabBarAppearance alloc] init];
+    [tabApp configureWithTransparentBackground];
+    tabApp.backgroundColor = UIColor.clearColor;
+    tabApp.shadowColor = UIColor.clearColor;
+    _leftTabBar.standardAppearance = tabApp;
+    _leftTabBar.scrollEdgeAppearance = tabApp;
     _homeHold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(homeHeld:)];
     _homeHold.minimumPressDuration = 0.85;
     _homeHold.allowableMovement = 8.0;
@@ -427,7 +497,7 @@ static UIView *findPlatterIn(UIView *view) {
     [_leftTabBar addGestureRecognizer:_homeHold];
     [self addSubview:_leftTabBar];
 
-    // 3) Compact left interactive Liquid Glass circle (shown only during scroll collapse).
+    // 3) Compact left interactive dark Liquid Glass circle (shown only during scroll collapse).
     CGRect initCompactBounds = CGRectMake(0, 0, kAppleCompactH, kAppleCompactH);
     _compactLeftCircle = [[UIView alloc] initWithFrame:initCompactBounds];
     _compactLeftCircle.clipsToBounds = NO;
@@ -435,12 +505,13 @@ static UIView *findPlatterIn(UIView *view) {
     _compactLeftCircle.userInteractionEnabled = NO;
     [self addSubview:_compactLeftCircle];
 
-    _compactLeftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _compactLeftGlass = [[UIVisualEffectView alloc] initWithEffect:chromaTabDarkGlassEffect()];
     _compactLeftGlass.frame = initCompactBounds;
     _compactLeftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _compactLeftGlass.userInteractionEnabled = YES;
     SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
     [_compactLeftCircle addSubview:_compactLeftGlass];
+    _compactLeftDarkFilm = newDarkGlassFilm(_compactLeftGlass);
 
     _compactLeftIcon = [UIImageView new];
     _compactLeftIcon.contentMode = UIViewContentModeScaleAspectFit;
@@ -451,18 +522,19 @@ static UIView *findPlatterIn(UIView *view) {
     compactLeftTap.cancelsTouchesInView = NO;
     [_compactLeftGlass addGestureRecognizer:compactLeftTap];
 
-    // 4) Detached right interactive Liquid Glass circle (Your Library).
+    // 4) Detached right interactive dark Liquid Glass circle (Your Library).
     CGRect initRightBounds = CGRectMake(0, 0, kAppleFallbackSide, kAppleFallbackSide);
     _rightCircle = [[UIView alloc] initWithFrame:initRightBounds];
     _rightCircle.clipsToBounds = NO;
     [self addSubview:_rightCircle];
 
-    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:chromaTabDarkGlassEffect()];
     _rightGlass.frame = initRightBounds;
     _rightGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _rightGlass.userInteractionEnabled = YES;
     SGShapeGlass(_rightGlass, kAppleFallbackSide / 2.0, YES);
     [_rightCircle addSubview:_rightGlass];
+    _rightDarkFilm = newDarkGlassFilm(_rightGlass);
 
     _rightIcon = [UIImageView new];
     _rightIcon.contentMode = UIViewContentModeScaleAspectFit;
@@ -731,8 +803,8 @@ static UIView *findPlatterIn(UIView *view) {
     CGRect b = self.bounds;
     if (b.size.width < 1 || b.size.height < 1) return;
 
-    static const CGFloat kCompactTop = -28.0;
-    static const CGFloat kMiniFeatherTop = 28.0;
+    static const CGFloat kCompactTop = -36.0;
+    static const CGFloat kMiniFeatherTop = 44.0;
 
     CGRect miniRect = SGRNowPlayingCardFrameIn(self, NULL);
     BOOL hasMini = !CGRectIsNull(miniRect) && miniRect.size.height > 10.0;
@@ -751,7 +823,7 @@ static UIView *findPlatterIn(UIView *view) {
     CGRect blurFrame = CGRectMake(0, topY, b.size.width, blurH);
     CGRect scrimFrame = CGRectMake(0, topY, b.size.width, scrimH);
     _bottomBlur.hidden = NO;
-    _bottomBlur.alpha = 1.0;
+    _bottomBlur.alpha = 0.78;
     _bottomScrim.hidden = NO;
     _bottomScrim.alpha = 1.0;
     if (!CGRectEqualToRect(_bottomBlur.frame, blurFrame)) _bottomBlur.frame = blurFrame;
@@ -776,6 +848,7 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
             if (v.alpha < 1.0) v.alpha = 1.0;
         }
     });
+    styleTabBarDarkPlatter(tabBar);
 }
 
 - (void)applyLayoutForCollapsed:(BOOL)collapsed {
@@ -830,13 +903,15 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     if (!CGRectEqualToRect(_compactLeftGlass.bounds, compactBounds)) _compactLeftGlass.bounds = compactBounds;
     _compactLeftGlass.center = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
     SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
+    _compactLeftDarkFilm.frame = _compactLeftGlass.contentView.bounds;
+    _compactLeftDarkFilm.layer.cornerRadius = kAppleCompactH / 2.0;
     _compactLeftIcon.bounds = CGRectMake(0, 0, 22.0, 22.0);
     _compactLeftIcon.center = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
 
     if (collapsed) {
         CGFloat dx = (kAppleCompactMargin + kAppleCompactH / 2.0) - CGRectGetMidX(platter);
         _leftTabBar.hidden = NO;
-        _leftTabBar.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.68, 0.78), CGAffineTransformMakeTranslation(dx * 0.55, cmpY - expY));
+        _leftTabBar.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.66, 0.76), CGAffineTransformMakeTranslation(dx * 0.58, cmpY - expY));
         _leftTabBar.alpha = 0.0;
         _leftTabBar.userInteractionEnabled = NO;
 
@@ -851,17 +926,23 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         restoreTabBarPlatterVisibility(_leftTabBar);
 
         _compactLeftCircle.alpha = 0.0;
-        _compactLeftCircle.transform = CGAffineTransformMakeScale(0.75, 0.75);
+        _compactLeftCircle.transform = CGAffineTransformMakeScale(0.72, 0.72);
         _compactLeftCircle.userInteractionEnabled = NO;
     }
 
-    // 3) Detached right interactive Liquid Glass circle (Your Library) aligned pixel-for-pixel to _leftTabBar's platter.
+    // 3) Detached right interactive dark Liquid Glass circle (Your Library) aligned pixel-for-pixel to _leftTabBar's platter.
     CGFloat rightSide = collapsed ? kAppleCompactH : expSide;
     CGFloat rightMargin = collapsed ? kAppleCompactMargin : expMargin;
     CGFloat rightY = collapsed ? cmpY : expY;
-    _rightCircle.frame = CGRectMake(w - rightMargin - rightSide, rightY, rightSide, rightSide);
-    _rightGlass.frame = _rightCircle.bounds;
+    CGRect rightBounds = CGRectMake(0, 0, rightSide, rightSide);
+    CGPoint rightCenter = CGPointMake(w - rightMargin - rightSide / 2.0, rightY + rightSide / 2.0);
+    // Use bounds + center so an active anticipation scale transform never distorts bounds.
+    if (!CGRectEqualToRect(_rightCircle.bounds, rightBounds)) _rightCircle.bounds = rightBounds;
+    if (!CGPointEqualToPoint(_rightCircle.center, rightCenter)) _rightCircle.center = rightCenter;
+    _rightGlass.frame = rightBounds;
     SGShapeGlass(_rightGlass, rightSide / 2.0, YES);
+    _rightDarkFilm.frame = _rightGlass.contentView.bounds;
+    _rightDarkFilm.layer.cornerRadius = rightSide / 2.0;
     CGFloat iconSide = collapsed ? 22.0 : 25.0;
     _rightIcon.bounds = CGRectMake(0, 0, iconSide, iconSide);
     _rightIcon.center = CGPointMake(rightSide / 2.0, rightSide / 2.0);
@@ -873,34 +954,81 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     [self applyLayoutForCollapsed:_scrollCollapsed];
 }
 
+// Single interruptible state-machine morph coordinating Home/Search capsule, compact Home circle,
+// Library circle, and mini player pill as one unit with a subtle 0.95 scale-down anticipation pop.
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
-    if (_scrollCollapsed == collapsed) return;
-    _scrollCollapsed = collapsed;
-    SGRNowPlayingBarSetCollapsed(collapsed, animated);
 
     if (!animated || SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
-        [_morphAnim stopAnimation:YES];
-        _morphAnim = nil;
+        if (_morphAnim) {
+            [_morphAnim stopAnimation:YES];
+            _morphAnim = nil;
+        }
+        _scrollCollapsed = collapsed;
+        _animTargetContracted = collapsed;
+        _inMorphAnim = NO;
+        _rightCircle.transform = CGAffineTransformIdentity;
         [self applyLayoutForCollapsed:collapsed];
+        SGRNowPlayingBarFinishCoordinatedState(collapsed);
         return;
     }
-    [_morphAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.84 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.46 timingParameters:timing];
+
+    // If a morph is already in flight: ignore duplicate target, or reverse smoothly mid-flight!
+    if (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive) {
+        if (_animTargetContracted == collapsed) return;
+        _animTargetContracted = collapsed;
+        _scrollCollapsed = collapsed;
+        [_morphAnim pauseAnimation];
+        _morphAnim.reversed = !_morphAnim.reversed;
+        UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.82 initialVelocity:CGVectorMake(0, 0)];
+        [_morphAnim continueAnimationWithTimingParameters:revTiming durationFactor:0.75];
+        return;
+    }
+
+    if (_scrollCollapsed == collapsed) return;
+    _scrollCollapsed = collapsed;
+    _animTargetContracted = collapsed;
+    _inMorphAnim = YES;
+
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.80 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.50 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
-        __strong typeof(weakSelf) strong = weakSelf;
-        if (!strong) return;
-        strong->_inMorphAnim = YES;
-        [strong applyLayoutForCollapsed:collapsed];
-        strong->_inMorphAnim = NO;
+        [UIView animateKeyframesWithDuration:0.50 delay:0 options:UIViewKeyframeAnimationOptionCalculationModeCubic animations:^{
+            // Phase 1: brief slight scale-down anticipation (~0.95) across the coordinated unit.
+            [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.20 animations:^{
+                __strong typeof(weakSelf) strong = weakSelf;
+                if (!strong) return;
+                CGAffineTransform ant = CGAffineTransformMakeScale(0.95, 0.95);
+                if (collapsed) {
+                    strong->_leftTabBar.transform = ant;
+                } else {
+                    strong->_compactLeftCircle.transform = ant;
+                }
+                strong->_rightCircle.transform = ant;
+                SGRNowPlayingBarApplyCoordinatedScale(0.95);
+            }];
+            // Phase 2: pop smoothly into the target contracted/expanded row.
+            [UIView addKeyframeWithRelativeStartTime:0.18 relativeDuration:0.82 animations:^{
+                __strong typeof(weakSelf) strong = weakSelf;
+                if (!strong) return;
+                strong->_rightCircle.transform = CGAffineTransformIdentity;
+                [strong applyLayoutForCollapsed:collapsed];
+                SGRNowPlayingBarApplyCoordinatedState(collapsed);
+                SGRNowPlayingBarApplyCoordinatedScale(1.0);
+            }];
+        } completion:nil];
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
         __strong typeof(weakSelf) strong = weakSelf;
         if (!strong || strong->_morphAnim != anim) return;
+        BOOL finalState = strong->_animTargetContracted;
         strong->_morphAnim = nil;
-        [strong applyLayoutForCollapsed:strong->_scrollCollapsed];
+        strong->_inMorphAnim = NO;
+        strong->_scrollCollapsed = finalState;
+        strong->_rightCircle.transform = CGAffineTransformIdentity;
+        [strong applyLayoutForCollapsed:finalState];
+        SGRNowPlayingBarFinishCoordinatedState(finalState);
     }];
     _morphAnim = anim;
     [anim startAnimation];
@@ -1221,8 +1349,7 @@ static void itemDidLayOut(UIView *item) {
 }
 %end
 
-// Matched spring scroll-collapse: when dragging vertically down a full-screen feed, morph the split
-// Liquid Glass tab bar into sleek 48pt left/right circles flanking the centered miniplayer pill.
+// Debounced scroll threshold feeding the single `isContracted` state machine in SGRAppleTabBar.
 static char kLastOffsetKey;
 static CFTimeInterval sg_lastScrollFlipTime;
 %hook UIScrollView
@@ -1231,6 +1358,9 @@ static CFTimeInterval sg_lastScrollFlipTime;
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || apple.hidden || !apple.window || !SGRUsesAppleMusicBars() || SGAppIsBackgrounded()) return;
     if (!self.isDragging || self.bounds.size.height < 420 || self.contentSize.height <= self.bounds.size.height + 160) return;
+    // Skip horizontal carousels embedded inside vertical feeds.
+    CGPoint vel = [self.panGestureRecognizer velocityInView:self];
+    if (self.contentSize.width > self.bounds.size.width + 20 && fabs(vel.x) > fabs(vel.y)) return;
 
     // Ignore top/bottom rubber-band overscroll so bouncing doesn't flip the bar back and forth.
     CGFloat minY = -self.adjustedContentInset.top;
@@ -1244,33 +1374,32 @@ static CFTimeInterval sg_lastScrollFlipTime;
     }
 
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - sg_lastScrollFlipTime < 0.20) {
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-
-    CGFloat anchorY = anchor.doubleValue;
-    CGFloat delta = offset.y - anchorY;
-    if (offset.y <= minY + 16.0) {
+    if (offset.y <= minY + 12.0) {
         if (apple.scrollCollapsed) {
             sg_lastScrollFlipTime = now;
             [apple setScrollCollapsed:NO animated:YES];
         }
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (delta >= 20.0) {
+        return;
+    }
+
+    if (now - sg_lastScrollFlipTime < 0.26) return;
+
+    CGFloat anchorY = anchor.doubleValue;
+    CGFloat delta = offset.y - anchorY;
+    if (delta >= 28.0) {
         if (!apple.scrollCollapsed) {
             sg_lastScrollFlipTime = now;
             [apple setScrollCollapsed:YES animated:YES];
         }
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (delta <= -20.0) {
+    } else if (delta <= -24.0) {
         if (apple.scrollCollapsed) {
             sg_lastScrollFlipTime = now;
             [apple setScrollCollapsed:NO animated:YES];
         }
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
-        // Advance the anchor while continuing in the same direction so a subsequent reversal triggers after 20pt.
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
