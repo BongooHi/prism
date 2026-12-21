@@ -158,6 +158,9 @@ void SGLyricsCancelFetchForTrack(NSString *trackID);
 void SGLyricsNotifyStatusChange(void);
 NSString *SGLyricsCacheFormattedSize(void);
 void SGLyricsCacheClearAll(void);
+// Invalidates in-memory kept non-syllable results when Sync Style Priority switches to
+// Syllable > Word > Line and re-walks the active track if a richer source may exist.
+void SGLyricsInvalidateNonSyllableTrackCache(void);
 
 // SGTTML.m: parses TTML via the unified Swift SGSpicyLyricsParser.
 NSArray<SGKaraokeLine *> *SGTTMLLines(NSString *xml);

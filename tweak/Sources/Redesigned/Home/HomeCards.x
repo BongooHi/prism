@@ -50,8 +50,8 @@ static void calmDJ(UIView *card) {
 static void style(UIView *button) {
     NSString *identifier = button.accessibilityIdentifier;
     if ([identifier isEqualToString:@"Shortcut.Card.Home"]) {
-        roundCorners(button, 18.0);
-        if (button.superview.layer.cornerRadius > 0) roundCorners(button.superview, 18.0);
+        roundCorners(button, SGRRadiusCover);
+        if (button.superview.layer.cornerRadius > 0) roundCorners(button.superview, SGRRadiusCover);
         SGRHomeStyleTile(button);
         return;
     }

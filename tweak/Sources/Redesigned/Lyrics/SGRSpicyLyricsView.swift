@@ -793,7 +793,7 @@ private struct SpicyDocumentLayout {
 // MARK: - Local Syllable Splitter (100% Offline, Background Thread)
 
 private enum SpicySyllableSplitter {
-    private static let minSplitDurationMs = 180
+    private static let minSplitDurationMs = 90
     private static let finalSyllableHoldWeight = 1.125 // +12.5% hold weight on final syllable
 
     private static let cjkScalarSet: CharacterSet = {
@@ -807,9 +807,16 @@ private enum SpicySyllableSplitter {
         return set
     }()
 
-    private static let latinVowels: Set<Character> = Set(
-        "aeiouyAEIOUYàáâãäåèéêëìíîïòóôõöùúûüýÿÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÝ"
-    )
+    private static let baseVowels: Set<Character> = Set("aeiouyøæœаеёиоуыэюя")
+    private static let vowelDigraphs: Set<String> = [
+        "ea", "ee", "oo", "ou", "ai", "ay", "oa", "oi", "oy", "au", "aw", "eu", "ei", "ie", "ue", "ui", "ey"
+    ]
+
+    private static func isVowel(_ ch: Character) -> Bool {
+        let folded = String(ch).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        guard let first = folded.first else { return false }
+        return baseVowels.contains(first)
+    }
 
     private static let cachedHyphenLocale: CFLocale? = {
         if let current = CFLocaleCopyCurrent(), CFStringIsHyphenationAvailableForLocale(current) {
@@ -830,24 +837,147 @@ private enum SpicySyllableSplitter {
         ch.unicodeScalars.contains { cjkScalarSet.contains($0) }
     }
 
-    /// True when the document already carries native intra-word syllable joins between letter tokens.
+    /// True only when a meaningful share of the track already carries native intra-word syllable joins
+    /// (prevents a single contraction or hyphenated word from disabling simulation for the whole song).
     static func hasNativeSyllableTiming(_ document: SGSpicyLyricDocument) -> Bool {
-        func groupHasNativeJoins(_ group: SGSpicyVocalGroup) -> Bool {
+        var syllableLines = 0
+        var linesWithJoins = 0
+        var totalJoinedPairs = 0
+        func groupJoinedPairs(_ group: SGSpicyVocalGroup) -> Int {
             let syls = group.syllables
-            guard syls.count >= 2 else { return false }
+            guard syls.count >= 2 else { return 0 }
+            var pairs = 0
             for i in 1..<syls.count {
                 let glued = syls[i].joinedToPrevious || syls[i - 1].isPartOfWord
                 if glued && containsLetterOrDigit(syls[i - 1].text) && containsLetterOrDigit(syls[i].text) {
-                    return true
+                    pairs += 1
                 }
             }
-            return false
+            return pairs
         }
         for line in document.lines where line.syncType == .syllable {
-            if groupHasNativeJoins(line.lead) { return true }
-            if line.backgrounds.contains(where: groupHasNativeJoins) { return true }
+            syllableLines += 1
+            var linePairs = groupJoinedPairs(line.lead)
+            for bg in line.backgrounds { linePairs += groupJoinedPairs(bg) }
+            if linePairs > 0 {
+                linesWithJoins += 1
+                totalJoinedPairs += linePairs
+            }
         }
-        return false
+        guard syllableLines > 0 else { return false }
+        return totalJoinedPairs >= 6 && (linesWithJoins * 4 >= syllableLines)
+    }
+
+    /// Estimates word-level timestamps on line-only documents so Simulate syllable timing can chain
+    /// cleanly after Simulate word timing (line -> simulated words -> simulated syllables).
+    static func simulateWords(document: SGSpicyLyricDocument) -> SGSpicyLyricDocument {
+        guard !document.isInstrumental, document.syncType == .line else { return document }
+
+        func expandLineGroup(_ group: SGSpicyVocalGroup, lineStartMs: Int, lineEndMs: Int) -> SGSpicyVocalGroup {
+            let rawText = group.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawText.isEmpty, lineEndMs > lineStartMs else { return group }
+            let parts = tokenizeLineForWords(rawText)
+            guard parts.count >= 2 else { return group }
+
+            let totalMs = max(1, lineEndMs - lineStartMs)
+            let weights = parts.map { max(1.0, Double($0.text.count)) }
+            let totalWeight = weights.reduce(0.0, +)
+            guard totalWeight > 0 else { return group }
+
+            var cursor = lineStartMs
+            var out: [SGSpicySyllable] = []
+            out.reserveCapacity(parts.count)
+            for (idx, tok) in parts.enumerated() {
+                let isLast = (idx == parts.count - 1)
+                let endMs: Int
+                if isLast {
+                    endMs = lineEndMs
+                } else {
+                    let share = Int((Double(totalMs) * weights[idx] / totalWeight).rounded())
+                    endMs = min(lineEndMs, max(cursor + 1, cursor + max(1, share)))
+                }
+                out.append(SGSpicySyllable(
+                    text: tok.text,
+                    startTimeMs: cursor,
+                    endTimeMs: max(cursor, endMs),
+                    isPartOfWord: false,
+                    joinedToPrevious: tok.joinedToPrev,
+                    romanizedText: nil
+                ))
+                cursor = max(cursor, endMs)
+            }
+            return SGSpicyVocalGroup(
+                syllables: out,
+                startTimeMs: lineStartMs,
+                endTimeMs: lineEndMs,
+                isBackground: group.isBackground,
+                romanizedSyllables: group.romanizedSyllables,
+                romanizedPlain: group.romanizedPlain,
+                translation: group.translation
+            )
+        }
+
+        func tokenizeLineForWords(_ text: String) -> [(text: String, joinedToPrev: Bool)] {
+            var tokens: [(text: String, joinedToPrev: Bool)] = []
+            var buffer = ""
+            var sawSpace = false
+            func flushBuffer() {
+                guard !buffer.isEmpty else { return }
+                tokens.append((text: buffer, joinedToPrev: tokens.isEmpty ? false : !sawSpace))
+                buffer = ""
+                sawSpace = false
+            }
+            for ch in text {
+                if ch.isWhitespace {
+                    flushBuffer()
+                    sawSpace = true
+                } else if isCJKCharacter(ch) {
+                    let hadText = !buffer.isEmpty
+                    flushBuffer()
+                    tokens.append((text: String(ch), joinedToPrev: tokens.isEmpty ? false : (!sawSpace || hadText)))
+                    sawSpace = false
+                } else {
+                    buffer.append(ch)
+                }
+            }
+            flushBuffer()
+            return tokens
+        }
+
+        let newLines = document.lines.map { line -> SGSpicyLyricLine in
+            guard line.syncType == .line else { return line }
+            let lead = expandLineGroup(line.lead, lineStartMs: line.startTimeMs, lineEndMs: line.endTimeMs)
+            let bgs = line.backgrounds.map { expandLineGroup($0, lineStartMs: $0.startTimeMs, lineEndMs: max($0.endTimeMs, line.endTimeMs)) }
+            return SGSpicyLyricLine(
+                startTimeMs: line.startTimeMs,
+                endTimeMs: line.endTimeMs,
+                syncType: lead.syllables.count >= 2 ? .syllable : line.syncType,
+                agent: line.agent,
+                isOppositeAligned: line.isOppositeAligned,
+                isBackgroundLine: line.isBackgroundLine,
+                lead: lead,
+                backgrounds: bgs
+            )
+        }
+        let anyPromoted = newLines.contains { $0.syncType == .syllable }
+        return SGSpicyLyricDocument(
+            trackURI: document.trackURI,
+            sourceId: document.sourceId,
+            sourceName: document.sourceName,
+            syncType: anyPromoted ? .syllable : document.syncType,
+            lines: newLines,
+            songwriters: document.songwriters,
+            mapperCredit: document.mapperCredit,
+            uploaderName: document.uploaderName,
+            uploaderURL: document.uploaderURL,
+            makerName: document.makerName,
+            makerURL: document.makerURL,
+            isInstrumental: document.isInstrumental,
+            isrc: document.isrc,
+            title: document.title,
+            artist: document.artist,
+            album: document.album
+        )
     }
 
     static func simulate(document: SGSpicyLyricDocument) -> SGSpicyLyricDocument {
@@ -1018,7 +1148,12 @@ private enum SpicySyllableSplitter {
 
     private static func splitWithCoreFoundationHyphenation(_ word: String) -> [String] {
         guard let locale = cachedHyphenLocale else { return [word] }
-        let cfStr = word as CFString
+        // Apple's hyphenator often returns no breaks on ALL-CAPS words ("FOREVER", "BEAUTIFUL");
+        // probe the lowercased copy when UTF-16 lengths match, then slice the original word so
+        // original capitalization and accents are preserved untouched.
+        let lowered = word.lowercased()
+        let probe = (lowered.utf16.count == word.utf16.count) ? lowered : word
+        let cfStr = probe as CFString
         let length = CFStringGetLength(cfStr)
         guard length >= 3 else { return [word] }
 
@@ -1069,10 +1204,18 @@ private enum SpicySyllableSplitter {
         var clusters: [(start: Int, end: Int)] = []
         var i = 0
         while i < n {
-            if latinVowels.contains(chars[i]) {
+            if isVowel(chars[i]) {
                 let start = i
-                while i + 1 < n && latinVowels.contains(chars[i + 1]) {
-                    i += 1
+                // Split adjacent vowel hiatus pairs (e.g. "radio", "piano", "giant", "being") while
+                // keeping common digraphs (ea, ee, oo, ou, ai, oa, ie, ...) together in one cluster.
+                while i + 1 < n && isVowel(chars[i + 1]) {
+                    let pair = String([chars[i], chars[i + 1]])
+                        .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                    if vowelDigraphs.contains(pair) {
+                        i += 1
+                    } else {
+                        break
+                    }
                 }
                 clusters.append((start: start, end: i))
             }
@@ -1098,8 +1241,15 @@ private enum SpicySyllableSplitter {
             let currEnd = clusters[idx].end
             let nextStart = clusters[idx + 1].start
             let consonants = nextStart - currEnd - 1
-            if consonants <= 0 { continue }
-            let splitAt = (consonants == 1) ? nextStart : (currEnd + 2)
+            let splitAt: Int
+            if consonants <= 0 {
+                // Vowel hiatus split right between the two vowel clusters.
+                splitAt = nextStart
+            } else if consonants == 1 {
+                splitAt = nextStart
+            } else {
+                splitAt = currEnd + 2
+            }
             if splitAt > 0 && splitAt < n && breakIndices.last != splitAt {
                 breakIndices.append(splitAt)
             }
@@ -3470,6 +3620,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var simulatedDocument: SGSpicyLyricDocument?
     private var simulatedSourceDocID: ObjectIdentifier?
     private var simulatedForTrackID: String?
+    private var simulatedConfigKey: String?
     private var romanizedDoc: SGSpicyLyricDocument?
     private var romanizedSourceDocID: ObjectIdentifier?
     private var geminiTranslations: [Int: String] = [:]
@@ -3761,6 +3912,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         simulatedDocument = nil
         simulatedSourceDocID = nil
         simulatedForTrackID = nil
+        simulatedConfigKey = nil
         romanizedDoc = nil
         romanizedSourceDocID = nil
         geminiTranslations.removeAll()
@@ -4141,7 +4293,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     @objc private func handleTextSettingsChanged() {
         refreshExtrasMenu()
-        if currentDocument != nil && bounds.width > 80 {
+        if let doc = currentDocument, bounds.width > 80 {
+            let nextCfg = SpicyChoreographyConfig.current(from: hostDelegate)
+            if nextCfg.syncPriority == .syllable && doc.syncType != .syllable {
+                hostDelegate?.spicyLyricsRequestRefresh()
+            }
             rebuildDocumentLayout()
         }
     }
@@ -4197,8 +4353,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let gen = layoutGeneration
         let fetchedTrackID = currentTrackID
         let rawDocID = ObjectIdentifier(doc)
-        let needsSim = cfg.simulateSyllables && doc.syncType == .syllable && !doc.isInstrumental
-        let cachedSim = (needsSim && simulatedForTrackID == fetchedTrackID && simulatedSourceDocID == rawDocID)
+        let simWords = cfg.simulateWords && doc.syncType == .line && cfg.syncPriority != .line && !doc.isInstrumental
+        let simSyllables = cfg.simulateSyllables && cfg.syncPriority == .syllable && (doc.syncType == .syllable || simWords) && !doc.isInstrumental
+        let needsSim = simWords || simSyllables
+        let simKey = "\(simWords):\(simSyllables):\(cfg.syncPriority.rawValue)"
+        let cachedSim = (needsSim && simulatedForTrackID == fetchedTrackID && simulatedSourceDocID == rawDocID && simulatedConfigKey == simKey)
             ? simulatedDocument
             : nil
 
@@ -4229,9 +4388,15 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 simDoc = cachedSim
                 renderDoc = cachedSim
             } else if needsSim {
-                let split = SpicySyllableSplitter.simulate(document: doc)
-                simDoc = split
-                renderDoc = split
+                var staged = doc
+                if simWords && staged.syncType == .line {
+                    staged = SpicySyllableSplitter.simulateWords(document: staged)
+                }
+                if simSyllables && staged.syncType == .syllable {
+                    staged = SpicySyllableSplitter.simulate(document: staged)
+                }
+                simDoc = staged
+                renderDoc = staged
             } else {
                 renderDoc = doc
             }
@@ -4267,6 +4432,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                     self.simulatedDocument = simDoc
                     self.simulatedSourceDocID = rawDocID
                     self.simulatedForTrackID = fetchedTrackID
+                    self.simulatedConfigKey = simKey
                 }
                 if wantPron && !needsSim && cachedRom == nil {
                     self.romanizedDoc = renderDoc

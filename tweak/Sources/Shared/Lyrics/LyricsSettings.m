@@ -162,7 +162,7 @@ SGModRow *SGLyricsRendererModeRow(void) {
                                 @[@"Spicy Lyrics", @"Standard (Word-by-Word)"], SGLyricsRendererSpicy);
     row.choiceNotes = @[
         @"1:1 Spicy Lyrics Mobile engine: spring word lift, held-word letter emphasis, glow, ripple scroll, and 3-dot collapse",
-        @"Low-overhead Apple Music & Chroma style word-by-word sweep with smooth scrolling and zero bounce, glow, or row stagger",
+        @"Low-overhead Apple Music style word-by-word sweep with smooth scrolling and zero bounce, glow, or row stagger",
     ];
     row.choiceFooter = @"Applies immediately to full-screen and inline player lyrics. Standard (Word-by-Word) also engages automatically when Low Power / thermal throttling is active.";
     row.chosen = ^(__unused NSInteger index) {
@@ -182,6 +182,9 @@ SGModRow *SGLyricsSyncPriorityRow(void) {
     ];
     row.choiceFooter = @"Controls how finely timed tracks sweep across words and syllables in both renderer modes.";
     row.chosen = ^(__unused NSInteger index) {
+        if (index == SGLyricsSyncPrioritySyllable) {
+            SGLyricsInvalidateNonSyllableTrackCache();
+        }
         notifyLyricsChoreographyChanged();
     };
     return row;
@@ -250,7 +253,7 @@ SGModRow *SGLyricsWordTimingRow(void) {
 }
 
 SGModRow *SGLyricsSyllableTimingRow(void) {
-    SGModRow *row = SGOptionRow(@"Simulate syllable", @"Split word-synced tracks into syllables locally", SGKeyLyricsSimulateSyllables);
+    SGModRow *row = SGOptionRow(@"Simulate syllable timing", @"Split words into syllables locally (chains after word timing)", SGKeyLyricsSimulateSyllables);
     row.changed = ^(__unused BOOL on) {
         notifyLyricsChoreographyChanged();
     };

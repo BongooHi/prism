@@ -389,6 +389,7 @@ static void learnFrom(SGLyricsQuery *query, SGLyricsResult *result) {
 NSString *const SGLyricsStatusDidChangeNotification = @"SGLyricsStatusDidChangeNotification";
 
 static NSCache<NSString *, id> *sg_kept;
+static NSMutableSet<NSString *> *sg_walkedSyllable;
 static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 static NSMutableSet<NSString *> *sg_missing;
 static NSMutableSet<NSString *> *sg_inFlight;
@@ -463,7 +464,43 @@ void SGLyricsCacheClearAll(void) {
     @synchronized (sg_attributions) { [sg_attributions removeAllObjects]; }
     SGSpicyClearMemoryDocuments();
     SGKaraokeClearMemoryCache();
+    if (sg_walkedSyllable) {
+        @synchronized (sg_walkedSyllable) { [sg_walkedSyllable removeAllObjects]; }
+    }
     SGLyricsNotifyStatusChange();
+}
+
+void SGLyricsInvalidateNonSyllableTrackCache(void) {
+    setUp();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [sg_kept removeAllObjects];
+        @synchronized (sg_missing) { [sg_missing removeAllObjects]; }
+        @synchronized (sg_exhausted) { [sg_exhausted removeAllObjects]; }
+        if (sg_walkedSyllable) {
+            @synchronized (sg_walkedSyllable) { [sg_walkedSyllable removeAllObjects]; }
+        }
+        NSString *playing = SGKaraokePlayingTrack();
+        if (!playing.length) {
+            SGLyricsNotifyStatusChange();
+            return;
+        }
+        SGSpicyLyricDocument *cur = SGSpicyDocumentForTrack(playing);
+        BOOL curIsSyllable = cur && cur.syncType == 0 && SGKaraokeLinesTiming(SGKaraokeLinesForTrack(playing)) == SGKaraokeTimingWords;
+        if (!curIsSyllable && SGLyricsEnabled()) {
+            SGLyricsFetch(playing, ^(SGLyricsResult *result) {
+                if (!result || !result.karaokeLines.count) return;
+                if (result.spicyDocument) {
+                    SGSpicyKeepDocument(playing, result.spicyDocument);
+                    SGLyricsSetAttribution(playing, result.spicyDocument.attributionFooterText);
+                }
+                if (result.provider.length) SGLyricsSetCredit(playing, result.provider);
+                SGKaraokeKeepLines(playing, result.karaokeLines);
+                SGLyricsNotifyStatusChange();
+            });
+        } else {
+            SGLyricsNotifyStatusChange();
+        }
+    });
 }
 
 static BOOL betterLines(SGLyricsResult *merged, SGLyricsResult *fresh) {
@@ -526,6 +563,10 @@ static void finish(SGLyricsWalk *walk) {
     BOOL failed = atomic_load(&sg_failures) != walk.failuresAtStart;
     if (lyrics || (everyoneAsked && !failed) || merged.instrumental) {
         [sg_kept setObject:(lyrics ?: NSNull.null) forKey:trackID];
+        if (!sg_walkedSyllable) sg_walkedSyllable = [NSMutableSet set];
+        if (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable && everyoneAsked) {
+            @synchronized (sg_walkedSyllable) { [sg_walkedSyllable addObject:trackID]; }
+        }
         if (!lyrics) {
             @synchronized (sg_missing) { [sg_missing addObject:trackID]; }
             if (walk.order.count > 0 || merged.instrumental) {
@@ -597,14 +638,30 @@ static void acceptProviderAnswer(SGLyricsWalk *walk, SGLyricsProvider *provider,
     }
 }
 
+static BOOL resultHasSyllableTiming(SGLyricsResult *res) {
+    if (!res) return NO;
+    if (res.wordTimed) return YES;
+    if (res.spicyDocument && res.spicyDocument.syncType == 0 && res.spicyDocument.lines.count > 0) {
+        // Check actual karaoke timing so line-only docs aren't misclassified as syllable-timed.
+        if (SGKaraokeLinesTiming(res.karaokeLines) == SGKaraokeTimingWords) return YES;
+    }
+    return res.karaokeLines.count > 0 && SGKaraokeLinesTiming(res.karaokeLines) == SGKaraokeTimingWords;
+}
+
 static void step(SGLyricsWalk *walk) {
     if (walk.cancelled) return;
     SGLyricsQuery *query = walk.query;
     SGLyricsResult *merged = walk.merged;
-    // Stop as soon as a higher-priority source in the waterfall answered with timed lyrics.
+    BOOL wantSyllable = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
+    // Under Syllable > Word > Line, only short-circuit the waterfall when a source actually returned
+    // syllable/word-timed lyrics. On line-only hits (even from SQLite cache), keep walking remaining
+    // sources so a richer syllable provider later in the waterfall can win; fall back to the best
+    // line-timed answer if the whole waterfall finishes without one.
     if (merged.synced && merged.texts.count && merged.karaokeLines.count) {
-        finish(walk);
-        return;
+        if (!wantSyllable || resultHasSyllableTiming(merged)) {
+            finish(walk);
+            return;
+        }
     }
     if (walk.index >= walk.order.count) {
         if (walk.passedOver.count && named(query) && !walk.retriedPassedOver) {
@@ -731,8 +788,19 @@ void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result)) {
         }
         id kept = [sg_kept objectForKey:trackID];
         if (kept) {
-            done(kept == NSNull.null ? nil : kept);
-            return;
+            BOOL wantSyllable = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
+            BOOL walkedFull = NO;
+            if (sg_walkedSyllable) {
+                @synchronized (sg_walkedSyllable) { walkedFull = [sg_walkedSyllable containsObject:trackID]; }
+            }
+            BOOL isSyllable = (kept != NSNull.null) && resultHasSyllableTiming((SGLyricsResult *)kept);
+            // Don't let a stale line-only cached result block a syllable-timed source when
+            // Syllable > Word > Line is active.
+            if (!wantSyllable || isSyllable || walkedFull) {
+                done(kept == NSNull.null ? nil : kept);
+                return;
+            }
+            [sg_kept removeObjectForKey:trackID];
         }
         NSMutableArray *waiting = sg_waiting[trackID];
         if (waiting) {
