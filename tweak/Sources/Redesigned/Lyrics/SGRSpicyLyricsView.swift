@@ -2716,21 +2716,26 @@ private final class SpicyLineView: UIView {
     private static let filterWithTypeSel = Selector(("filterWithType:"))
 
     func applyDepthBlur(radius: CGFloat, animated: Bool) {
-        let clamped = radius <= 0.08 ? 0.0 : min(6.0, radius)
-        guard abs(clamped - appliedBlurRadius) > 0.12 || (clamped == 0.0 && hasGaussianFilter) else { return }
+        // Quantize blur to 0.5pt discrete levels capped at 4.0pt to avoid continuous GPU filter churn.
+        let quantized: CGFloat = radius <= 0.35 ? 0.0 : min(4.0, (radius * 2.0).rounded() / 2.0)
+        guard abs(quantized - appliedBlurRadius) > 0.01 || (quantized == 0.0 && hasGaussianFilter) else { return }
         let prev = appliedBlurRadius
-        appliedBlurRadius = clamped
+        appliedBlurRadius = quantized
 
         guard let filterCls = Self.caFilterClass as? NSObject.Type,
               filterCls.responds(to: Self.filterWithTypeSel) else {
             return
         }
 
-        if clamped <= 0.0 {
+        if quantized <= 0.0 {
             if hasGaussianFilter {
                 layer.removeAnimation(forKey: "depthBlur")
                 layer.filters = nil
                 hasGaussianFilter = false
+            }
+            // Keep active/crisp line unrasterized so word-by-word sweep stays sharp without texture thrash.
+            if layer.shouldRasterize {
+                layer.shouldRasterize = false
             }
             return
         }
@@ -2741,16 +2746,16 @@ private final class SpicyLineView: UIView {
             }
             filter.setValue("gaussianBlur", forKey: "name")
             filter.setValue(NSNumber(value: false), forKey: "inputNormalizeEdges")
-            filter.setValue(NSNumber(value: Double(animated ? prev : clamped)), forKey: "inputRadius")
+            filter.setValue(NSNumber(value: Double(animated ? prev : quantized)), forKey: "inputRadius")
             layer.filters = [filter]
             hasGaussianFilter = true
         }
 
-        if animated {
+        if animated && !isUserBrowsing {
             let anim = CABasicAnimation(keyPath: "filters.gaussianBlur.inputRadius")
             anim.fromValue = prev
-            anim.toValue = clamped
-            anim.duration = 0.28
+            anim.toValue = quantized
+            anim.duration = 0.20
             anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(anim, forKey: "depthBlur")
         } else {
@@ -2758,8 +2763,17 @@ private final class SpicyLineView: UIView {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.setValue(NSNumber(value: Double(clamped)), forKeyPath: "filters.gaussianBlur.inputRadius")
+        layer.setValue(NSNumber(value: Double(quantized)), forKeyPath: "filters.gaussianBlur.inputRadius")
         CATransaction.commit()
+
+        // Cache static blurred inactive lines in a rasterized backing store to cut GPU overheating.
+        let targetScale = window?.screen.scale ?? UIScreen.main.scale
+        if layer.rasterizationScale != targetScale {
+            layer.rasterizationScale = targetScale
+        }
+        if !layer.shouldRasterize {
+            layer.shouldRasterize = true
+        }
     }
 
     init(
@@ -3478,6 +3492,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var layoutGeneration = 0
     private var lastBuiltSize: CGSize = .zero
     private var lastKnownThrottled = false
+    private var lastDisplayLinkWasPaused = false
+    private var lastRenderedNowMs: Double = -1.0
 
     // Strictly virtualized visible line views (~5–7 mounted in viewport)
     private var mountedLines: [Int: SpicyLineView] = [:]
@@ -4082,10 +4098,16 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         guard canRunDisplayLink(), displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         let throttled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
+        let paused = hostDelegate?.spicyLyricsIsPaused() ?? false
         lastKnownThrottled = throttled
-        link.preferredFrameRateRange = throttled
-            ? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
-            : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        lastDisplayLinkWasPaused = paused
+        if paused && !isAutoScrollAnimating && !isUserScrolling {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 1, maximum: 10, preferred: 4)
+        } else if throttled {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+        } else {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+        }
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -4433,8 +4455,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             glass.isUserInteractionEnabled = false
             glass.clipsToBounds = true
             glass.layer.cornerCurve = .continuous
-            glass.layer.borderWidth = 0.5
-            glass.layer.borderColor = UIColor(white: 1.0, alpha: 0.24).cgColor
             addSubview(glass)
             extrasGlassView = glass
 
@@ -4447,10 +4467,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             let btn = UIButton(configuration: cfg)
             btn.overrideUserInterfaceStyle = .dark
             btn.backgroundColor = .clear
-            btn.layer.shadowColor = UIColor.black.cgColor
-            btn.layer.shadowOpacity = 0.28
-            btn.layer.shadowRadius = 8.0
-            btn.layer.shadowOffset = CGSize(width: 0, height: 3)
             btn.showsMenuAsPrimaryAction = true
             btn.accessibilityLabel = "Romanization and translation"
             addSubview(btn)
@@ -4778,8 +4794,13 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
         let distance = abs(idx - focusLineIndex)
         guard distance >= 1 else { return 0.0 }
-        let raw = (0.85 + Double(min(distance, 5) - 1) * 1.15) * intensity
-        return CGFloat(min(5.5, raw))
+        // Quantized discrete blur buckets (1.0, 2.0, 3.5pt scaled by intensity, capped at 4.0pt)
+        // so inactive lines share stable rasterized GPU layers instead of continuous blur churn.
+        let bucket: Double
+        if distance == 1 { bucket = 1.0 }
+        else if distance == 2 { bucket = 2.0 }
+        else { bucket = 3.5 }
+        return CGFloat(min(4.0, bucket * intensity))
     }
 
     private func applyDepthBlurToMountedLines(animated: Bool) {
@@ -4834,11 +4855,36 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             return
         }
 
+        let paused = delegate.spicyLyricsIsPaused()
+        let animInFlight = isAutoScrollAnimating || isUserScrolling || rippleScroll.isActive
+        let throttled = delegate.spicyLyricsIsPowerThrottled()
+        // Dynamically scale display-link rate: idle/paused drops to <=10 Hz to prevent overheating;
+        // active scroll/sweep ramps smoothly up to 120 Hz on ProMotion displays.
+        let wantLowRate = paused && !animInFlight
+        if wantLowRate != lastDisplayLinkWasPaused || throttled != lastKnownThrottled {
+            lastDisplayLinkWasPaused = wantLowRate
+            lastKnownThrottled = throttled
+            if wantLowRate {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 1, maximum: 10, preferred: 4)
+            } else if throttled {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+            } else if isUserScrolling || isAutoScrollAnimating || rippleScroll.isActive {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            } else {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            }
+        }
+
         let nowMs = advanceSmoothedClock(link: link)
+        // Skip full animation/layout ticks when paused and nothing is moving or time hasn't advanced.
+        if wantLowRate && !trackChanged && abs(nowMs - lastRenderedNowMs) < 1.0 {
+            return
+        }
+        lastRenderedNowMs = nowMs
+
         let frameTs = link.targetTimestamp
         let dt = max(1.0 / 240.0, min(1.0 / 20.0, frameTs - link.timestamp))
         let reduceMotion = delegate.spicyLyricsIsReduceMotionEnabled()
-        let throttled = delegate.spicyLyricsIsPowerThrottled()
         let standardMode = isEffectiveStandardMode(throttled: throttled)
 
         let prevScrollY = scrollView.contentOffset.y
@@ -5028,6 +5074,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         manualScrollIdleDeadline = .infinity
         if !isUserScrolling {
             isUserScrolling = true
+            displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             if let layout = docLayout {
                 rippleScroll.clear(at: scrollView.contentOffset.y, lineCount: layout.lines.count)
             }

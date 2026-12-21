@@ -594,6 +594,8 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
             fireNativeMoreDirectly(sg_nativeMoreButton);
         }
     };
+    moreBtn.backgroundColor = UIColor.clearColor;
+    moreBtn.glyph.tintColor = [UIColor colorWithWhite:1 alpha:0.90];
     moreBtn.hidden = !showMore;
     moreBtn.userInteractionEnabled = showMore;
 
@@ -853,11 +855,26 @@ void SGRPlayerRefreshHeaderLayout(void) {
     _lastPaused = paused ? 1 : 0;
 
     UIView *host = sg_infoHost;
-    BOOL open = SGRPlayerLyricsOpen() || SGRPlayerQueueOpen();
-    if (host && (trackChanged || pauseChanged || paused)) {
-        SGRPlayerLayoutHeaderRow(host, open);
-    }
     UIView *elem = sg_titleElementRef;
+    // Immediately sync all header & Like/Star icons on every track change or state update.
+    if (trackChanged) {
+        UIView *oldAdd = host ? objc_getAssociatedObject(host, &kAddKey) : nil;
+        if (oldAdd) objc_setAssociatedObject(oldAdd, &kLikedStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (host) {
+        __weak UIView *weakHostSync = host;
+        SGRPlayerLayoutHeaderRow(host, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+        if (trackChanged) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIView *h = weakHostSync;
+                if (h) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIView *h = weakHostSync;
+                if (h) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+            });
+        }
+    }
     if (elem && (paused || trackChanged || pauseChanged)) {
         SGRPlayerResetMarquee(elem, paused);
         SGRPlayerApplyMarqueeMask(elem, sg_lastAllowedWidth, paused);

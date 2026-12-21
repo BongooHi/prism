@@ -154,13 +154,27 @@ static NSString *contextSubtitleForState(SPTPlayerState *state) {
 }
 
 static UIColor *vibrantAccentFromColor(UIColor *color) {
-    if (!color) return SGRAccent();
+    if (!color) return [UIColor colorWithWhite:1 alpha:0.90];
     CGFloat h = 0, s = 0, b = 0, a = 1;
     if ([color getHue:&h saturation:&s brightness:&b alpha:&a]) {
         if (s < 0.12) return [UIColor colorWithWhite:1 alpha:0.92];
         return [UIColor colorWithHue:h saturation:MIN(0.85, MAX(0.48, s * 1.25)) brightness:MIN(0.95, MAX(0.68, b * 1.35)) alpha:1.0];
     }
-    return SGRAccent();
+    return [UIColor colorWithWhite:1 alpha:0.90];
+}
+
+static UIColor *pickPaletteAccent(SGRPalette *palette) {
+    if (!palette) return [UIColor colorWithWhite:1 alpha:0.90];
+    UIColor *best = nil;
+    CGFloat bestScore = -1.0;
+    for (UIColor *c in palette.flowColors) {
+        CGFloat h = 0, s = 0, b = 0, a = 0;
+        if ([c getHue:&h saturation:&s brightness:&b alpha:&a] && a > 0.5) {
+            CGFloat score = s * 0.7 + b * 0.3;
+            if (score > bestScore) { bestScore = score; best = c; }
+        }
+    }
+    return vibrantAccentFromColor(best ?: palette.edgeColor);
 }
 
 #pragma mark - Queue Track Cell
@@ -619,7 +633,7 @@ static SGRQueueObserver *sg_queueObserver;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.backgroundColor = UIColor.clearColor;
     _tracks = [NSMutableArray array];
-    _accentColor = SGRAccent();
+    _accentColor = [UIColor colorWithWhite:1 alpha:0.90];
 
     _shufflePill = [[SGRQueuePillButton alloc] initWithSymbol:@"shuffle" label:@"Shuffle"];
     _repeatPill = [[SGRQueuePillButton alloc] initWithSymbol:@"repeat" label:@"Repeat"];
@@ -638,7 +652,7 @@ static SGRQueueObserver *sg_queueObserver;
     _selectButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_selectButton setTitle:@"Select" forState:UIControlStateNormal];
     _selectButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    [_selectButton setTitleColor:SGRAccent() forState:UIControlStateNormal];
+    [_selectButton setTitleColor:[UIColor colorWithWhite:1 alpha:0.90] forState:UIControlStateNormal];
     [_selectButton addTarget:self action:@selector(toggleSelectMode) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_selectButton];
 
@@ -783,7 +797,7 @@ static SGRQueueObserver *sg_queueObserver;
         [SGRPalette paletteForImage:art identity:curURI request:req completion:^(SGRPalette *palette) {
             __strong typeof(self) strong = weakSelf;
             if (!strong || !palette || strong->_paletteGen != gen) return;
-            strong->_accentColor = vibrantAccentFromColor(palette.flowColors.lastObject ?: palette.edgeColor);
+            strong->_accentColor = pickPaletteAccent(palette);
             [strong refreshPills];
         }];
     }
@@ -819,7 +833,7 @@ static SGRQueueObserver *sg_queueObserver;
     for (SGRQueuePillButton *p in @[_shufflePill, _repeatPill, _sleepPill]) {
         p.activeTint = _accentColor;
     }
-    [_selectButton setTitleColor:_accentColor ?: SGRAccent() forState:UIControlStateNormal];
+    [_selectButton setTitleColor:_accentColor ?: [UIColor colorWithWhite:1 alpha:0.90] forState:UIControlStateNormal];
     _shufflePill.pillActive = shuffling;
     [_repeatPill setSymbol:repTrk ? @"repeat.1" : @"repeat"];
     _repeatPill.pillActive = repCtx || repTrk;

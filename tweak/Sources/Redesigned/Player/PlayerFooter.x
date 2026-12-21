@@ -19,6 +19,7 @@
 // (a 19x19 UIImageView glyph and a MarqueeLabel with the device name), a spacer, a hidden media trimmer,
 // ElementView > EncoreButton id=ShareButtonNowPlayingView 44x44, ElementView > Queue control
 // id=QueueButtonNowPlaying 47x32.
+#import <AVFoundation/AVFoundation.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Player.h"
@@ -36,51 +37,87 @@ static const CGFloat kGlyphMaxWidth = 30;
 static const CGFloat kRowAboveSafeArea = 10, kRowMinBottom = 24;
 static const CGFloat kControlsShare = 0.56;
 
-static char kConnectKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
+static char kConnectKey, kConnectGlyphKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph, *sg_queueGlyph;
 static __weak UIView *sg_connectView;
 
-static BOOL footerIsSpotifyGreen(UIColor *color) {
-    if (!color) return NO;
-    CGFloat r = 0, g = 0, b = 0, a = 0;
-    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
-        CGColorRef cg = color.CGColor;
-        const CGFloat *comps = cg ? CGColorGetComponents(cg) : NULL;
-        size_t n = cg ? CGColorGetNumberOfComponents(cg) : 0;
-        if (n >= 4) { r = comps[0]; g = comps[1]; b = comps[2]; a = comps[3]; }
-        else return NO;
+static NSString *symbolForActiveAudioRoute(void) {
+    AVAudioSessionPortDescription *out = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+    if (!out) return @"airplayaudio";
+    AVAudioSessionPort portType = out.portType;
+    NSString *name = out.portName.lowercaseString ?: @"";
+    if ([portType isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
+        [portType isEqualToString:AVAudioSessionPortBluetoothLE] ||
+        [portType isEqualToString:AVAudioSessionPortBluetoothHFP]) {
+        if ([name containsString:@"airpods max"]) return @"airpodsmax";
+        if ([name containsString:@"airpods pro"]) return @"airpodspro";
+        if ([name containsString:@"airpods"]) return @"airpods";
+        if ([name containsString:@"beats"]) return @"beats.headphones";
+        if ([name containsString:@"speaker"] || [name containsString:@"homepod"] || [name containsString:@"bose"] || [name containsString:@"jbl"] || [name containsString:@"sonos"]) {
+            return @"hifispeaker.fill";
+        }
+        return @"headphones";
     }
-    if (a < 0.1) return NO;
-    return g > 0.45 && g > r * 1.40 && g > b * 1.30;
+    if ([portType isEqualToString:AVAudioSessionPortHeadphones]) return @"headphones";
+    if ([portType isEqualToString:AVAudioSessionPortCarAudio]) return @"car.fill";
+    if ([portType isEqualToString:AVAudioSessionPortHDMI]) return @"tv.fill";
+    if ([portType isEqualToString:AVAudioSessionPortUSBAudio]) return @"cable.connector";
+    if ([portType isEqualToString:AVAudioSessionPortAirPlay]) return @"airplayaudio";
+    return @"airplayaudio";
 }
 
-static void neutralTintConnectView(UIView *connect) {
+static void applyDynamicRouteIconOnConnect(UIView *connect, UIView *nativeGlyph) {
     if (!connect) return;
-    __block BOOL isRemoteActive = NO;
+    // Hide Spotify's native Connect device glyph & any tiny green active dot, keeping the button interactive.
     SGForEachView(connect, ^(UIView *v) {
-        if (footerIsSpotifyGreen(v.tintColor) || footerIsSpotifyGreen(v.backgroundColor)) {
-            isRemoteActive = YES;
-        }
-    });
-    UIColor *targetTint = isRemoteActive ? [UIColor colorWithWhite:1 alpha:0.90] : SGRSecondary();
-    SGForEachView(connect, ^(UIView *v) {
-        if (footerIsSpotifyGreen(v.tintColor)) v.tintColor = targetTint;
-        if (v.bounds.size.width <= 9.0 && v.bounds.size.height <= 9.0 && footerIsSpotifyGreen(v.backgroundColor)) {
-            v.backgroundColor = [UIColor colorWithWhite:1 alpha:0.85];
-        }
+        if (v == objc_getAssociatedObject(connect, &kConnectGlyphKey)) return;
         if ([v isKindOfClass:UIImageView.class] && v.bounds.size.width > 0 && v.bounds.size.width <= kGlyphMaxWidth) {
-            UIImageView *iv = (UIImageView *)v;
-            if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) {
-                iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            if (v.alpha != 0.0) v.alpha = 0.0;
+        }
+        if (v.bounds.size.width <= 10.0 && v.bounds.size.height <= 10.0 && v.backgroundColor) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([v.backgroundColor getRed:&r green:&g blue:&b alpha:&a] && a > 0.1 && g > 0.45 && g > r * 1.40) {
+                if (v.alpha != 0.0) v.alpha = 0.0;
             }
-            iv.tintColor = targetTint;
         }
     });
+
+    NSString *sym = symbolForActiveAudioRoute();
+    SGRGlyphView *routeGlyph = objc_getAssociatedObject(connect, &kConnectGlyphKey);
+    if (!routeGlyph) {
+        routeGlyph = [[SGRGlyphView alloc] initWithSymbol:sym pointSize:kLyricsGlyphSize weight:UIImageSymbolWeightRegular];
+        routeGlyph.userInteractionEnabled = NO;
+        objc_setAssociatedObject(connect, &kConnectGlyphKey, routeGlyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (![routeGlyph.symbol isEqualToString:sym]) {
+        [routeGlyph setSymbol:sym animated:NO];
+    }
+    // Always lock strictly to the same muted Apple Music grey/white as Lyrics and Queue.
+    routeGlyph.tintColor = SGRSecondary();
+    routeGlyph.alpha = 1.0;
+
+    UIView *anchorHost = nativeGlyph.superview ?: connect;
+    if (routeGlyph.superview != anchorHost) [anchorHost addSubview:routeGlyph];
+    [anchorHost bringSubviewToFront:routeGlyph];
+    if (nativeGlyph && nativeGlyph.bounds.size.width > 0) {
+        routeGlyph.center = nativeGlyph.center;
+    } else {
+        routeGlyph.center = CGPointMake(CGRectGetMidX(anchorHost.bounds), CGRectGetMidY(anchorHost.bounds));
+    }
 }
 
 void SGRPlayerRefreshFooterTint(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_connectView) neutralTintConnectView(sg_connectView);
+        if (sg_connectView) {
+            UIView *nativeGlyph = nil;
+            for (UIView *sub in sg_connectView.subviews) {
+                if ([sub isKindOfClass:UIImageView.class] && sub.bounds.size.width > 0 && sub.bounds.size.width <= kGlyphMaxWidth) {
+                    nativeGlyph = sub;
+                    break;
+                }
+            }
+            applyDynamicRouteIconOnConnect(sg_connectView, nativeGlyph ?: connectGlyphIn(sg_connectView));
+        }
     });
 }
 
@@ -308,8 +345,8 @@ static void lowerRow(UIView *row) {
 
     UIView *connect = SGRFindByIdentifier(host, @"Components.ConnectButtonOutputSwitcher", &kConnectKey);
     sg_connectView = connect;
-    neutralTintConnectView(connect);
     UIView *glyph = connectGlyphIn(connect);
+    applyDynamicRouteIconOnConnect(connect, glyph);
     for (UIView *view = glyph.superview; view && view != connect; view = view.superview) {
         for (UIView *sibling in view.subviews) {
             if ([NSStringFromClass(sibling.class) containsString:@"MarqueeLabel"]) SGRPlayerVanish(sibling);
@@ -345,5 +382,8 @@ static void lowerRow(UIView *row) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        SGRPlayerRefreshFooterTint();
+    }];
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl18FooterElementsUnit"]);
 }

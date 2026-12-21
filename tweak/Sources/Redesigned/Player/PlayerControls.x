@@ -141,7 +141,7 @@ static void applyTransportSideControls(UIView *host) {
     for (UIView *arr in stack.arrangedSubviews) {
         if (arr == prevArr || arr == playArr || arr == nextArr) continue;
         if (viewContainsDescendant(arr, prev) || viewContainsDescendant(arr, play) || viewContainsDescendant(arr, next)) continue;
-        if (arr.bounds.size.width < 12) continue;
+        if (!hideSide && arr.bounds.size.width < 12) continue;
 
         if (hideSide) {
             if (arr.alpha != 0.0) arr.alpha = 0.0;
@@ -190,7 +190,25 @@ static void applyTransportSideControls(UIView *host) {
         }
     }
 
-    // Balanced Apple Music-style 3-button spacing when Shuffle & Repeat are hidden.
+    // Extra ghost-guard: keep any nested Shuffle/Repeat/Loop button locked hidden across all Spotify updates.
+    if (hideSide) {
+        SGForEachView(host, ^(UIView *v) {
+            if (v == prev || v == play || v == next) return;
+            if (viewContainsDescendant(prevArr, v) || viewContainsDescendant(playArr, v) || viewContainsDescendant(nextArr, v)) return;
+            NSString *cls = NSStringFromClass(v.class).lowercaseString;
+            NSString *aid = v.accessibilityIdentifier.lowercaseString ?: @"";
+            NSString *lbl = v.accessibilityLabel.lowercaseString ?: @"";
+            if ([cls containsString:@"shuffle"] || [cls containsString:@"repeat"] ||
+                [aid containsString:@"shuffle"] || [aid containsString:@"repeat"] ||
+                [lbl containsString:@"shuffle"] || [lbl containsString:@"repeat"]) {
+                if (v.alpha != 0.0) v.alpha = 0.0;
+                v.userInteractionEnabled = NO;
+                v.accessibilityElementsHidden = YES;
+            }
+        });
+    }
+
+    // Chroma-style wide 3-button spacing aligned cleanly above the bottom Lyrics (0.20) & Queue (0.80) buttons.
     // Note: UIView.center is already untransformed, so never subtract transform.tx here
     // (doing so compounded the shift on every Play/Pause state update and pushed buttons off-screen).
     if (hideSide) {
@@ -203,14 +221,14 @@ static void applyTransportSideControls(UIView *host) {
         CGFloat playX = [stack convertPoint:playArr.center toView:host].x;
         CGFloat prevX = [stack convertPoint:prevArr.center toView:host].x;
         CGFloat nextX = [stack convertPoint:nextArr.center toView:host].x;
-        CGFloat targetDist = round(MIN(host.bounds.size.width * 0.21, 86.0));
+        CGFloat targetDist = round(host.bounds.size.width * 0.30);
         BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
         CGFloat currentPrevDist = rtl ? (prevX - playX) : (playX - prevX);
         CGFloat currentNextDist = rtl ? (playX - nextX) : (nextX - playX);
         CGFloat prevDelta = (currentPrevDist > 1.0) ? (targetDist - currentPrevDist) : 0.0;
         CGFloat nextDelta = (currentNextDist > 1.0) ? (targetDist - currentNextDist) : 0.0;
-        prevDelta = MAX(-28.0, MIN(28.0, prevDelta));
-        nextDelta = MAX(-28.0, MIN(28.0, nextDelta));
+        prevDelta = MAX(-72.0, MIN(72.0, prevDelta));
+        nextDelta = MAX(-72.0, MIN(72.0, nextDelta));
         CGFloat prevShift = rtl ? prevDelta : -prevDelta;
         CGFloat nextShift = rtl ? -nextDelta : nextDelta;
         CGAffineTransform prevT = CGAffineTransformMakeTranslation(round(prevShift), 0);
@@ -366,6 +384,14 @@ static void playGlyph(UIView *host) {
 }
 
 %hook _TtC20NowPlaying_ModesImpl28PlaybackControlsElementsUnit
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (!host) return;
+    sg_controlsHost = host;
+    applyTransportSideControls(host);
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
@@ -391,6 +417,10 @@ static void playGlyph(UIView *host) {
     refreshPlayGlyph(YES);
     if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
     SGRPlayerRefreshFooterTint();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
+        SGRPlayerRefreshFooterTint();
+    });
     // Spotify raises its spinner a moment after a state says loading, and drops it a moment after.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         refreshPlayGlyph(YES);
@@ -403,15 +433,220 @@ static void playGlyph(UIView *host) {
 
 static SGRPlayerControlsWatcher *sg_controlsWatcher;
 
-#pragma mark - times
+#pragma mark - times (always-on rolling digit transitions)
 
-static UILabel *monospaced(UIView *host, NSString *identifier, const void *findKey) {
+static char kRollingViewKey;
+
+@interface SGRRollingTimeView : UIView
+@property (nonatomic, weak) UILabel *sourceLabel;
+@property (nonatomic) BOOL rollsUp;
+@property (nonatomic) BOOL rightAligned;
+- (void)syncFromSource;
+@end
+
+@implementation SGRRollingTimeView {
+    NSString *_currentText;
+    NSMutableArray<UILabel *> *_slotLabels;
+    UIFont *_monoFont;
+    UIColor *_tintTextColor;
+    BOOL _observing;
+}
+
+- (instancetype)initWithSource:(UILabel *)source rollsUp:(BOOL)rollsUp rightAligned:(BOOL)rightAligned {
+    if (!(self = [super initWithFrame:source.frame])) return nil;
+    _sourceLabel = source;
+    _rollsUp = rollsUp;
+    _rightAligned = rightAligned;
+    _slotLabels = [NSMutableArray array];
+    self.clipsToBounds = YES;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [self refreshStyleFromSource];
+    [self observeSource];
+    [self syncFromSource];
+    return self;
+}
+
+- (void)observeSource {
+    if (_observing || !_sourceLabel) return;
+    _observing = YES;
+    [_sourceLabel addObserver:self forKeyPath:@"text" options:NSKeyValueObservingOptionNew context:NULL];
+    [_sourceLabel addObserver:self forKeyPath:@"attributedText" options:NSKeyValueObservingOptionNew context:NULL];
+}
+
+- (void)detachObserver {
+    if (!_observing || !_sourceLabel) return;
+    _observing = NO;
+    @try { [_sourceLabel removeObserver:self forKeyPath:@"text"]; } @catch (__unused id e) {}
+    @try { [_sourceLabel removeObserver:self forKeyPath:@"attributedText"]; } @catch (__unused id e) {}
+}
+
+- (void)dealloc {
+    [self detachObserver];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (object == _sourceLabel) {
+        if (NSThread.isMainThread) [self syncFromSource];
+        else dispatch_async(dispatch_get_main_queue(), ^{ [self syncFromSource]; });
+    }
+}
+
+- (void)refreshStyleFromSource {
+    UILabel *src = _sourceLabel;
+    if (!src) return;
+    CGFloat pt = src.font ? src.font.pointSize : 12.0;
+    UIFontWeight w = UIFontWeightMedium;
+    _monoFont = [UIFont monospacedDigitSystemFontOfSize:pt weight:w];
+    _tintTextColor = src.textColor ?: SGRSecondary();
+}
+
+- (UILabel *)makeCharLabel:(NSString *)ch {
+    UILabel *lbl = [UILabel new];
+    lbl.font = _monoFont;
+    lbl.textColor = _tintTextColor;
+    lbl.textAlignment = NSTextAlignmentCenter;
+    lbl.text = ch;
+    lbl.backgroundColor = UIColor.clearColor;
+    return lbl;
+}
+
+- (CGFloat)slotWidthForChar:(NSString *)ch {
+    if ([ch isEqualToString:@":"] || [ch isEqualToString:@"."]) {
+        return ceil([ch sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
+    }
+    if ([ch isEqualToString:@"-"] || [ch isEqualToString:@"−"]) {
+        return ceil([@"-" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 1.0;
+    }
+    return ceil([@"8" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
+}
+
+- (void)layoutSlotsForText:(NSString *)text {
+    if (!text.length) return;
+    NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:text.length];
+    CGFloat totalW = 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        NSString *ch = [text substringWithRange:NSMakeRange(i, 1)];
+        CGFloat w = [self slotWidthForChar:ch];
+        [widths addObject:@(w)];
+        totalW += w;
+    }
+    CGFloat h = MAX(self.bounds.size.height, ceil(_monoFont.lineHeight));
+    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
+    for (NSUInteger i = 0; i < _slotLabels.count && i < widths.count; i++) {
+        CGFloat w = widths[i].doubleValue;
+        _slotLabels[i].frame = CGRectMake(x, 0, w, h);
+        x += w;
+    }
+}
+
+- (void)syncFromSource {
+    UILabel *src = _sourceLabel;
+    if (!src) return;
+    NSString *next = src.text ?: src.attributedText.string ?: @"";
+    [self refreshStyleFromSource];
+    if (!CGRectEqualToRect(self.frame, src.frame)) self.frame = src.frame;
+    if (src.alpha != 0.0) src.alpha = 0.0;
+
+    if ([next isEqualToString:_currentText]) {
+        for (UILabel *l in _slotLabels) {
+            l.font = _monoFont;
+            l.textColor = _tintTextColor;
+        }
+        [self layoutSlotsForText:next];
+        return;
+    }
+
+    NSString *prev = _currentText ?: @"";
+    _currentText = [next copy];
+
+    BOOL canRoll = (prev.length == next.length) && prev.length > 0 && self.window != nil && !SGRReduceMotion();
+    if (!canRoll) {
+        for (UILabel *old in _slotLabels) [old removeFromSuperview];
+        [_slotLabels removeAllObjects];
+        for (NSUInteger i = 0; i < next.length; i++) {
+            NSString *ch = [next substringWithRange:NSMakeRange(i, 1)];
+            UILabel *l = [self makeCharLabel:ch];
+            [self addSubview:l];
+            [_slotLabels addObject:l];
+        }
+        [self layoutSlotsForText:next];
+        return;
+    }
+
+    CGFloat h = MAX(self.bounds.size.height, ceil(_monoFont.lineHeight));
+    CGFloat dir = _rollsUp ? 1.0 : -1.0;
+
+    // Precompute exact untransformed slot frames before setting any animation transforms.
+    NSMutableArray<NSValue *> *slotFrames = [NSMutableArray arrayWithCapacity:next.length];
+    CGFloat totalW = 0;
+    NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:next.length];
+    for (NSUInteger i = 0; i < next.length; i++) {
+        NSString *ch = [next substringWithRange:NSMakeRange(i, 1)];
+        CGFloat w = [self slotWidthForChar:ch];
+        [widths addObject:@(w)];
+        totalW += w;
+    }
+    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
+    for (NSUInteger i = 0; i < next.length; i++) {
+        CGFloat w = widths[i].doubleValue;
+        [slotFrames addObject:[NSValue valueWithCGRect:CGRectMake(x, 0, w, h)]];
+        x += w;
+    }
+
+    for (NSUInteger i = 0; i < next.length; i++) {
+        NSString *oldCh = [prev substringWithRange:NSMakeRange(i, 1)];
+        NSString *newCh = [next substringWithRange:NSMakeRange(i, 1)];
+        CGRect targetFrame = slotFrames[i].CGRectValue;
+        UILabel *cur = _slotLabels[i];
+        cur.font = _monoFont;
+        cur.textColor = _tintTextColor;
+        if ([oldCh isEqualToString:newCh]) {
+            if (CGAffineTransformIsIdentity(cur.transform) && !CGRectEqualToRect(cur.frame, targetFrame)) {
+                cur.frame = targetFrame;
+            }
+            continue;
+        }
+
+        UILabel *incoming = [self makeCharLabel:newCh];
+        incoming.frame = targetFrame;
+        incoming.alpha = 0.0;
+        incoming.transform = CGAffineTransformMakeTranslation(0, dir * h * 0.72);
+        [self addSubview:incoming];
+        _slotLabels[i] = incoming;
+
+        UILabel *outgoing = cur;
+        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+            outgoing.transform = CGAffineTransformMakeTranslation(0, -dir * h * 0.72);
+            outgoing.alpha = 0.0;
+            incoming.transform = CGAffineTransformIdentity;
+            incoming.alpha = 1.0;
+        } completion:^(__unused BOOL finished) {
+            [outgoing removeFromSuperview];
+        }];
+    }
+}
+
+@end
+
+static UILabel *monospaced(UIView *host, NSString *identifier, const void *findKey, BOOL rollsUp, BOOL rightAligned) {
     UILabel *label = (UILabel *)SGRFindByIdentifier(host, identifier, findKey);
     if (![label isKindOfClass:UILabel.class]) {
         logMissing(identifier);
         return nil;
     }
     SGRMonospacedDigits(label);
+    UIView *parent = label.superview;
+    if (parent) {
+        SGRRollingTimeView *rolling = objc_getAssociatedObject(label, &kRollingViewKey);
+        if (!rolling) {
+            rolling = [[SGRRollingTimeView alloc] initWithSource:label rollsUp:rollsUp rightAligned:rightAligned];
+            objc_setAssociatedObject(label, &kRollingViewKey, rolling, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (rolling.superview != parent) [parent addSubview:rolling];
+        [rolling syncFromSource];
+    }
     return label;
 }
 
@@ -433,8 +668,8 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
-    UILabel *taken = monospaced(host, @"now-playing-time-take-label-internal", &kTakeKey);
-    monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey);
+    UILabel *taken = monospaced(host, @"now-playing-time-take-label-internal", &kTakeKey, YES, NO);
+    monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey, NO, YES);
     // Whether Spotify's font has digits of one width shows in the descriptor's feature settings.
     if (!taken) return;
     static dispatch_once_t once;
