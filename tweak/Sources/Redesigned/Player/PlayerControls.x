@@ -406,6 +406,9 @@ static void playGlyph(UIView *host) {
 }
 %end
 
+static void triggerSyncedTimerUpdate(void);
+static void updateSyncedTimerSchedule(void);
+
 @interface SGRPlayerControlsWatcher : NSObject <SGPlayerStateObserver>
 @end
 
@@ -438,8 +441,6 @@ static SGRPlayerControlsWatcher *sg_controlsWatcher;
 #pragma mark - times (always-on rolling digit transitions)
 
 static char kRollingViewKey;
-
-static void triggerSyncedTimerUpdate(void);
 
 @interface SGRRollingTimeView : UIView
 @property (nonatomic, weak) UILabel *sourceLabel;
