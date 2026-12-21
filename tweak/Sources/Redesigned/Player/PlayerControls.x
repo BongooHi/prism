@@ -28,13 +28,17 @@ static const NSTimeInterval kSpinnerCheck = 0.6;
 // one sent before the player caught up, for this long; after it the player's word is final.
 static const NSTimeInterval kTapTrust = 1.2;
 
-static char kPreviousKey, kNextKey, kPlayKey, kGlyphKey, kTakeKey, kRemainingKey, kActivePillKey;
+static char kPreviousKey, kNextKey, kPlayKey, kGlyphKey, kTakeKey, kRemainingKey, kActivePillKey, kSliderKey, kGhostHiddenKey, kSideGlyphKey;
 static __weak UIView *sg_playView;
 static __weak UIButton *sg_playButton;
 static CFTimeInterval sg_tappedUntil;
 static BOOL sg_tappedPaused;
 static __weak SGRGlyphView *sg_playGlyph;
 static __weak UIView *sg_controlsHost;
+static __weak UIView *sg_durationHost;
+
+static SGRGlyphView *glyphFor(UIView *owner, NSString *symbol, CGFloat size);
+static void keepOnTop(UIView *view, UIView *host);
 
 static BOOL isSpotifyGreen(UIColor *color) {
     if (!color) return NO;
@@ -138,17 +142,42 @@ static void applyTransportSideControls(UIView *host) {
     BOOL repTrk = [opts respondsToSelector:@selector(repeatingTrack)] && opts.repeatingTrack;
     BOOL repeating = repCtx || repTrk;
 
+    // Restore any nested views hidden by an earlier hideSide=YES pass when toggled back off live.
+    if (!hideSide) {
+        SGForEachView(host, ^(UIView *v) {
+            NSNumber *wasHidden = objc_getAssociatedObject(v, &kGhostHiddenKey);
+            if (wasHidden && wasHidden.boolValue) {
+                objc_setAssociatedObject(v, &kGhostHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                v.alpha = 1.0;
+                v.userInteractionEnabled = YES;
+                v.accessibilityElementsHidden = NO;
+            }
+        });
+    }
+
+    static Class iconCls;
+    if (!iconCls) iconCls = NSClassFromString(@"SPTEncoreIconView");
+
     for (UIView *arr in stack.arrangedSubviews) {
         if (arr == prevArr || arr == playArr || arr == nextArr) continue;
         if (viewContainsDescendant(arr, prev) || viewContainsDescendant(arr, play) || viewContainsDescendant(arr, next)) continue;
         if (!hideSide && arr.bounds.size.width < 12) continue;
 
+        // Remove any legacy circular background pill behind Shuffle/Repeat.
+        UIView *oldPill = objc_getAssociatedObject(arr, &kActivePillKey);
+        if (oldPill) {
+            [oldPill removeFromSuperview];
+            objc_setAssociatedObject(arr, &kActivePillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
         if (hideSide) {
             if (arr.alpha != 0.0) arr.alpha = 0.0;
             arr.userInteractionEnabled = NO;
             arr.accessibilityElementsHidden = YES;
+            objc_setAssociatedObject(arr, &kGhostHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             continue;
         }
+        objc_setAssociatedObject(arr, &kGhostHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (arr.alpha != 1.0) arr.alpha = 1.0;
         arr.userInteractionEnabled = YES;
         arr.accessibilityElementsHidden = NO;
@@ -163,31 +192,66 @@ static void applyTransportSideControls(UIView *host) {
             if ((arrX < playX && !rtl) || (arrX > playX && rtl)) isShuffle = YES;
             else isRepeat = YES;
         }
+
+        // Locate the interactive button inside the arranged slot (Spotify 9.1.86 uses Encore buttons).
+        UIView *btn = nil;
+        if (isShuffle) btn = SGRFindByIdentifier(arr, @"Components.UI.ShuffleButton", NULL);
+        else if (isRepeat) btn = SGRFindByIdentifier(arr, @"Nowplaying-RepeatButton", NULL);
+        if (!btn) {
+            if ([arr isKindOfClass:UIControl.class]) {
+                btn = arr;
+            } else {
+                __block UIView *foundCtrl = nil;
+                SGForEachView(arr, ^(UIView *v) {
+                    if (!foundCtrl && [v isKindOfClass:UIControl.class]) foundCtrl = v;
+                });
+                btn = foundCtrl ?: arr;
+            }
+        }
+        // Keep the button itself visible/interactive so Spotify's actions & haptics work normally.
+        if (btn.alpha != 1.0) btn.alpha = 1.0;
+        btn.userInteractionEnabled = YES;
+        btn.accessibilityElementsHidden = NO;
+
         BOOL active = (isShuffle && shuffling) || (isRepeat && repeating);
-        UIColor *tint = active ? [UIColor colorWithWhite:1 alpha:0.94] : SGRSecondary();
-        BOOL wasGreen = stripGreenAndDetectActive(arr, tint);
-        if (wasGreen && !active) {
+        if (!active && stripGreenAndDetectActive(arr, SGRSecondary())) {
             active = YES;
-            stripGreenAndDetectActive(arr, [UIColor colorWithWhite:1 alpha:0.94]);
         }
 
-        // Subtle Apple Music-style circular highlight behind active Shuffle/Repeat button.
-        UIView *pill = objc_getAssociatedObject(arr, &kActivePillKey);
-        if (!pill && active) {
-            pill = [UIView new];
-            pill.userInteractionEnabled = NO;
-            pill.layer.cornerCurve = kCACornerCurveContinuous;
-            objc_setAssociatedObject(arr, &kActivePillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSString *symbol = isShuffle ? @"shuffle" : (repTrk ? @"repeat.1" : @"repeat");
+        UIColor *tint = active ? [UIColor colorWithWhite:1 alpha:0.96] : SGRSecondary();
+        SGRGlyphView *glyph = objc_getAssociatedObject(arr, &kSideGlyphKey);
+        if (!glyph) {
+            glyph = [[SGRGlyphView alloc] initWithSymbol:symbol
+                                               pointSize:20.0
+                                                  weight:active ? UIImageSymbolWeightSemibold : UIImageSymbolWeightMedium];
+            glyph.userInteractionEnabled = NO;
+            objc_setAssociatedObject(arr, &kSideGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (pill) {
-            if (pill.superview != arr) [arr insertSubview:pill atIndex:0];
-            CGFloat side = MIN(MAX(MIN(arr.bounds.size.width, arr.bounds.size.height), 32.0), 36.0);
-            pill.bounds = CGRectMake(0, 0, side, side);
-            pill.center = CGPointMake(CGRectGetMidX(arr.bounds), CGRectGetMidY(arr.bounds));
-            pill.layer.cornerRadius = side * 0.5;
-            pill.backgroundColor = active ? [UIColor colorWithWhite:1 alpha:0.18] : UIColor.clearColor;
-            pill.alpha = active ? 1.0 : 0.0;
-        }
+
+        // Vanish Spotify's native green icon views & indicator dots underneath our Apple SF Symbol.
+        SGForEachView(arr, ^(UIView *v) {
+            if (v == arr || v == btn || v == glyph) return;
+            if (viewContainsDescendant(v, btn)) return;
+            if ((iconCls && [v isKindOfClass:iconCls]) || [v isKindOfClass:UIImageView.class]) {
+                SGRPlayerVanish(v);
+                return;
+            }
+            if (v.bounds.size.width <= 10.0 && v.bounds.size.height <= 10.0 &&
+                (isSpotifyGreen(v.backgroundColor) || v.backgroundColor != nil)) {
+                SGRPlayerVanish(v);
+            }
+        });
+
+        UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:20.0
+                                                                                           weight:(active ? UIImageSymbolWeightSemibold : UIImageSymbolWeightMedium)];
+        UIImage *img = [UIImage systemImageNamed:symbol withConfiguration:symCfg];
+        if (img) glyph.image = img;
+        if (![glyph.symbol isEqualToString:symbol]) [glyph setSymbol:symbol animated:NO];
+        glyph.tintColor = tint;
+        glyph.alpha = 1.0;
+        [glyph sizeToFit];
+        keepOnTop(glyph, btn);
     }
 
     // Extra ghost-guard: keep any nested Shuffle/Repeat/Loop button locked hidden across all Spotify updates.
@@ -204,6 +268,7 @@ static void applyTransportSideControls(UIView *host) {
                 if (v.alpha != 0.0) v.alpha = 0.0;
                 v.userInteractionEnabled = NO;
                 v.accessibilityElementsHidden = YES;
+                objc_setAssociatedObject(v, &kGhostHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
         });
     }
@@ -243,7 +308,10 @@ static void applyTransportSideControls(UIView *host) {
 
 void SGRPlayerRefreshControlsLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
+        if (!sg_controlsHost) return;
+        applyTransportSideControls(sg_controlsHost);
+        [sg_controlsHost setNeedsLayout];
+        [sg_controlsHost layoutIfNeeded];
     });
 }
 
@@ -384,6 +452,14 @@ static void playGlyph(UIView *host) {
 }
 
 %hook _TtC20NowPlaying_ModesImpl28PlaybackControlsElementsUnit
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (!host) return;
+    sg_controlsHost = host;
+    applyTransportSideControls(host);
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
@@ -578,18 +654,25 @@ static void updateSyncedTimerSchedule(void) {
     lbl.textColor = _tintTextColor;
     lbl.textAlignment = NSTextAlignmentCenter;
     lbl.text = ch;
+    lbl.clipsToBounds = NO;
     lbl.backgroundColor = UIColor.clearColor;
     return lbl;
 }
 
 - (CGFloat)slotWidthForChar:(NSString *)ch {
     if ([ch isEqualToString:@":"] || [ch isEqualToString:@"."]) {
-        return ceil([ch sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width);
+        return ceil([ch sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
     }
     if ([ch isEqualToString:@"-"] || [ch isEqualToString:@"−"]) {
-        return ceil([@"-" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
+        return ceil([@"-" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 1.0;
     }
-    return ceil([@"8" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width);
+    CGFloat maxDigit = 0.0;
+    for (int d = 0; d <= 9; d++) {
+        NSString *s = [NSString stringWithFormat:@"%d", d];
+        CGFloat w = [s sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width;
+        if (w > maxDigit) maxDigit = w;
+    }
+    return ceil(maxDigit) + 0.5;
 }
 
 - (CGFloat)totalWidthForText:(NSString *)text {
@@ -600,15 +683,30 @@ static void updateSyncedTimerSchedule(void) {
     return totalW;
 }
 
-// Always size the rolling container wide enough so rightmost digits ("0:00" .. "10:00+") never clip.
+// Always size the rolling container wide enough to the right (without shifting origin.x left)
+// and pin its outer edge to SGRPlayerEdgeMargin so digits ("0:00" .. "10:00+") never clip.
 - (void)updateContainerFrameForWidth:(CGFloat)neededW {
     UILabel *src = _sourceLabel;
     if (!src || !self.superview) return;
     CGRect base = src.frame;
-    CGFloat targetW = MAX(base.size.width, ceil(neededW) + 12.0);
-    CGFloat targetH = MAX(base.size.height, ceil(_monoFont.lineHeight) + 2.0);
+    CGFloat minMultiDigitW = ceil([@"88:88" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 28.0;
+    CGFloat targetW = MAX(MAX(base.size.width, ceil(neededW) + 28.0), minMultiDigitW);
+    CGFloat targetH = MAX(base.size.height, ceil(_monoFont.lineHeight) + 4.0);
     CGFloat targetX = _rightAligned ? (CGRectGetMaxX(base) - targetW) : base.origin.x;
-    CGRect desired = CGRectMake(targetX, base.origin.y - round((targetH - base.size.height) * 0.5), targetW, targetH);
+
+    UIView *durHost = sg_durationHost;
+    if (durHost && durHost.bounds.size.width > 120.0 && [self.superview isDescendantOfView:durHost]) {
+        if (_rightAligned) {
+            CGFloat hostMaxX = durHost.bounds.size.width - SGRPlayerEdgeMargin;
+            CGFloat localMaxX = [self.superview convertPoint:CGPointMake(hostMaxX, 0) fromView:durHost].x;
+            targetX = localMaxX - targetW;
+        } else {
+            CGFloat localMinX = [self.superview convertPoint:CGPointMake(SGRPlayerEdgeMargin, 0) fromView:durHost].x;
+            targetX = localMinX;
+        }
+    }
+
+    CGRect desired = CGRectMake(round(targetX), base.origin.y - round((targetH - base.size.height) * 0.5), targetW, targetH);
     if (!CGRectEqualToRect(self.frame, desired)) self.frame = desired;
 }
 
@@ -623,7 +721,7 @@ static void updateSyncedTimerSchedule(void) {
     }
     [self updateContainerFrameForWidth:totalW];
     CGFloat h = MAX(self.bounds.size.height, ceil(_monoFont.lineHeight));
-    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
+    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW - 2.0) : 0.0;
     for (NSUInteger i = 0; i < _slotLabels.count && i < widths.count; i++) {
         CGFloat w = widths[i].doubleValue;
         if (CGAffineTransformIsIdentity(_slotLabels[i].transform)) {
@@ -688,7 +786,7 @@ static void updateSyncedTimerSchedule(void) {
 
     // Precompute exact untransformed slot frames before setting any animation transforms.
     NSMutableArray<NSValue *> *slotFrames = [NSMutableArray arrayWithCapacity:next.length];
-    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
+    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW - 2.0) : 0.0;
     for (NSUInteger i = 0; i < next.length; i++) {
         CGFloat w = [self slotWidthForChar:[next substringWithRange:NSMakeRange(i, 1)]];
         [slotFrames addObject:[NSValue valueWithCGRect:CGRectMake(x, 0, w, h)]];
@@ -739,7 +837,10 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
     SGRMonospacedDigits(label);
     UIView *parent = label.superview;
     if (parent) {
-        parent.clipsToBounds = NO;
+        // Ensure no tight SPTEncoreLabel wrapper between the timer and DurationElementUnit clips digits.
+        for (UIView *p = parent; p && p != host; p = p.superview) {
+            if (![p isKindOfClass:UIScrollView.class]) p.clipsToBounds = NO;
+        }
         SGRRollingTimeView *rolling = objc_getAssociatedObject(label, &kRollingViewKey);
         if (!rolling) {
             rolling = [[SGRRollingTimeView alloc] initWithSource:label rollsUp:rollsUp rightAligned:rightAligned];
@@ -751,6 +852,104 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
         [rolling syncFromSource];
     }
     return label;
+}
+
+static BOOL isLeadingAttrCtrl(NSLayoutAttribute a) {
+    return a == NSLayoutAttributeLeading || a == NSLayoutAttributeLeft;
+}
+
+static BOOL isTrailingAttrCtrl(NSLayoutAttribute a) {
+    return a == NSLayoutAttributeTrailing || a == NSLayoutAttributeRight;
+}
+
+static void alignScrubBarToEdgeMargin(UIView *host) {
+    if (!host || host.bounds.size.width < 120.0) return;
+    UIView *slider = SGRFindByIdentifier(host, @"SPTNowPlayingSliderV2", &kSliderKey);
+    if (!slider) return;
+
+    // Locate the outermost non-full-width row/wrapper containing the slider inside DurationElementUnit.
+    UIView *target = slider;
+    for (UIView *v = slider; v && v != host; v = v.superview) {
+        if (v.superview && v.superview.bounds.size.width >= host.bounds.size.width - 1.0 &&
+            v.bounds.size.width < host.bounds.size.width - 1.0) {
+            target = v;
+            break;
+        }
+    }
+
+    UIView *parent = target.superview ?: host;
+    CGFloat wantLead = SGRPlayerEdgeMargin;
+    CGFloat wantTrail = SGRPlayerEdgeMargin;
+
+    // Measure if the slider's visual track capsule pokes left/right of `slider`'s own bounds
+    // (e.g., negative leading inset or rounded cap overhang).
+    CGFloat leftOverhang = 0.0;
+    CGFloat rightOverhang = 0.0;
+    CGRect sliderRectInHost = [host convertRect:slider.bounds fromView:slider];
+    __block CGRect trackRectInHost = CGRectNull;
+    SGForEachView(slider, ^(UIView *v) {
+        if (v == slider || v.hidden || v.alpha < 0.01) return;
+        CGFloat h = v.bounds.size.height;
+        CGFloat w = v.bounds.size.width;
+        if (h > 0.5 && h <= 16.0 && w > slider.bounds.size.width * 0.55) {
+            CGRect r = [host convertRect:v.bounds fromView:v];
+            if (CGRectIsNull(trackRectInHost) || r.size.width > trackRectInHost.size.width) {
+                trackRectInHost = r;
+            }
+        }
+    });
+    if (!CGRectIsNull(trackRectInHost) && trackRectInHost.size.width > 40.0) {
+        leftOverhang = MAX(0.0, CGRectGetMinX(sliderRectInHost) - CGRectGetMinX(trackRectInHost));
+        rightOverhang = MAX(0.0, CGRectGetMaxX(trackRectInHost) - CGRectGetMaxX(sliderRectInHost));
+    }
+
+    CGFloat targetLeadInParent = wantLead + leftOverhang;
+    CGFloat targetTrailInParent = wantTrail + rightOverhang;
+    BOOL updatedLead = NO, updatedTrail = NO;
+    for (NSLayoutConstraint *c in parent.constraints) {
+        if (c.firstItem == target && isLeadingAttrCtrl(c.firstAttribute)) {
+            if (fabs(c.constant - targetLeadInParent) > 0.5) c.constant = targetLeadInParent;
+            updatedLead = YES;
+        } else if (c.secondItem == target && isLeadingAttrCtrl(c.secondAttribute)) {
+            if (fabs(c.constant + targetLeadInParent) > 0.5) c.constant = -targetLeadInParent;
+            updatedLead = YES;
+        } else if (c.firstItem == target && isTrailingAttrCtrl(c.firstAttribute)) {
+            if (fabs(c.constant + targetTrailInParent) > 0.5) c.constant = -targetTrailInParent;
+            updatedTrail = YES;
+        } else if (c.secondItem == target && isTrailingAttrCtrl(c.secondAttribute)) {
+            if (fabs(c.constant - targetTrailInParent) > 0.5) c.constant = targetTrailInParent;
+            updatedTrail = YES;
+        }
+    }
+    if (updatedLead || updatedTrail) {
+        [parent layoutIfNeeded];
+    } else {
+        // Fallback when constraints live elsewhere: compute direct horizontal inset on the slider's frame.
+        CGRect curTrack = !CGRectIsNull(trackRectInHost) ? trackRectInHost : sliderRectInHost;
+        CGFloat dx = wantLead - CGRectGetMinX(curTrack);
+        CGFloat targetW = (host.bounds.size.width - wantTrail - wantLead) - (leftOverhang + rightOverhang);
+        if (fabs(dx) > 0.5 || fabs(sliderRectInHost.size.width - targetW) > 0.5) {
+            CGRect f = slider.frame;
+            f.origin.x += dx;
+            if (targetW > 80.0) f.size.width = targetW;
+            slider.frame = f;
+        }
+    }
+    // Remove any negative overhang left at value=0 by aligning trackRect directly when UISlider reports one.
+    if ([slider isKindOfClass:UISlider.class]) {
+        UISlider *uislider = (UISlider *)slider;
+        CGRect tRect = [uislider trackRectForBounds:uislider.bounds];
+        if (tRect.origin.x < -0.5 && uislider.superview) {
+            CGRect tInHost = [host convertRect:tRect fromView:uislider];
+            CGFloat fixX = wantLead - CGRectGetMinX(tInHost);
+            if (fabs(fixX) > 0.5 && fabs(fixX) < 32.0) {
+                CGAffineTransform nudge = CGAffineTransformMakeTranslation(round(fixX), 0);
+                if (!CGAffineTransformEqualToTransform(uislider.transform, nudge)) uislider.transform = nudge;
+            }
+        } else if (!CGAffineTransformIsIdentity(uislider.transform)) {
+            uislider.transform = CGAffineTransformIdentity;
+        }
+    }
 }
 
 // The action the play button's own UIButton sends (objc-methods.txt: -[PlayButtonView uiButtonTapped]).
@@ -771,6 +970,8 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
+    sg_durationHost = host;
+    alignScrubBarToEdgeMargin(host);
     UILabel *taken = monospaced(host, @"now-playing-time-take-label-internal", &kTakeKey, YES, NO);
     monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey, NO, YES);
     // Whether Spotify's font has digits of one width shows in the descriptor's feature settings.

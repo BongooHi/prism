@@ -10,7 +10,7 @@
 #import "PlayerMenu.h"
 
 static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey;
-static const CGFloat kHeaderEdgeMargin = 18.0;
+static const CGFloat kHeaderEdgeMargin = SGRPlayerEdgeMargin;
 static const CGFloat kHeaderInlineThumbSide = 66.0;
 static const CGFloat kHeaderInlineThumbGap = 12.0;
 static const CGFloat kHeaderButtonSide = 32.0;
@@ -20,6 +20,7 @@ static const CGFloat kHeaderGrabberWidth = 38.0;
 static const CGFloat kHeaderGrabberHeight = 5.0;
 static const CGFloat kHeaderGrabberTop = 4.0;
 static __weak UIView *sg_nativeMoreButton;
+static __weak UIView *sg_topHeaderHost;
 static __weak UIView *sg_infoHost;
 static __weak UIView *sg_titleElementRef;
 static CGFloat sg_lastAllowedWidth;
@@ -526,6 +527,7 @@ static void fireNativeMoreDirectly(UIView *nativeBtn) {
 static void styleTopGrabber(UIViewController *unit) {
     UIView *host = unit.viewIfLoaded;
     if (!host) return;
+    sg_topHeaderHost = host;
 
     UIView *more = SGRFindByIdentifier(host, @"Context menu", &kMoreKey);
     if (more) {
@@ -862,6 +864,35 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
     sg_inHeaderLayout = NO;
 }
 
+NSString *SGRPlayerNativeContextTitle(void) {
+    UIView *host = sg_topHeaderHost;
+    if (!host) return nil;
+    __block NSString *best = nil;
+    __block CGFloat bestScore = -1.0;
+    SGForEachView(host, ^(UIView *v) {
+        if (![v isKindOfClass:UILabel.class]) return;
+        UILabel *lbl = (UILabel *)v;
+        NSString *txt = [lbl.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!txt.length) return;
+        NSString *lower = txt.lowercaseString;
+        if ([lower hasPrefix:@"playing from"] || [lower isEqualToString:@"now playing"] ||
+            [lower isEqualToString:@"queue"] || [lower isEqualToString:@"lyrics"] ||
+            [lower isEqualToString:@"playlist"] || [lower isEqualToString:@"album"] ||
+            [lower isEqualToString:@"artist"]) {
+            return;
+        }
+        BOOL allCaps = txt.length >= 4 && [txt isEqualToString:txt.uppercaseString] &&
+                       [txt rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound;
+        CGFloat pt = lbl.font ? lbl.font.pointSize : 12.0;
+        CGFloat score = pt + (allCaps ? -10.0 : 4.0);
+        if (score > bestScore) {
+            bestScore = score;
+            best = txt;
+        }
+    });
+    return best;
+}
+
 static void placeMoreInTitleRow(UIViewController *infoUnit) {
     SGRPlayerLayoutHeaderRow(infoUnit.viewIfLoaded, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
 }
@@ -901,6 +932,13 @@ void SGRPlayerRefreshHeaderLayout(void) {
     if (trackChanged) {
         UIView *oldAdd = host ? objc_getAssociatedObject(host, &kAddKey) : nil;
         if (oldAdd) objc_setAssociatedObject(oldAdd, &kLikedStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (elem && (SGRPlayerQueueOpen() || SGRPlayerLyricsOpen()) && !SGRReduceMotion()) {
+            CATransition *fade = [CATransition animation];
+            fade.type = kCATransitionFade;
+            fade.duration = 0.28;
+            fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [elem.layer addAnimation:fade forKey:@"sgr.titleCrossfade"];
+        }
     }
     if (host) {
         __weak UIView *weakHostSync = host;

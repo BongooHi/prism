@@ -3336,9 +3336,11 @@ private final class SpicyLoadingIndicatorView: UIView {
         isUserInteractionEnabled = false
         overrideUserInterfaceStyle = .dark
         backgroundColor = showsPill ? UIColor(white: 1.0, alpha: 0.12) : .clear
+        clipsToBounds = false
+        layer.masksToBounds = false
+        layer.shouldRasterize = false
         if showsPill {
             layer.cornerCurve = .continuous
-            clipsToBounds = true
         }
 
         let font = UIFont.systemFont(ofSize: showsPill ? 13.0 : 13.5, weight: .medium)
@@ -3347,16 +3349,22 @@ private final class SpicyLoadingIndicatorView: UIView {
         baseLabel.font = font
         baseLabel.textColor = UIColor(white: 1.0, alpha: 0.42)
         baseLabel.isUserInteractionEnabled = false
+        baseLabel.clipsToBounds = false
+        baseLabel.layer.masksToBounds = false
+        baseLabel.layer.shouldRasterize = false
         addSubview(baseLabel)
 
         highlightLabel.text = text
         highlightLabel.font = font
-        highlightLabel.textColor = UIColor(white: 1.0, alpha: 0.96)
+        highlightLabel.textColor = UIColor.white
         highlightLabel.isUserInteractionEnabled = false
-        highlightLabel.layer.shadowColor = UIColor.white.cgColor
-        highlightLabel.layer.shadowRadius = 4.0
-        highlightLabel.layer.shadowOpacity = 0.55
-        highlightLabel.layer.shadowOffset = .zero
+        highlightLabel.clipsToBounds = false
+        highlightLabel.layer.masksToBounds = false
+        highlightLabel.layer.shouldRasterize = false
+        // Clip the animated gradient strictly to the text glyphs via layer.mask with no unmasked
+        // shadow/glow box so CoreAnimation never draws a hard rectangular outline around the shimmer.
+        highlightLabel.layer.shadowOpacity = 0
+        highlightLabel.layer.shadowRadius = 0
 
         shimmerMask.startPoint = CGPoint(x: 0.0, y: 0.5)
         shimmerMask.endPoint = CGPoint(x: 1.0, y: 0.5)
@@ -3368,6 +3376,7 @@ private final class SpicyLoadingIndicatorView: UIView {
             UIColor.clear.cgColor,
         ]
         shimmerMask.locations = [-0.5, -0.35, -0.2, -0.05, 0.1]
+        shimmerMask.shouldRasterize = false
         highlightLabel.layer.mask = shimmerMask
         addSubview(highlightLabel)
     }
@@ -3378,8 +3387,8 @@ private final class SpicyLoadingIndicatorView: UIView {
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let textFit = baseLabel.sizeThatFits(size)
         return CGSize(
-            width: ceil(textFit.width) + horizontalPadding * 2.0 + 2.0,
-            height: max(ceil(textFit.height) + verticalPadding * 2.0, showsPill ? 30.0 : 18.0)
+            width: ceil(textFit.width) + horizontalPadding * 2.0 + 4.0,
+            height: max(ceil(textFit.height) + verticalPadding * 2.0, showsPill ? 30.0 : 20.0)
         )
     }
 

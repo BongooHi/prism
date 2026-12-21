@@ -133,23 +133,49 @@ static NSString *durationForTrack(SPTPlayerTrack *track) {
     return @"";
 }
 
+static BOOL isGenericContextName(NSString *name) {
+    if (!name.length) return YES;
+    NSString *lower = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    return [lower isEqualToString:@"playlist"] || [lower isEqualToString:@"album"] ||
+           [lower isEqualToString:@"artist"] || [lower isEqualToString:@"now playing"] ||
+           [lower isEqualToString:@"queue"] || !lower.length;
+}
+
+static NSString *formatFromContext(NSString *raw) {
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!trimmed.length) return nil;
+    if ([trimmed.lowercaseString hasPrefix:@"from "]) return trimmed;
+    return [@"from " stringByAppendingString:trimmed];
+}
+
 static NSString *contextSubtitleForState(SPTPlayerState *state) {
     NSDictionary *meta = [state.track respondsToSelector:@selector(metadata)] ? state.track.metadata : nil;
-    NSString *ctxDesc = meta[@"context_description"];
-    if ([ctxDesc isKindOfClass:NSString.class] && ctxDesc.length) {
-        return [@"from " stringByAppendingString:ctxDesc];
-    }
     NSString *uri = SGURIString(state.contextURI);
+
     if ([uri containsString:@":collection"]) return @"from Liked Songs";
+
+    for (NSString *key in @[@"context_description", @"context_title", @"context_name"]) {
+        NSString *val = meta[key];
+        if ([val isKindOfClass:NSString.class] && !isGenericContextName(val)) {
+            return formatFromContext(val);
+        }
+    }
+
+    // Read Spotify's real playlist/album/artist name directly from the hidden native header unit.
+    NSString *headerCtx = SGRPlayerNativeContextTitle();
+    if (headerCtx.length && !isGenericContextName(headerCtx)) {
+        return formatFromContext(headerCtx);
+    }
+
     if ([uri containsString:@":album:"]) {
         NSString *album = meta[@"album_title"];
-        return album.length ? [@"from " stringByAppendingString:album] : @"from Album";
+        return album.length ? formatFromContext(album) : @"from Album";
     }
-    if ([uri containsString:@":playlist:"]) return @"from Playlist";
     if ([uri containsString:@":artist:"]) {
         NSString *artist = state.track.artistName;
-        return artist.length ? [@"from " stringByAppendingString:artist] : @"from Artist";
+        return artist.length ? formatFromContext(artist) : @"from Artist";
     }
+    if ([uri containsString:@":playlist:"]) return @"from Playlist";
     return @"Up next";
 }
 
@@ -161,6 +187,24 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
         return [UIColor colorWithHue:h saturation:MIN(0.85, MAX(0.48, s * 1.25)) brightness:MIN(0.95, MAX(0.68, b * 1.35)) alpha:1.0];
     }
     return [UIColor colorWithWhite:1 alpha:0.90];
+}
+
+// Clamps Select/Done accent so it stays crisp and legible on bright/yellow/white album covers.
+static UIColor *legibleSelectAccentFromColor(UIColor *color) {
+    if (!color) return [UIColor colorWithWhite:0.96 alpha:0.96];
+    CGFloat h = 0, s = 0, b = 0, a = 1;
+    if ([color getHue:&h saturation:&s brightness:&b alpha:&a]) {
+        if (s < 0.14) return [UIColor colorWithWhite:0.96 alpha:0.96];
+        CGFloat sat = MIN(0.92, MAX(0.58, s * 1.25));
+        CGFloat bri = MIN(0.92, MAX(0.70, b * 1.15));
+        // Yellow/lime range washes out easily to pale cream/white on bright artwork; keep it rich.
+        if (h >= 0.10 && h <= 0.36) {
+            sat = MAX(sat, 0.78);
+            bri = MIN(bri, 0.84);
+        }
+        return [UIColor colorWithHue:h saturation:sat brightness:bri alpha:1.0];
+    }
+    return [UIColor colorWithWhite:0.96 alpha:0.96];
 }
 
 static UIColor *pickPaletteAccent(SGRPalette *palette) {
@@ -177,6 +221,19 @@ static UIColor *pickPaletteAccent(SGRPalette *palette) {
     return vibrantAccentFromColor(best ?: palette.edgeColor);
 }
 
+static NSArray<NSString *> *buildUniqueTrackKeys(NSArray<SPTPlayerTrack *> *tracks) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:tracks.count];
+    NSMutableDictionary<NSString *, NSNumber *> *seen = [NSMutableDictionary dictionaryWithCapacity:tracks.count];
+    for (SPTPlayerTrack *t in tracks) {
+        NSString *base = trackToken(t);
+        NSNumber *cnt = seen[base];
+        NSUInteger n = cnt ? cnt.unsignedIntegerValue : 0;
+        seen[base] = @(n + 1);
+        [keys addObject:[NSString stringWithFormat:@"%@#%lu", base, (unsigned long)n]];
+    }
+    return keys;
+}
+
 #pragma mark - Queue Track Cell
 
 @interface SGRQueueTrackCell : UITableViewCell
@@ -184,6 +241,7 @@ static UIColor *pickPaletteAccent(SGRPalette *palette) {
 @property (nonatomic, readonly) UILabel *titleLabel;
 @property (nonatomic, readonly) UILabel *artistLabel;
 @property (nonatomic, readonly) UILabel *durationLabel;
+@property (nonatomic, readonly) UIImageView *reorderHandle;
 @property (nonatomic, copy) NSString *representedKey;
 @end
 
@@ -209,25 +267,44 @@ static UIColor *pickPaletteAccent(SGRPalette *palette) {
 
     _artistLabel = [UILabel new];
     _artistLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
-    _artistLabel.textColor = SGRSecondary();
+    _artistLabel.textColor = [UIColor colorWithWhite:1 alpha:0.68];
 
     _durationLabel = [UILabel new];
     _durationLabel.font = SGRMonospacedDigitsFont([UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular]);
-    _durationLabel.textColor = SGRTertiary();
+    _durationLabel.textColor = [UIColor colorWithWhite:1 alpha:0.52];
     _durationLabel.textAlignment = NSTextAlignmentRight;
 
-    for (UIView *v in @[_artView, _titleLabel, _artistLabel, _durationLabel]) [self.contentView addSubview:v];
-    self.showsReorderControl = YES;
+    _reorderHandle = [UIImageView new];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium];
+    _reorderHandle.image = [UIImage systemImageNamed:@"line.3.horizontal" withConfiguration:cfg];
+    _reorderHandle.tintColor = [UIColor colorWithWhite:1 alpha:0.38];
+    _reorderHandle.contentMode = UIViewContentModeCenter;
+    _reorderHandle.userInteractionEnabled = NO;
+    _reorderHandle.accessibilityLabel = @"Reorder";
+
+    for (UIView *v in @[_artView, _titleLabel, _artistLabel, _durationLabel, _reorderHandle]) [self.contentView addSubview:v];
+    self.showsReorderControl = NO;
     return self;
 }
 
 - (void)prepareForReuse {
     [super prepareForReuse];
     self.representedKey = nil;
+    self.alpha = 1.0;
     _artView.image = nil;
     _titleLabel.text = nil;
     _artistLabel.text = nil;
     _durationLabel.text = nil;
+}
+
+- (void)setEditing:(BOOL)editing animated:(BOOL)animated {
+    [super setEditing:editing animated:animated];
+    void (^apply)(void) = ^{
+        self->_reorderHandle.alpha = editing ? 0.0 : 1.0;
+    };
+    if (animated) [UIView animateWithDuration:0.18 animations:apply];
+    else apply();
+    [self setNeedsLayout];
 }
 
 - (void)layoutSubviews {
@@ -237,9 +314,14 @@ static UIColor *pickPaletteAccent(SGRPalette *palette) {
     CGFloat artSide = 44;
     _artView.frame = CGRectMake(pad, round((b.size.height - artSide) / 2.0), artSide, artSide);
 
-    CGFloat durW = 42;
     CGFloat rightEdge = b.size.width - pad;
-    _durationLabel.frame = CGRectMake(rightEdge - durW, round((b.size.height - 18) / 2.0), durW, 18);
+    CGFloat handleW = self.editing ? 0.0 : 22.0;
+    CGFloat handleGap = self.editing ? 0.0 : 8.0;
+    _reorderHandle.frame = CGRectMake(rightEdge - handleW, round((b.size.height - 26) / 2.0), handleW, 26);
+
+    CGFloat durW = 40;
+    CGFloat durRight = self.editing ? rightEdge : (CGRectGetMinX(_reorderHandle.frame) - handleGap);
+    _durationLabel.frame = CGRectMake(durRight - durW, round((b.size.height - 18) / 2.0), durW, 18);
 
     CGFloat textX = CGRectGetMaxX(_artView.frame) + 12;
     CGFloat textW = MAX(40, CGRectGetMinX(_durationLabel.frame) - textX - 8);
@@ -253,6 +335,8 @@ static UIColor *pickPaletteAccent(SGRPalette *palette) {
 @interface SGRQueuePillButton : UIButton
 @property (nonatomic) BOOL pillActive;
 @property (nonatomic, strong) UIColor *activeTint;
+- (void)setPillActive:(BOOL)pillActive activeTint:(UIColor *)activeTint animated:(BOOL)animated;
+- (void)refreshStyleAnimated:(BOOL)animated;
 @end
 
 @implementation SGRQueuePillButton {
@@ -296,24 +380,45 @@ static UIColor *pickPaletteAccent(SGRPalette *palette) {
 
 - (void)setPillActive:(BOOL)pillActive {
     _pillActive = pillActive;
-    [self refreshStyle];
+    [self refreshStyleAnimated:NO];
 }
 
 - (void)setActiveTint:(UIColor *)activeTint {
     _activeTint = activeTint;
-    [self refreshStyle];
+    [self refreshStyleAnimated:NO];
+}
+
+- (void)setPillActive:(BOOL)pillActive activeTint:(UIColor *)activeTint animated:(BOOL)animated {
+    _pillActive = pillActive;
+    _activeTint = activeTint;
+    [self refreshStyleAnimated:animated];
 }
 
 - (void)refreshStyle {
+    [self refreshStyleAnimated:NO];
+}
+
+- (void)refreshStyleAnimated:(BOOL)animated {
     UIColor *tint = _activeTint ?: UIColor.whiteColor;
-    if (_pillActive) {
-        self.backgroundColor = tint;
-        _iconView.tintColor = UIColor.blackColor;
-        _badgeLabel.textColor = UIColor.blackColor;
+    void (^apply)(void) = ^{
+        if (self->_pillActive) {
+            self.backgroundColor = tint;
+            self->_iconView.tintColor = UIColor.blackColor;
+            self->_badgeLabel.textColor = UIColor.blackColor;
+        } else {
+            self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
+            self->_iconView.tintColor = [UIColor colorWithWhite:1 alpha:0.92];
+            self->_badgeLabel.textColor = UIColor.whiteColor;
+        }
+    };
+    if (animated && self.window && !SGRReduceMotion()) {
+        [UIView animateWithDuration:0.30
+                              delay:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut
+                         animations:apply
+                         completion:nil];
     } else {
-        self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.13];
-        _iconView.tintColor = [UIColor colorWithWhite:1 alpha:0.90];
-        _badgeLabel.textColor = UIColor.whiteColor;
+        apply();
     }
 }
 
@@ -607,14 +712,16 @@ static SGRQueueObserver *sg_queueObserver;
 
 #pragma mark - Inline Queue View (Embedded Directly Inside Now Playing)
 
-@interface SGRInlineQueueView () <UITableViewDataSource, UITableViewDelegate, SGPlayerStateObserver>
+@interface SGRInlineQueueView () <UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate, SGPlayerStateObserver>
 @end
 
 @implementation SGRInlineQueueView {
     UIColor *_accentColor;
+    UIColor *_selectAccentColor;
     SGRQueuePillButton *_shufflePill;
     SGRQueuePillButton *_repeatPill;
     SGRQueuePillButton *_sleepPill;
+    UILabel *_queueTitle;
     UILabel *_queueSubtitle;
     UIButton *_selectButton;
     UIButton *_removeSelectedButton;
@@ -622,10 +729,19 @@ static SGRQueueObserver *sg_queueObserver;
     CAGradientLayer *_tableFadeMask;
     UITableView *_table;
     NSMutableArray<SPTPlayerTrack *> *_tracks;
+    NSArray<SPTPlayerTrack *> *_pendingTracks;
     NSString *_activeTrackURI;
     NSUInteger _paletteGen;
     BOOL _selecting;
     NSTimer *_sleepTick;
+
+    UILongPressGestureRecognizer *_reorderGesture;
+    UIView *_dragSnapshot;
+    NSIndexPath *_dragOriginPath;
+    NSIndexPath *_dragCurrentPath;
+    CGFloat _dragTouchOffsetY;
+    CADisplayLink *_dragScrollLink;
+    CGFloat _dragScrollVelocity;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -634,6 +750,7 @@ static SGRQueueObserver *sg_queueObserver;
     self.backgroundColor = UIColor.clearColor;
     _tracks = [NSMutableArray array];
     _accentColor = [UIColor colorWithWhite:1 alpha:0.90];
+    _selectAccentColor = [UIColor colorWithWhite:0.96 alpha:0.96];
 
     _shufflePill = [[SGRQueuePillButton alloc] initWithSymbol:@"shuffle" label:@"Shuffle"];
     _repeatPill = [[SGRQueuePillButton alloc] initWithSymbol:@"repeat" label:@"Repeat"];
@@ -643,16 +760,26 @@ static SGRQueueObserver *sg_queueObserver;
     [_sleepPill addTarget:self action:@selector(tapSleepTimer) forControlEvents:UIControlEventTouchUpInside];
     for (UIView *v in @[_shufflePill, _repeatPill, _sleepPill]) [self addSubview:v];
 
-    // Context subtitle + Select directly under the control pills (no redundant "Continue playing" heading).
+    // Chroma-style stacked two-line Queue header ("Continue playing" + "from <context name>").
+    _queueTitle = [UILabel new];
+    _queueTitle.text = @"Continue playing";
+    _queueTitle.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    _queueTitle.textColor = UIColor.whiteColor;
+    [self addSubview:_queueTitle];
+
     _queueSubtitle = [UILabel new];
-    _queueSubtitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    _queueSubtitle.textColor = SGRSecondary();
+    _queueSubtitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    _queueSubtitle.textColor = [UIColor colorWithWhite:1 alpha:0.65];
     [self addSubview:_queueSubtitle];
 
     _selectButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_selectButton setTitle:@"Select" forState:UIControlStateNormal];
     _selectButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    [_selectButton setTitleColor:[UIColor colorWithWhite:1 alpha:0.90] forState:UIControlStateNormal];
+    _selectButton.titleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+    _selectButton.titleLabel.layer.shadowOpacity = 0.35f;
+    _selectButton.titleLabel.layer.shadowRadius = 2.0f;
+    _selectButton.titleLabel.layer.shadowOffset = CGSizeMake(0, 1);
+    [_selectButton setTitleColor:_selectAccentColor forState:UIControlStateNormal];
     [_selectButton addTarget:self action:@selector(toggleSelectMode) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_selectButton];
 
@@ -681,7 +808,7 @@ static SGRQueueObserver *sg_queueObserver;
 
     _table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     _table.backgroundColor = UIColor.clearColor;
-    _table.separatorColor = [UIColor colorWithWhite:1 alpha:0.10];
+    _table.separatorColor = [UIColor colorWithWhite:1 alpha:0.12];
     _table.separatorInset = UIEdgeInsetsMake(0, 76, 0, 20);
     _table.rowHeight = 58;
     _table.showsVerticalScrollIndicator = NO;
@@ -691,6 +818,12 @@ static SGRQueueObserver *sg_queueObserver;
     _table.delegate = self;
     [_table registerClass:SGRQueueTrackCell.class forCellReuseIdentifier:@"track"];
     [_tableWrap addSubview:_table];
+
+    _reorderGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleReorderGesture:)];
+    _reorderGesture.minimumPressDuration = 0.06;
+    _reorderGesture.allowableMovement = 24.0;
+    _reorderGesture.delegate = self;
+    [_table addGestureRecognizer:_reorderGesture];
 
     SGAddPlayerStateObserver(self);
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -706,6 +839,8 @@ static SGRQueueObserver *sg_queueObserver;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_sleepTick invalidate];
     _sleepTick = nil;
+    [_dragScrollLink invalidate];
+    _dragScrollLink = nil;
 }
 
 - (void)didMoveToWindow {
@@ -742,15 +877,18 @@ static SGRQueueObserver *sg_queueObserver;
         pills[i].frame = CGRectMake(pad + i * (pillW + pillGap), pillY, pillW, pillH);
     }
 
-    // Compact context row ("from <Context>" + Select) directly below the pills.
+    // Stacked two-line header ("Continue playing" + "from <context>") with right-aligned Select.
     CGFloat qY = pillY + pillH + 12;
+    CGFloat headerH = 38;
     CGFloat selW = 58;
-    _selectButton.frame = CGRectMake(b.size.width - pad - selW, qY, selW, 26);
-    _removeSelectedButton.frame = CGRectMake(CGRectGetMinX(_selectButton.frame) - 8 - 72, qY, 72, 26);
+    CGFloat btnY = qY + round((headerH - 26) / 2.0);
+    _selectButton.frame = CGRectMake(b.size.width - pad - selW, btnY, selW, 26);
+    _removeSelectedButton.frame = CGRectMake(CGRectGetMinX(_selectButton.frame) - 8 - 72, btnY, 72, 26);
     CGFloat qTextW = (_selecting ? CGRectGetMinX(_removeSelectedButton.frame) : CGRectGetMinX(_selectButton.frame)) - pad - 8;
-    _queueSubtitle.frame = CGRectMake(pad, qY + 3, MAX(80, qTextW), 20);
+    _queueTitle.frame = CGRectMake(pad, qY, MAX(80, qTextW), 21);
+    _queueSubtitle.frame = CGRectMake(pad, qY + 21, MAX(80, qTextW), 17);
 
-    CGFloat listY = qY + 32;
+    CGFloat listY = qY + headerH + 6;
     _tableWrap.frame = CGRectMake(0, listY, b.size.width, MAX(40, b.size.height - listY));
     _table.frame = _tableWrap.bounds;
     [CATransaction begin];
@@ -785,6 +923,71 @@ static SGRQueueObserver *sg_queueObserver;
     [self syncFromState:SGPlayerState()];
 }
 
+- (void)applyTracks:(NSArray<SPTPlayerTrack *> *)next animated:(BOOL)animated {
+    if (!next) return;
+    if (_dragSnapshot) {
+        _pendingTracks = [next copy];
+        return;
+    }
+    NSArray<NSString *> *oldKeys = buildUniqueTrackKeys(_tracks);
+    NSArray<NSString *> *newKeys = buildUniqueTrackKeys(next);
+    if ([oldKeys isEqualToArray:newKeys]) return;
+
+    if (!animated || !self.window || SGRReduceMotion() || oldKeys.count == 0 || newKeys.count == 0) {
+        _tracks = [next mutableCopy];
+        [_table reloadData];
+        return;
+    }
+
+    NSSet<NSString *> *oldSet = [NSSet setWithArray:oldKeys];
+    NSSet<NSString *> *newSet = [NSSet setWithArray:newKeys];
+
+    NSMutableArray<NSIndexPath *> *deletes = [NSMutableArray array];
+    NSMutableArray<NSIndexPath *> *inserts = [NSMutableArray array];
+    NSMutableArray<NSString *> *survivingOld = [NSMutableArray array];
+    NSMutableArray<NSString *> *survivingNew = [NSMutableArray array];
+
+    for (NSUInteger i = 0; i < oldKeys.count; i++) {
+        NSString *k = oldKeys[i];
+        if (![newSet containsObject:k]) [deletes addObject:[NSIndexPath indexPathForRow:(NSInteger)i inSection:0]];
+        else [survivingOld addObject:k];
+    }
+    for (NSUInteger i = 0; i < newKeys.count; i++) {
+        NSString *k = newKeys[i];
+        if (![oldSet containsObject:k]) [inserts addObject:[NSIndexPath indexPathForRow:(NSInteger)i inSection:0]];
+        else [survivingNew addObject:k];
+    }
+
+    // If nearly the entire list changed (e.g. jumped to a different album/playlist), fade cleanly.
+    NSUInteger maxCount = MAX(oldKeys.count, newKeys.count);
+    if (survivingNew.count * 4 < maxCount) {
+        _tracks = [next mutableCopy];
+        [_table reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationFade];
+        return;
+    }
+
+    // When surviving rows keep their relative order (normal track skips, Play Next, removals),
+    // delete+insert makes every surviving row glide upward/downward cleanly in performBatchUpdates.
+    // When relative order changed (e.g., Shuffle toggled or remote reorder), fade the section smoothly
+    // so UIKit never throws an inconsistent batch move exception.
+    if (![survivingOld isEqualToArray:survivingNew] ||
+        oldKeys.count - deletes.count + inserts.count != next.count) {
+        _tracks = [next mutableCopy];
+        [_table reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationFade];
+        return;
+    }
+
+    _tracks = [next mutableCopy];
+    @try {
+        [_table performBatchUpdates:^{
+            if (deletes.count) [self->_table deleteRowsAtIndexPaths:deletes withRowAnimation:UITableViewRowAnimationFade];
+            if (inserts.count) [self->_table insertRowsAtIndexPaths:inserts withRowAnimation:UITableViewRowAnimationFade];
+        } completion:nil];
+    } @catch (__unused NSException *e) {
+        [_table reloadData];
+    }
+}
+
 - (void)syncFromState:(SPTPlayerState *)state {
     if (!state) return;
     UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
@@ -798,14 +1001,35 @@ static SGRQueueObserver *sg_queueObserver;
             __strong typeof(self) strong = weakSelf;
             if (!strong || !palette || strong->_paletteGen != gen) return;
             strong->_accentColor = pickPaletteAccent(palette);
-            [strong refreshPills];
+            strong->_selectAccentColor = legibleSelectAccentFromColor(strong->_accentColor);
+            [strong refreshPillsAnimated:YES];
         }];
     }
-    _queueSubtitle.text = contextSubtitleForState(state);
+
+    NSString *nextSub = contextSubtitleForState(state);
+    if (![_queueSubtitle.text isEqualToString:nextSub]) {
+        if (self.window && !SGRReduceMotion() && _queueSubtitle.text.length) {
+            [UIView transitionWithView:_queueSubtitle duration:0.26 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
+                self->_queueSubtitle.text = nextSub;
+            } completion:nil];
+        } else {
+            _queueSubtitle.text = nextSub;
+        }
+    }
 
     BOOL trackChanged = curURI.length && ![curURI isEqualToString:_activeTrackURI];
     if (trackChanged) {
         _activeTrackURI = [curURI copy];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(self) strong = weakSelf;
+            SPTPlayerState *live = SGPlayerState();
+            if (!strong || !live) return;
+            NSString *refreshed = contextSubtitleForState(live);
+            if (refreshed.length && ![strong->_queueSubtitle.text isEqualToString:refreshed]) {
+                strong->_queueSubtitle.text = refreshed;
+            }
+        });
     }
 
     NSArray<SPTPlayerTrack *> *stateFuture = extractTracksFromCollection([state respondsToSelector:@selector(future)] ? state.future : nil);
@@ -814,31 +1038,38 @@ static SGRQueueObserver *sg_queueObserver;
 
     // Never overwrite an expanded active queue (> 2 items) with a capped 2-item heartbeat.
     if (!trackChanged && !haveExpanded && _tracks.count > source.count && source.count <= 2) {
-        [self refreshPills];
+        [self refreshPillsAnimated:NO];
         return;
     }
 
-    _tracks = [source mutableCopy];
-    [_table reloadData];
-    [self refreshPills];
+    [self applyTracks:source animated:YES];
+    [self refreshPillsAnimated:trackChanged];
 }
 
 - (void)refreshPills {
+    [self refreshPillsAnimated:NO];
+}
+
+- (void)refreshPillsAnimated:(BOOL)animated {
     SPTPlayerState *state = SGPlayerState();
     SPTPlayerOptions *opts = [state respondsToSelector:@selector(options)] ? state.options : nil;
     BOOL shuffling = [opts respondsToSelector:@selector(shufflingContext)] && opts.shufflingContext;
     BOOL repCtx = [opts respondsToSelector:@selector(repeatingContext)] && opts.repeatingContext;
     BOOL repTrk = [opts respondsToSelector:@selector(repeatingTrack)] && opts.repeatingTrack;
 
-    for (SGRQueuePillButton *p in @[_shufflePill, _repeatPill, _sleepPill]) {
-        p.activeTint = _accentColor;
-    }
-    [_selectButton setTitleColor:_accentColor ?: [UIColor colorWithWhite:1 alpha:0.90] forState:UIControlStateNormal];
-    _shufflePill.pillActive = shuffling;
+    UIColor *selColor = _selectAccentColor ?: [UIColor colorWithWhite:0.96 alpha:0.96];
+    [_shufflePill setPillActive:shuffling activeTint:_accentColor animated:animated];
     [_repeatPill setSymbol:repTrk ? @"repeat.1" : @"repeat"];
-    _repeatPill.pillActive = repCtx || repTrk;
-    _sleepPill.pillActive = SGRSleepTimerActive();
+    [_repeatPill setPillActive:(repCtx || repTrk) activeTint:_accentColor animated:animated];
+    [_sleepPill setPillActive:SGRSleepTimerActive() activeTint:_accentColor animated:animated];
     [_sleepPill setBadgeText:SGRSleepTimerActive() ? (sg_sleepEndOfTrack ? @"End" : SGRSleepTimerSummary()) : nil];
+    if (animated && self.window && !SGRReduceMotion()) {
+        [UIView transitionWithView:_selectButton duration:0.30 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction animations:^{
+            [self->_selectButton setTitleColor:selColor forState:UIControlStateNormal];
+        } completion:nil];
+    } else {
+        [_selectButton setTitleColor:selColor forState:UIControlStateNormal];
+    }
     [self updateSleepTicker];
 }
 
@@ -1017,6 +1248,176 @@ static SGRQueueObserver *sg_queueObserver;
     SPTPlayerTrack *after = (to.row > 0 && (NSUInteger)(to.row - 1) < _tracks.count) ? _tracks[(NSUInteger)(to.row - 1)] : nil;
     sg_bestFutureTracks = [_tracks copy];
     commitQueueReorder(t, (NSUInteger)to.row, after);
+}
+
+#pragma mark - Handle-gated Drag-to-Reorder
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    if (gesture != _reorderGesture) return YES;
+    if (_selecting) return NO;
+    CGPoint pt = [gesture locationInView:_table];
+    NSIndexPath *path = [_table indexPathForRowAtPoint:pt];
+    if (!path || path.row < 0 || (NSUInteger)path.row >= _tracks.count) return NO;
+    UITableViewCell *cell = [_table cellForRowAtIndexPath:path];
+    if (!cell) return NO;
+    CGPoint inCell = [gesture locationInView:cell.contentView];
+    // Restrict drag activation strictly to the trailing 3-bar grabber hit zone.
+    return inCell.x >= cell.contentView.bounds.size.width - 54.0;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    if (gesture == _reorderGesture || other == _reorderGesture) return NO;
+    return NO;
+}
+
+- (UIView *)snapshotForCell:(UITableViewCell *)cell {
+    UIView *container = [[UIView alloc] initWithFrame:cell.frame];
+    container.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.86];
+    container.layer.cornerRadius = 12;
+    container.layer.cornerCurve = kCACornerCurveContinuous;
+    container.layer.shadowColor = UIColor.blackColor.CGColor;
+    container.layer.shadowOpacity = 0.45f;
+    container.layer.shadowRadius = 14.0f;
+    container.layer.shadowOffset = CGSizeMake(0, 6);
+    container.userInteractionEnabled = NO;
+
+    UIView *snap = [cell snapshotViewAfterScreenUpdates:NO];
+    if (snap) {
+        snap.frame = container.bounds;
+        snap.layer.cornerRadius = 12;
+        snap.layer.cornerCurve = kCACornerCurveContinuous;
+        snap.clipsToBounds = YES;
+        [container addSubview:snap];
+    }
+    return container;
+}
+
+- (void)startDragAutoScroll {
+    if (_dragScrollLink) return;
+    _dragScrollLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tickDragAutoScroll)];
+    [_dragScrollLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopDragAutoScroll {
+    [_dragScrollLink invalidate];
+    _dragScrollLink = nil;
+    _dragScrollVelocity = 0.0;
+}
+
+- (void)tickDragAutoScroll {
+    if (!_dragSnapshot || fabs(_dragScrollVelocity) < 0.25) return;
+    CGPoint off = _table.contentOffset;
+    CGFloat minY = -_table.adjustedContentInset.top;
+    CGFloat maxY = MAX(minY, _table.contentSize.height - _table.bounds.size.height + _table.adjustedContentInset.bottom);
+    CGFloat nextY = MAX(minY, MIN(maxY, off.y + _dragScrollVelocity));
+    if (fabs(nextY - off.y) < 0.1) return;
+    off.y = nextY;
+    _table.contentOffset = off;
+    CGPoint loc = [_reorderGesture locationInView:_table];
+    [self updateDragPosition:loc];
+}
+
+- (void)updateDragPosition:(CGPoint)loc {
+    if (!_dragSnapshot || !_dragCurrentPath) return;
+    CGFloat midY = loc.y - _dragTouchOffsetY;
+    CGPoint center = _dragSnapshot.center;
+    center.y = midY;
+    _dragSnapshot.center = center;
+
+    CGPoint probe = CGPointMake(CGRectGetMidX(_table.bounds), MAX(4.0, MIN(_table.contentSize.height - 4.0, midY)));
+    NSIndexPath *hover = [_table indexPathForRowAtPoint:probe];
+    if (hover && hover.row >= 0 && (NSUInteger)hover.row < _tracks.count && ![hover isEqual:_dragCurrentPath]) {
+        SPTPlayerTrack *moved = _tracks[(NSUInteger)_dragCurrentPath.row];
+        [_tracks removeObjectAtIndex:(NSUInteger)_dragCurrentPath.row];
+        [_tracks insertObject:moved atIndex:(NSUInteger)hover.row];
+        [_table moveRowAtIndexPath:_dragCurrentPath toIndexPath:hover];
+        _dragCurrentPath = hover;
+        UITableViewCell *movedCell = [_table cellForRowAtIndexPath:hover];
+        if (movedCell) movedCell.alpha = 0.0;
+        SGPlayFeedback(SGFeedbackToggle);
+    }
+
+    // Compute smooth edge auto-scroll velocity inside the visible table bounds.
+    CGPoint inWrap = [_table convertPoint:loc toView:_tableWrap];
+    CGFloat h = _tableWrap.bounds.size.height;
+    CGFloat edge = 48.0;
+    if (inWrap.y < edge) {
+        _dragScrollVelocity = -((edge - MAX(0, inWrap.y)) / edge) * 9.0;
+    } else if (inWrap.y > h - edge) {
+        _dragScrollVelocity = ((MIN(h, inWrap.y) - (h - edge)) / edge) * 9.0;
+    } else {
+        _dragScrollVelocity = 0.0;
+    }
+}
+
+- (void)handleReorderGesture:(UILongPressGestureRecognizer *)gesture {
+    CGPoint loc = [gesture locationInView:_table];
+    switch (gesture.state) {
+        case UIGestureRecognizerStateBegan: {
+            NSIndexPath *path = [_table indexPathForRowAtPoint:loc];
+            if (!path || path.row < 0 || (NSUInteger)path.row >= _tracks.count) return;
+            UITableViewCell *cell = [_table cellForRowAtIndexPath:path];
+            if (!cell) return;
+
+            _dragOriginPath = path;
+            _dragCurrentPath = path;
+            _dragTouchOffsetY = loc.y - cell.center.y;
+            _dragSnapshot = [self snapshotForCell:cell];
+            [_table addSubview:_dragSnapshot];
+            cell.alpha = 0.0;
+            [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                self->_dragSnapshot.transform = CGAffineTransformMakeScale(1.03, 1.03);
+            } completion:nil];
+            [self startDragAutoScroll];
+            SGPlayFeedback(SGFeedbackToggle);
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            [self updateDragPosition:loc];
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed: {
+            [self stopDragAutoScroll];
+            NSIndexPath *origin = _dragOriginPath;
+            NSIndexPath *dest = _dragCurrentPath;
+            UIView *snap = _dragSnapshot;
+            _dragOriginPath = nil;
+            _dragCurrentPath = nil;
+            _dragSnapshot = nil;
+
+            UITableViewCell *destCell = dest ? [_table cellForRowAtIndexPath:dest] : nil;
+            CGRect targetFrame = destCell ? destCell.frame : (dest ? [_table rectForRowAtIndexPath:dest] : snap.frame);
+
+            [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                snap.transform = CGAffineTransformIdentity;
+                snap.center = CGPointMake(CGRectGetMidX(targetFrame), CGRectGetMidY(targetFrame));
+                snap.alpha = 0.92;
+            } completion:^(__unused BOOL finished) {
+                destCell.alpha = 1.0;
+                [snap removeFromSuperview];
+                // Ensure no cell stays stuck invisible if recycled mid-animation.
+                for (UITableViewCell *vis in self->_table.visibleCells) vis.alpha = 1.0;
+            }];
+
+            if (origin && dest && origin.row != dest.row && dest.row >= 0 && (NSUInteger)dest.row < _tracks.count) {
+                SPTPlayerTrack *moved = _tracks[(NSUInteger)dest.row];
+                SPTPlayerTrack *after = (dest.row > 0 && (NSUInteger)(dest.row - 1) < _tracks.count) ? _tracks[(NSUInteger)(dest.row - 1)] : nil;
+                sg_bestFutureTracks = [_tracks copy];
+                commitQueueReorder(moved, (NSUInteger)dest.row, after);
+            }
+
+            if (_pendingTracks) {
+                NSArray<SPTPlayerTrack *> *queued = _pendingTracks;
+                _pendingTracks = nil;
+                [self applyTracks:queued animated:YES];
+            }
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 @end

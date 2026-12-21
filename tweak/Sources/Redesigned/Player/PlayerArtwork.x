@@ -140,11 +140,41 @@ static void scaleEveryCover(BOOL animated) {
     else apply();
 }
 
+static void alignCoverMargin(UIView *tilt) {
+    if (!tilt || SGRCurrentArtworkLayout() != SGRArtworkLayoutSmall || SGRPlayerIsTransitioning()) return;
+    UIView *band = nil;
+    UIView *wrapper = nil;
+    for (UIView *v = tilt.superview; v; v = v.superview) {
+        if (v.superview && v.superview.bounds.size.width >= 300 && v.bounds.size.width < v.superview.bounds.size.width - 1.0) {
+            wrapper = v;
+            band = v.superview;
+            break;
+        }
+        if (v.bounds.size.width >= 360 && !wrapper) break;
+    }
+    if (!wrapper || !band) return;
+    CGFloat want = SGRPlayerEdgeMargin;
+    BOOL changed = NO;
+    for (NSLayoutConstraint *c in band.constraints) {
+        if (c.firstItem == wrapper && (c.firstAttribute == NSLayoutAttributeLeading || c.firstAttribute == NSLayoutAttributeLeft)) {
+            if (fabs(c.constant - want) > 0.5) { c.constant = want; changed = YES; }
+        } else if (c.secondItem == wrapper && (c.secondAttribute == NSLayoutAttributeLeading || c.secondAttribute == NSLayoutAttributeLeft)) {
+            if (fabs(c.constant + want) > 0.5) { c.constant = -want; changed = YES; }
+        } else if (c.firstItem == wrapper && (c.firstAttribute == NSLayoutAttributeTrailing || c.firstAttribute == NSLayoutAttributeRight)) {
+            if (fabs(c.constant + want) > 0.5) { c.constant = -want; changed = YES; }
+        } else if (c.secondItem == wrapper && (c.secondAttribute == NSLayoutAttributeTrailing || c.secondAttribute == NSLayoutAttributeRight)) {
+            if (fabs(c.constant - want) > 0.5) { c.constant = want; changed = YES; }
+        }
+    }
+    if (changed) [band layoutIfNeeded];
+}
+
 %hook _TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView
 - (void)layoutSubviews {
     %orig;
     UIView *tilt = (UIView *)self;
     if (tilt.bounds.size.width < kCoverMinWidth || !inCoverCell(tilt)) return;
+    alignCoverMargin(tilt);
     UIView *cover = coverIn(tilt);
     if (!cover) return;
     [sg_tilts addObject:tilt];

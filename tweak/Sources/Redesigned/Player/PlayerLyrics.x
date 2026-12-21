@@ -35,7 +35,7 @@
 
 static const CGFloat kThumbSide = 66;          // Apple Music lyrics header artwork proportions
 static const CGFloat kThumbCorner = 12;        // proportional continuous corner radius at 66x66
-static const CGFloat kTitleLeading = 18;       // standard 18pt left margin when inline lyrics/artwork are off
+static const CGFloat kTitleLeading = SGRPlayerEdgeMargin; // shared 18pt left margin
 static const CGFloat kThumbTop = 6;            // comfortable spacing under the top area
 static const CGFloat kLyricsTop = 26;          // generous breathing room between header and scrolling lyrics
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
@@ -54,7 +54,7 @@ typedef NS_ENUM(NSInteger, SGRPlayerOverlayMode) {
     SGRPlayerOverlayQueue = 2,
 };
 
-static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey;
+static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey, kQueueScrimKey;
 static SGRPlayerOverlayMode sg_mode;
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
 static __weak UIView *sg_host;              // SPTNowPlayingView
@@ -161,6 +161,66 @@ static SGRPlayerLyricsOverlay *overlayIn(UIView *host) {
     // Spotify keeps between the two (01.txt:72) would be free to draw over the lines.
     if (overlay.superview != host) [host addSubview:overlay];
     return overlay;
+}
+
+// Smooth full-screen adaptive dark vertical gradient scrim mounted behind the overlay when Queue is
+// open so white titles, durations, pills, and Select stay crisply legible on bright album artwork.
+static CAGradientLayer *queueScrimIn(UIView *host) {
+    CAGradientLayer *scrim = objc_getAssociatedObject(host, &kQueueScrimKey);
+    if (!scrim) {
+        scrim = [CAGradientLayer layer];
+        scrim.colors = @[
+            (id)[UIColor colorWithWhite:0.0 alpha:0.38].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.54].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.68].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.78].CGColor,
+        ];
+        scrim.locations = @[@0.0, @0.22, @0.65, @1.0];
+        scrim.startPoint = CGPointMake(0.5, 0.0);
+        scrim.endPoint = CGPointMake(0.5, 1.0);
+        scrim.opacity = 0.0f;
+        scrim.actions = @{@"bounds": NSNull.null, @"position": NSNull.null};
+        objc_setAssociatedObject(host, &kQueueScrimKey, scrim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return scrim;
+}
+
+static void syncQueueScrim(UIView *host, BOOL show, BOOL animated) {
+    if (!host) return;
+    CAGradientLayer *scrim = queueScrimIn(host);
+    SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
+    if (show && scrim.superlayer != host.layer) {
+        if (overlay && overlay.superview == host) [host.layer insertSublayer:scrim below:overlay.layer];
+        else [host.layer addSublayer:scrim];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    scrim.frame = host.bounds;
+    [CATransaction commit];
+
+    float target = show ? 1.0f : 0.0f;
+    if (fabsf(scrim.opacity - target) < 0.005f) {
+        if (!show && scrim.superlayer) [scrim removeFromSuperlayer];
+        return;
+    }
+    if (animated && !SGRReduceMotion()) {
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:show ? 0.30 : 0.22];
+        [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
+        if (!show) {
+            [CATransaction setCompletionBlock:^{
+                if (sg_mode != SGRPlayerOverlayQueue && scrim.superlayer) [scrim removeFromSuperlayer];
+            }];
+        }
+        scrim.opacity = target;
+        [CATransaction commit];
+    } else {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        scrim.opacity = target;
+        [CATransaction commit];
+        if (!show && scrim.superlayer) [scrim removeFromSuperlayer];
+    }
 }
 
 #pragma mark - the measurements
@@ -302,7 +362,8 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
 
     sg_mode = targetMode;
     SGRPlayerLyricsChanged();
-    [SGRPlayerField() setLyricsReadabilityActive:(targetMode == SGRPlayerOverlayLyrics) animated:animated];
+    [SGRPlayerField() setLyricsReadabilityActive:(targetMode == SGRPlayerOverlayLyrics || targetMode == SGRPlayerOverlayQueue) animated:animated];
+    syncQueueScrim(host, targetMode == SGRPlayerOverlayQueue, animated);
 
     SGRPlayerLyricsOverlay *overlay = overlayIn(host);
     place(overlay, host, l);
@@ -432,7 +493,10 @@ static void replace(void) {
     overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
     syncThumbPlate(overlay, l, YES);
     if (sg_mode == SGRPlayerOverlayLyrics) overlay.lyrics.frame = overlay.stage.bounds;
-    else if (sg_mode == SGRPlayerOverlayQueue) overlay.queueView.frame = overlay.stage.bounds;
+    else if (sg_mode == SGRPlayerOverlayQueue) {
+        overlay.queueView.frame = overlay.stage.bounds;
+        syncQueueScrim(host, YES, NO);
+    }
     SGRPlayerCoverList().alpha = 0;
 }
 
@@ -569,7 +633,17 @@ static SGRPlayerLyricsWatcher *sg_watcher;
     [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         if (!isAnyOverlayOpen()) return;
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
-        overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL);
+        UIImage *img = SGRNowPlayingArtwork(NULL, NULL);
+        if (!img || !overlay.cover) return;
+        if (!SGRReduceMotion() && overlay.cover.window) {
+            [UIView transitionWithView:overlay.cover
+                              duration:0.32
+                               options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                            animations:^{ overlay.cover.image = img; }
+                            completion:nil];
+        } else {
+            overlay.cover.image = img;
+        }
     }];
     SGRequireClasses(@[
         @"_TtC19NowPlaying_ViewImpl24NowPlayingViewController",

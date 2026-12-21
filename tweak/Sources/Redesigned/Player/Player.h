@@ -76,10 +76,15 @@ void SGRPlayerResetMarquee(UIView *element, BOOL paused);
 void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPaused);
 // Authoritative Auto Layout pass for the Now Playing title/artist + trailing action buttons (+/✓, ⋯)
 // in both normal cover-art mode (18pt leading) and inline lyrics/queue mode (88pt leading).
+// Shared horizontal edge margin pinning artwork, title/artist, scrub bar track, and elapsed timer.
+static const CGFloat SGRPlayerEdgeMargin = 18.0;
+
 void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen);
 void SGRPlayerRefreshHeaderLayout(void);
 void SGRPlayerRefreshControlsLayout(void);
 void SGRPlayerRefreshFooterTint(void);
+// Reads Spotify's real playback context name (playlist/album/artist) from the hidden header unit.
+NSString *SGRPlayerNativeContextTitle(void);
 
 // Configurable quick-action buttons shown in the Now Playing header row (live-applied).
 #define SGRKeyPlayerHeaderShowAdd    @"spotifyglass.redesign.player.header.showAdd"
