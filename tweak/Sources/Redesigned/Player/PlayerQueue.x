@@ -221,6 +221,8 @@ static UIColor *pickPaletteAccent(SGRPalette *palette) {
     return vibrantAccentFromColor(best ?: palette.edgeColor);
 }
 
+static NSString *trackToken(SPTPlayerTrack *track);
+
 static NSArray<NSString *> *buildUniqueTrackKeys(NSArray<SPTPlayerTrack *> *tracks) {
     NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:tracks.count];
     NSMutableDictionary<NSString *, NSNumber *> *seen = [NSMutableDictionary dictionaryWithCapacity:tracks.count];
