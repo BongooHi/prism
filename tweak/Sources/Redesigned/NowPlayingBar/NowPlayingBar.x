@@ -119,7 +119,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _artworkView = [UIImageView new];
     _artworkView.contentMode = UIViewContentModeScaleAspectFill;
     _artworkView.clipsToBounds = YES;
-    _artworkView.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
+    _artworkView.backgroundColor = UIColor.clearColor;
     _artworkView.userInteractionEnabled = NO;
     [_glassView.contentView addSubview:_artworkView];
 

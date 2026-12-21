@@ -1024,10 +1024,27 @@ private enum SpicySyllableSplitter {
     }
 
     private static func splitGroup(_ group: SGSpicyVocalGroup) -> SGSpicyVocalGroup {
+        let src = group.syllables
         var expanded: [SGSpicySyllable] = []
-        expanded.reserveCapacity(group.syllables.count * 2)
-        for syl in group.syllables {
-            expanded.append(contentsOf: splitSyllable(syl))
+        expanded.reserveCapacity(src.count * 2)
+        for (i, syl) in src.enumerated() {
+            // Infer positive word duration when a word-synced source omits endTimeMs (0 or == start).
+            let effectiveSyl: SGSpicySyllable
+            if syl.endTimeMs <= syl.startTimeMs {
+                let nextStart = (i + 1 < src.count) ? src[i + 1].startTimeMs : group.endTimeMs
+                let inferredEnd = max(syl.startTimeMs, max(nextStart, group.endTimeMs > syl.startTimeMs ? syl.startTimeMs + 160 : syl.startTimeMs))
+                effectiveSyl = SGSpicySyllable(
+                    text: syl.text,
+                    startTimeMs: syl.startTimeMs,
+                    endTimeMs: inferredEnd,
+                    isPartOfWord: syl.isPartOfWord,
+                    joinedToPrevious: syl.joinedToPrevious,
+                    romanizedText: syl.romanizedText
+                )
+            } else {
+                effectiveSyl = syl
+            }
+            expanded.append(contentsOf: splitSyllable(effectiveSyl))
         }
         return SGSpicyVocalGroup(
             syllables: expanded,

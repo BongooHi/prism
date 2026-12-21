@@ -344,7 +344,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     if (backdropCls && [layer isKindOfClass:backdropCls] && [filterCls respondsToSelector:filterSel]) {
         id blur = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, filterSel, @"gaussianBlur");
         if (blur) {
-            [blur setValue:@15.0 forKey:@"inputRadius"];
+            [blur setValue:@32.0 forKey:@"inputRadius"];
             [blur setValue:@YES forKey:@"inputNormalizeEdges"];
             layer.filters = @[blur];
         }
@@ -413,11 +413,12 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     _bottomBlurMask.frame = _bottomBlur.bounds;
     _bottomBlurMask.colors = @[
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.28].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.72].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.18].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.58].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.90].CGColor,
         (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
     ];
-    _bottomBlurMask.locations = @[@0.0, @0.30, @0.68, @1.0];
+    _bottomBlurMask.locations = @[@0.0, @0.25, @0.55, @0.80, @1.0];
     _bottomBlur.layer.mask = _bottomBlurMask;
     [self addSubview:_bottomBlur];
 
@@ -441,11 +442,13 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     [_leftTabBar addGestureRecognizer:_homeHold];
     [self addSubview:_leftTabBar];
 
-    // 3) Compact left interactive native iOS 26 Liquid Glass circle (shown only when contracted).
+    // 3) Compact left interactive native iOS 26 Liquid Glass circle (shown only when contracted;
+    // kept hidden while expanded so two live UIGlassEffect views never stack or refract each other).
     CGRect initCompactBounds = CGRectMake(0, 0, kAppleCompactH, kAppleCompactH);
     _compactLeftCircle = [[UIView alloc] initWithFrame:initCompactBounds];
     _compactLeftCircle.clipsToBounds = NO;
-    _compactLeftCircle.alpha = 0.0;
+    _compactLeftCircle.hidden = YES;
+    _compactLeftCircle.alpha = 1.0;
     _compactLeftCircle.userInteractionEnabled = NO;
     [self addSubview:_compactLeftCircle];
 
@@ -749,19 +752,23 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     CGRect b = self.bounds;
     if (b.size.width < 1 || b.size.height < 1) return;
 
-    static const CGFloat kCompactTop = -36.0;
-    static const CGFloat kMiniFeatherTop = 44.0;
+    // Extend the clear color-neutral progressive blur generously upward (~168pt from the bottom)
+    // so scrolling artwork and text begin softening well above the expanded mini player.
+    static const CGFloat kMinBackdropH = 168.0;
+    static const CGFloat kMiniFeatherTop = 52.0;
 
+    CGFloat minTop = floor(b.size.height - kMinBackdropH);
     CGRect miniRect = SGRNowPlayingCardFrameIn(self, NULL);
     BOOL hasMini = !CGRectIsNull(miniRect) && miniRect.size.height > 10.0;
     if (!collapsed && hasMini && miniRect.origin.y < 0.0) {
-        _restingBackdropTop = MIN(kCompactTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
+        _restingBackdropTop = MIN(minTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
     } else if (!hasMini) {
-        _restingBackdropTop = kCompactTop;
+        _restingBackdropTop = minTop;
+    } else {
+        _restingBackdropTop = MIN(_restingBackdropTop, minTop);
     }
 
-    CGFloat expandedTop = MIN(kCompactTop, _restingBackdropTop);
-    CGFloat topY = collapsed ? kCompactTop : expandedTop;
+    CGFloat topY = collapsed ? floor(b.size.height - 132.0) : MIN(minTop, _restingBackdropTop);
     CGFloat blurH = MAX(1.0, b.size.height - topY);
 
     CGRect blurFrame = CGRectMake(0, topY, b.size.width, blurH);
@@ -821,12 +828,11 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     CGFloat expMargin = (platter.origin.x >= 10.0 && platter.origin.x <= 34.0) ? round(platter.origin.x) : kAppleFallbackMargin;
     CGFloat cmpY = round(expY + (expSide - kAppleCompactH) / 2.0);
 
-    // 2) Native iOS 26 minimize-on-scroll (pure frames & alphas, zero scaling transforms).
+    // 2) Never stack two live UIGlassEffect views on top of each other (avoids cloudy refraction
+    // distortion). Only the single active left pill is visible at any instant; frame glides cleanly.
     _compactLeftCircle.transform = CGAffineTransformIdentity;
-    _compactLeftCircle.hidden = NO;
     CGRect compactFrame = CGRectMake(kAppleCompactMargin, cmpY, kAppleCompactH, kAppleCompactH);
     if (!CGRectEqualToRect(_compactLeftCircle.frame, compactFrame)) _compactLeftCircle.frame = compactFrame;
-    _compactLeftGlass.hidden = NO;
     _compactLeftGlass.alpha = 1.0;
     _compactLeftGlass.contentView.clipsToBounds = YES;
     _compactLeftGlass.frame = _compactLeftCircle.bounds;
@@ -834,23 +840,23 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     _compactLeftIcon.frame = CGRectMake(round((kAppleCompactH - 22.0) / 2.0), round((kAppleCompactH - 22.0) / 2.0), 22.0, 22.0);
 
     if (collapsed) {
-        CGFloat slideX = kAppleCompactMargin - platter.origin.x;
-        _leftTabBar.hidden = NO;
-        _leftTabBar.frame = CGRectMake(slideX, cmpY - expY, targetBarW, h);
+        _leftTabBar.hidden = YES;
         _leftTabBar.alpha = 0.0;
         _leftTabBar.userInteractionEnabled = NO;
 
+        _compactLeftCircle.hidden = NO;
         _compactLeftCircle.alpha = 1.0;
         _compactLeftCircle.userInteractionEnabled = YES;
     } else {
+        _compactLeftCircle.hidden = YES;
+        _compactLeftCircle.alpha = 0.0;
+        _compactLeftCircle.userInteractionEnabled = NO;
+
         _leftTabBar.hidden = NO;
         _leftTabBar.frame = leftBarFrame;
         _leftTabBar.alpha = 1.0;
         _leftTabBar.userInteractionEnabled = YES;
         restoreTabBarPlatterVisibility(_leftTabBar);
-
-        _compactLeftCircle.alpha = 0.0;
-        _compactLeftCircle.userInteractionEnabled = NO;
     }
 
     // 3) Detached right interactive native iOS 26 Liquid Glass circle (Your Library).
@@ -896,6 +902,22 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         if (_animTargetContracted == collapsed) return;
         _animTargetContracted = collapsed;
         _scrollCollapsed = collapsed;
+        if (collapsed) {
+            _leftTabBar.hidden = YES;
+            _leftTabBar.alpha = 0.0;
+            _leftTabBar.userInteractionEnabled = NO;
+            _compactLeftCircle.hidden = NO;
+            _compactLeftCircle.alpha = 1.0;
+            _compactLeftCircle.userInteractionEnabled = YES;
+        } else {
+            _compactLeftCircle.hidden = YES;
+            _compactLeftCircle.alpha = 0.0;
+            _compactLeftCircle.userInteractionEnabled = NO;
+            _leftTabBar.hidden = NO;
+            _leftTabBar.alpha = 1.0;
+            _leftTabBar.userInteractionEnabled = YES;
+            restoreTabBarPlatterVisibility(_leftTabBar);
+        }
         [_morphAnim pauseAnimation];
         _morphAnim.reversed = !_morphAnim.reversed;
         UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86 initialVelocity:CGVectorMake(0, 0)];
@@ -910,6 +932,30 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
 
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86 initialVelocity:CGVectorMake(0, 0)];
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 timingParameters:timing];
+    // Swap left glass visibility synchronously right before animating frames so two live
+    // UIGlassEffect views never overlap or refract each other mid-transition.
+    CGRect platter = [self resolvedPlatterRect];
+    CGFloat expSide = platter.size.height;
+    CGFloat expY = platter.origin.y;
+    CGFloat cmpY = round(expY + (expSide - kAppleCompactH) / 2.0);
+    if (collapsed) {
+        _leftTabBar.hidden = YES;
+        _leftTabBar.alpha = 0.0;
+        _leftTabBar.userInteractionEnabled = NO;
+        _compactLeftCircle.frame = CGRectMake(kAppleCompactMargin, expY + (expSide - kAppleCompactH) / 2.0, kAppleCompactH, kAppleCompactH);
+        _compactLeftCircle.hidden = NO;
+        _compactLeftCircle.alpha = 1.0;
+        _compactLeftCircle.userInteractionEnabled = YES;
+    } else {
+        _compactLeftCircle.hidden = YES;
+        _compactLeftCircle.alpha = 0.0;
+        _compactLeftCircle.userInteractionEnabled = NO;
+        _leftTabBar.hidden = NO;
+        _leftTabBar.alpha = 1.0;
+        _leftTabBar.userInteractionEnabled = YES;
+        restoreTabBarPlatterVisibility(_leftTabBar);
+        _leftTabBar.frame = CGRectMake(kAppleCompactMargin - platter.origin.x, cmpY - expY, _leftTabBar.bounds.size.width, self.bounds.size.height);
+    }
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
         __strong typeof(weakSelf) strong = weakSelf;
@@ -1246,57 +1292,62 @@ static void itemDidLayOut(UIView *item) {
 }
 %end
 
-// Debounced scroll threshold feeding the single `isContracted` state machine in SGRAppleTabBar.
-static char kLastOffsetKey;
-static CFTimeInterval sg_lastScrollFlipTime;
+// Strict drag-only state machine: evaluates direction ONLY while user is actively dragging
+// (isDragging == YES && isDecelerating == NO), ignores bounce/overscroll and horizontal carousels,
+// requires >= 48pt down to contract / >= 40pt up to expand, and locks state until the next
+// intentional drag in the opposite direction.
+static char kLastOffsetKey, kDragCommittedKey;
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {
     %orig;
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || apple.hidden || !apple.window || !SGRUsesAppleMusicBars() || SGAppIsBackgrounded()) return;
-    if (!self.isDragging || self.bounds.size.height < 420 || self.contentSize.height <= self.bounds.size.height + 160) return;
-    // Skip horizontal carousels embedded inside vertical feeds.
-    CGPoint vel = [self.panGestureRecognizer velocityInView:self];
-    if (self.contentSize.width > self.bounds.size.width + 20 && fabs(vel.x) > fabs(vel.y)) return;
+    if (!self.isDragging || self.isDecelerating) {
+        objc_setAssociatedObject(self, &kLastOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &kDragCommittedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (self.bounds.size.height < 420 || self.contentSize.height <= self.bounds.size.height + 160) return;
 
-    // Ignore top/bottom rubber-band overscroll so bouncing doesn't flip the bar back and forth.
+    // Ignore horizontal carousels embedded inside vertical feeds.
+    if (self.contentSize.width > self.bounds.size.width + 20 && self.contentSize.height <= self.bounds.size.height + 20) return;
+    CGPoint vel = [self.panGestureRecognizer velocityInView:self];
+    if (fabs(vel.x) > fabs(vel.y) + 10.0) return;
+
+    // Strictly ignore top/bottom rubber-band bounce and contentOffset.y <= 0.
     CGFloat minY = -self.adjustedContentInset.top;
     CGFloat maxY = MAX(minY, self.contentSize.height + self.adjustedContentInset.bottom - self.bounds.size.height);
-    if (offset.y < minY - 1.0 || offset.y > maxY + 1.0) return;
+    if (offset.y <= 0.0 || offset.y <= minY || offset.y >= maxY) return;
 
     NSNumber *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
     if (!anchor) {
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &kDragCommittedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
-    CFTimeInterval now = CACurrentMediaTime();
-    if (offset.y <= minY + 12.0) {
-        if (apple.scrollCollapsed) {
-            sg_lastScrollFlipTime = now;
-            [apple setScrollCollapsed:NO animated:YES];
-        }
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-
-    if (now - sg_lastScrollFlipTime < 0.26) return;
-
+    // Lock the committed state for this drag until the finger lifts or deliberately reverses far enough.
+    BOOL committed = [objc_getAssociatedObject(self, &kDragCommittedKey) boolValue];
     CGFloat anchorY = anchor.doubleValue;
     CGFloat delta = offset.y - anchorY;
-    if (delta >= 28.0) {
-        if (!apple.scrollCollapsed) {
-            sg_lastScrollFlipTime = now;
-            [apple setScrollCollapsed:YES animated:YES];
+    if (committed) {
+        // Track reversal anchor cleanly without re-flipping on small jitters.
+        if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
+            objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        return;
+    }
+
+    if (!apple.scrollCollapsed && delta >= 48.0) {
+        objc_setAssociatedObject(self, &kDragCommittedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (delta <= -24.0) {
-        if (apple.scrollCollapsed) {
-            sg_lastScrollFlipTime = now;
-            [apple setScrollCollapsed:NO animated:YES];
-        }
+        [apple setScrollCollapsed:YES animated:YES];
+    } else if (apple.scrollCollapsed && delta <= -40.0) {
+        objc_setAssociatedObject(self, &kDragCommittedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [apple setScrollCollapsed:NO animated:YES];
     } else if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
+        // Advance anchor while moving further in the current state's direction so reversal measures cleanly.
         objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
