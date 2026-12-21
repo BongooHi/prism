@@ -40,6 +40,7 @@ static const CGFloat kControlsShare = 0.56;
 static char kConnectKey, kConnectGlyphKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph, *sg_queueGlyph;
 static __weak UIView *sg_connectView;
+static UIView *connectGlyphIn(UIView *holder);
 
 static NSString *symbolForActiveAudioRoute(void) {
     AVAudioSessionPortDescription *out = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
