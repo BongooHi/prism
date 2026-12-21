@@ -2695,10 +2695,10 @@ private final class SpicyLineView: UIView {
         } else {
             let created = CAShapeLayer()
             created.fillColor = nil
-            created.strokeColor = UIColor(white: 1.0, alpha: 0.48).cgColor
-            created.lineWidth = 2.4
+            created.strokeColor = UIColor(white: 1.0, alpha: 0.24).cgColor
+            created.lineWidth = 2.6
             created.lineCap = .round
-            created.lineDashPattern = [0.1, 8.0]
+            created.lineDashPattern = [0.05, 11.5]
             layer.addSublayer(created)
             meaningUnderlineLayer = created
             shape = created
@@ -3857,6 +3857,22 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
         setShowing(hasLyrics || showLoading || showEmpty)
 
+        // Hide the floating Liquid Glass Translate button whenever lyrics are loading or unavailable.
+        if !hasLyrics || showLoading || showEmpty {
+            extrasButton?.isHidden = true
+            extrasGlassView?.isHidden = true
+        } else if let btn = extrasButton, btn.isHidden {
+            btn.alpha = 0
+            extrasGlassView?.alpha = 0
+            btn.isHidden = false
+            extrasGlassView?.isHidden = false
+            setNeedsLayout()
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                btn.alpha = 1
+                self.extrasGlassView?.alpha = 1
+            }
+        }
+
         if showLoading != isShowingLoading {
             isShowingLoading = showLoading
             if showLoading {
@@ -4436,7 +4452,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private func refreshExtrasMenu() {
-        guard let doc = currentDocument, !doc.isInstrumental, !doc.lines.isEmpty else {
+        guard !isShowingLoading, !isShowingEmpty,
+              let doc = currentDocument, !doc.isInstrumental, !doc.lines.isEmpty else {
             extrasButton?.isHidden = true
             extrasGlassView?.isHidden = true
             return

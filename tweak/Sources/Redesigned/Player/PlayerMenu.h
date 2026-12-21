@@ -5,3 +5,4 @@
 #define SGRKeyPlayerGlassMenu @"spotifyglass.redesign.player.glassMenu"
 
 void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton);
+UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton);

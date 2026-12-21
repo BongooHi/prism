@@ -119,6 +119,8 @@ static void styleAddButtonAppearance(UIView *addContainer, BOOL visible) {
                                               pointSize:18.0
                                                  weight:UIImageSymbolWeightSemibold];
             star.userInteractionEnabled = NO;
+            star.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                                    UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
             objc_setAssociatedObject(addContainer, &kStarGlyphKey, star, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         // Keep addContainer alpha=1 so Spotify's native button receives all touches; hide only native visuals.
@@ -129,7 +131,11 @@ static void styleAddButtonAppearance(UIView *addContainer, BOOL visible) {
         if (star.superview != addContainer) [addContainer addSubview:star];
         [addContainer bringSubviewToFront:star];
         star.alpha = 1.0;
-        star.center = CGPointMake(CGRectGetMidX(addContainer.bounds), CGRectGetMidY(addContainer.bounds));
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CGPoint mid = CGPointMake(CGRectGetMidX(addContainer.bounds), CGRectGetMidY(addContainer.bounds));
+        if (!CGPointEqualToPoint(star.center, mid)) star.center = mid;
+        [CATransaction commit];
         NSString *wantSym = liked ? @"star.fill" : @"star";
         if (![star.symbol isEqualToString:wantSym]) [star setSymbol:wantSym animated:YES];
         star.tintColor = liked ? UIColor.whiteColor : SGRSecondary();
@@ -575,6 +581,32 @@ static SGRGlyphButton *headerActionButton(UIView *host, const void *key, NSStrin
     return btn;
 }
 
+static UIButton *nativeMoreMenuButton(UIView *host) {
+    UIButton *btn = objc_getAssociatedObject(host, &kMovedMoreKey);
+    if (!btn || ![btn isKindOfClass:UIButton.class]) {
+        UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
+        UIImageSymbolConfiguration *sym = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
+        cfg.image = [UIImage systemImageNamed:@"ellipsis" withConfiguration:sym];
+        cfg.baseForegroundColor = [UIColor colorWithWhite:1 alpha:0.90];
+        btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+        btn.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        btn.backgroundColor = UIColor.clearColor;
+        btn.accessibilityLabel = @"More";
+        btn.showsMenuAsPrimaryAction = YES;
+        objc_setAssociatedObject(host, &kMovedMoreKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (btn.superview != host) [host addSubview:btn];
+    return btn;
+}
+
+static char kMoreFallbackTargetKey, kMoreMenuNativeKey;
+@interface SGRMoreFallbackTarget : NSObject
+- (void)fireNativeMore;
+@end
+@implementation SGRMoreFallbackTarget
+- (void)fireNativeMore { fireNativeMoreDirectly(sg_nativeMoreButton); }
+@end
+
 void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
     if (!host || host.bounds.size.width < 120 || sg_inHeaderLayout) return;
     sg_inHeaderLayout = YES;
@@ -585,17 +617,26 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
     BOOL showLyrics = SGFlag(SGRKeyPlayerHeaderShowLyrics, NO);
     BOOL showQueue = SGFlag(SGRKeyPlayerHeaderShowQueue, NO);
 
-    SGRGlyphButton *moreBtn = headerActionButton(host, &kMovedMoreKey, @"ellipsis", @"More");
-    __weak UIView *weakBtn = moreBtn;
-    moreBtn.onTap = ^{
-        if (SGFlag(SGRKeyPlayerGlassMenu, YES)) {
-            SGRPlayerPresentGlassMenu(weakBtn, sg_nativeMoreButton);
-        } else {
-            fireNativeMoreDirectly(sg_nativeMoreButton);
+    UIButton *moreBtn = nativeMoreMenuButton(host);
+    BOOL useNativeMenu = SGFlag(SGRKeyPlayerGlassMenu, YES);
+    if (useNativeMenu) {
+        moreBtn.showsMenuAsPrimaryAction = YES;
+        UIView *boundNative = objc_getAssociatedObject(moreBtn, &kMoreMenuNativeKey);
+        if (!moreBtn.menu || boundNative != sg_nativeMoreButton) {
+            moreBtn.menu = SGRPlayerBuildMoreMenu(moreBtn, sg_nativeMoreButton);
+            objc_setAssociatedObject(moreBtn, &kMoreMenuNativeKey, sg_nativeMoreButton, OBJC_ASSOCIATION_ASSIGN);
         }
-    };
+    } else {
+        moreBtn.showsMenuAsPrimaryAction = NO;
+        moreBtn.menu = nil;
+        SGRMoreFallbackTarget *tgt = objc_getAssociatedObject(moreBtn, &kMoreFallbackTargetKey);
+        if (!tgt) {
+            tgt = [SGRMoreFallbackTarget new];
+            [moreBtn addTarget:tgt action:@selector(fireNativeMore) forControlEvents:UIControlEventTouchUpInside];
+            objc_setAssociatedObject(moreBtn, &kMoreFallbackTargetKey, tgt, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     moreBtn.backgroundColor = UIColor.clearColor;
-    moreBtn.glyph.tintColor = [UIColor colorWithWhite:1 alpha:0.90];
     moreBtn.hidden = !showMore;
     moreBtn.userInteractionEnabled = showMore;
 
@@ -621,7 +662,7 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
     CGFloat cursorRight = host.bounds.size.width - kHeaderEdgeMargin;
     NSInteger visibleCustomCount = 0;
 
-    for (SGRGlyphButton *actionBtn in @[moreBtn, quickQueueBtn, quickLyricsBtn]) {
+    for (UIView *actionBtn in @[moreBtn, quickQueueBtn, quickLyricsBtn]) {
         if (actionBtn.hidden) continue;
         CGRect f = CGRectMake(cursorRight - kHeaderButtonSide, centerY, kHeaderButtonSide, kHeaderButtonSide);
         if (!CGRectEqualToRect(actionBtn.frame, f)) actionBtn.frame = f;

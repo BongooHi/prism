@@ -113,10 +113,22 @@ static NSString *activeQualityString(void) {
     return state.track ? @"Active Stream" : @"Audio Output";
 }
 
-static NSString *symbolForPortType(AVAudioSessionPort portType) {
+static NSString *symbolForPort(AVAudioSessionPortDescription *port) {
+    if (!port) return @"airplayaudio";
+    AVAudioSessionPort portType = port.portType;
+    NSString *name = port.portName.lowercaseString ?: @"";
     if ([portType isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
         [portType isEqualToString:AVAudioSessionPortBluetoothLE] ||
-        [portType isEqualToString:AVAudioSessionPortBluetoothHFP]) return @"airpodspro";
+        [portType isEqualToString:AVAudioSessionPortBluetoothHFP]) {
+        if ([name containsString:@"airpods max"]) return @"airpodsmax";
+        if ([name containsString:@"airpods pro"]) return @"airpodspro";
+        if ([name containsString:@"airpods"]) return @"airpods";
+        if ([name containsString:@"beats"]) return @"beats.headphones";
+        if ([name containsString:@"speaker"] || [name containsString:@"homepod"] || [name containsString:@"bose"] || [name containsString:@"jbl"] || [name containsString:@"sonos"]) {
+            return @"hifispeaker.fill";
+        }
+        return @"headphones";
+    }
     if ([portType isEqualToString:AVAudioSessionPortHeadphones]) return @"headphones";
     if ([portType isEqualToString:AVAudioSessionPortUSBAudio]) return @"cable.connector";
     if ([portType isEqualToString:AVAudioSessionPortAirPlay]) return @"airplayaudio";
@@ -222,7 +234,7 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionPortDescription *outPort = session.currentRoute.outputs.firstObject;
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
-    _iconView.image = [UIImage systemImageNamed:symbolForPortType(outPort.portType) withConfiguration:cfg];
+    _iconView.image = [UIImage systemImageNamed:symbolForPort(outPort) withConfiguration:cfg];
     _deviceLabel.text = outPort.portName.length ? outPort.portName : @"iPhone Speaker";
     _transportLabel.text = transportLabelForPort(outPort);
 
@@ -320,8 +332,8 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 
 - (void)refresh {
     AVAudioSessionPortDescription *outPort = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIImageSymbolWeightBold];
-    _glyph.image = [UIImage systemImageNamed:symbolForPortType(outPort.portType) withConfiguration:cfg];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:8.5 weight:UIImageSymbolWeightSemibold];
+    _glyph.image = [UIImage systemImageNamed:symbolForPort(outPort) withConfiguration:cfg];
     _label.text = activeQualityString();
     [_label sizeToFit];
     self.accessibilityLabel = [NSString stringWithFormat:@"Audio quality: %@. Tap for output route.", _label.text];
@@ -330,14 +342,15 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 
 - (CGSize)intrinsicPillSize {
     [_label sizeToFit];
-    return CGSizeMake(8 + 11 + 4 + ceil(_label.bounds.size.width) + 8, 19);
+    return CGSizeMake(8 + 10 + 4 + ceil(_label.bounds.size.width) + 8, 19);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _glyph.frame = CGRectMake(8, round((self.bounds.size.height - 11) / 2.0), 11, 11);
-    _label.frame = CGRectMake(23, round((self.bounds.size.height - _label.bounds.size.height) / 2.0),
-                              MAX(0, self.bounds.size.width - 31), _label.bounds.size.height);
+    CGFloat labelMidY = CGRectGetMidY(self.bounds);
+    _glyph.frame = CGRectMake(8, round(labelMidY - 5.0), 10, 10);
+    _label.frame = CGRectMake(22, round(labelMidY - _label.bounds.size.height * 0.5),
+                              MAX(0, self.bounds.size.width - 30), _label.bounds.size.height);
 }
 
 - (void)setHighlighted:(BOOL)highlighted {

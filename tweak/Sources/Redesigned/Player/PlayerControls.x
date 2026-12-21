@@ -417,6 +417,8 @@ static void playGlyph(UIView *host) {
     refreshPlayGlyph(YES);
     if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
     SGRPlayerRefreshFooterTint();
+    triggerSyncedTimerUpdate();
+    updateSyncedTimerSchedule();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
         SGRPlayerRefreshFooterTint();
@@ -437,12 +439,80 @@ static SGRPlayerControlsWatcher *sg_controlsWatcher;
 
 static char kRollingViewKey;
 
+static void triggerSyncedTimerUpdate(void);
+
 @interface SGRRollingTimeView : UIView
 @property (nonatomic, weak) UILabel *sourceLabel;
 @property (nonatomic) BOOL rollsUp;
 @property (nonatomic) BOOL rightAligned;
+- (void)applyText:(NSString *)next;
 - (void)syncFromSource;
 @end
+
+static __weak SGRRollingTimeView *sg_elapsedRolling, *sg_remainingRolling;
+static NSTimer *sg_syncedTimer;
+static NSInteger sg_lastSyncedElapsed = -1;
+static NSInteger sg_lastSyncedDuration = -1;
+static NSString *sg_lastSyncedTrackURI;
+
+static NSString *formatTimeSec(NSInteger totalSec, BOOL negative) {
+    if (totalSec < 0) totalSec = 0;
+    NSInteger h = totalSec / 3600;
+    NSInteger m = (totalSec % 3600) / 60;
+    NSInteger s = totalSec % 60;
+    NSString *prefix = negative ? @"-" : @"";
+    if (h > 0) return [NSString stringWithFormat:@"%@%ld:%02ld:%02ld", prefix, (long)h, (long)m, (long)s];
+    return [NSString stringWithFormat:@"%@%ld:%02ld", prefix, (long)m, (long)s];
+}
+
+static void triggerSyncedTimerUpdate(void) {
+    SPTPlayerState *state = SGPlayerState();
+    SGRRollingTimeView *left = sg_elapsedRolling;
+    SGRRollingTimeView *right = sg_remainingRolling;
+    if (!state || (!left && !right)) return;
+
+    double dur = state.duration;
+    if (dur <= 0 || isnan(dur) || isinf(dur)) return;
+
+    // Spotify's `state.position` is already the live computed position (in seconds),
+    // and `state.positionAsOfTimestamp` is the position snapshot when paused.
+    double pos = state.isPaused ? state.positionAsOfTimestamp : state.position;
+    if (isnan(pos) || isinf(pos)) pos = 0.0;
+    pos = MAX(0.0, MIN(dur, pos));
+
+    // Single shared integer second drives BOTH elapsed and remaining so they tick at the exact same instant.
+    NSInteger totalSec = (NSInteger)floor(dur);
+    NSInteger elapsedSec = MIN(totalSec, (NSInteger)floor(pos));
+    NSInteger remainingSec = MAX(0, totalSec - elapsedSec);
+    NSString *uri = state.track ? SGURIString(state.track.URI) : nil;
+    BOOL trackChanged = uri.length && ![uri isEqualToString:sg_lastSyncedTrackURI];
+
+    if (!trackChanged && elapsedSec == sg_lastSyncedElapsed && totalSec == sg_lastSyncedDuration) {
+        return;
+    }
+    sg_lastSyncedTrackURI = [uri copy];
+    sg_lastSyncedElapsed = elapsedSec;
+    sg_lastSyncedDuration = totalSec;
+
+    [left applyText:formatTimeSec(elapsedSec, NO)];
+    [right applyText:formatTimeSec(remainingSec, YES)];
+}
+
+static void updateSyncedTimerSchedule(void) {
+    SPTPlayerState *state = SGPlayerState();
+    BOOL active = state && !state.isPaused && (sg_elapsedRolling.window != nil || sg_remainingRolling.window != nil);
+    if (active) {
+        if (!sg_syncedTimer) {
+            sg_syncedTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:YES block:^(__unused NSTimer *t) {
+                triggerSyncedTimerUpdate();
+            }];
+            [NSRunLoop.mainRunLoop addTimer:sg_syncedTimer forMode:NSRunLoopCommonModes];
+        }
+    } else if (sg_syncedTimer) {
+        [sg_syncedTimer invalidate];
+        sg_syncedTimer = nil;
+    }
+}
 
 @implementation SGRRollingTimeView {
     NSString *_currentText;
@@ -488,8 +558,8 @@ static char kRollingViewKey;
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if (object == _sourceLabel) {
-        if (NSThread.isMainThread) [self syncFromSource];
-        else dispatch_async(dispatch_get_main_queue(), ^{ [self syncFromSource]; });
+        if (NSThread.isMainThread) triggerSyncedTimerUpdate();
+        else dispatch_async(dispatch_get_main_queue(), ^{ triggerSyncedTimerUpdate(); });
     }
 }
 
@@ -497,8 +567,7 @@ static char kRollingViewKey;
     UILabel *src = _sourceLabel;
     if (!src) return;
     CGFloat pt = src.font ? src.font.pointSize : 12.0;
-    UIFontWeight w = UIFontWeightMedium;
-    _monoFont = [UIFont monospacedDigitSystemFontOfSize:pt weight:w];
+    _monoFont = [UIFont monospacedDigitSystemFontOfSize:pt weight:UIFontWeightMedium];
     _tintTextColor = src.textColor ?: SGRSecondary();
 }
 
@@ -514,12 +583,32 @@ static char kRollingViewKey;
 
 - (CGFloat)slotWidthForChar:(NSString *)ch {
     if ([ch isEqualToString:@":"] || [ch isEqualToString:@"."]) {
-        return ceil([ch sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
+        return ceil([ch sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width);
     }
     if ([ch isEqualToString:@"-"] || [ch isEqualToString:@"−"]) {
-        return ceil([@"-" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 1.0;
+        return ceil([@"-" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
     }
-    return ceil([@"8" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
+    return ceil([@"8" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width);
+}
+
+- (CGFloat)totalWidthForText:(NSString *)text {
+    CGFloat totalW = 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        totalW += [self slotWidthForChar:[text substringWithRange:NSMakeRange(i, 1)]];
+    }
+    return totalW;
+}
+
+// Always size the rolling container wide enough so rightmost digits ("0:00" .. "10:00+") never clip.
+- (void)updateContainerFrameForWidth:(CGFloat)neededW {
+    UILabel *src = _sourceLabel;
+    if (!src || !self.superview) return;
+    CGRect base = src.frame;
+    CGFloat targetW = MAX(base.size.width, ceil(neededW) + 12.0);
+    CGFloat targetH = MAX(base.size.height, ceil(_monoFont.lineHeight) + 2.0);
+    CGFloat targetX = _rightAligned ? (CGRectGetMaxX(base) - targetW) : base.origin.x;
+    CGRect desired = CGRectMake(targetX, base.origin.y - round((targetH - base.size.height) * 0.5), targetW, targetH);
+    if (!CGRectEqualToRect(self.frame, desired)) self.frame = desired;
 }
 
 - (void)layoutSlotsForText:(NSString *)text {
@@ -527,16 +616,18 @@ static char kRollingViewKey;
     NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:text.length];
     CGFloat totalW = 0;
     for (NSUInteger i = 0; i < text.length; i++) {
-        NSString *ch = [text substringWithRange:NSMakeRange(i, 1)];
-        CGFloat w = [self slotWidthForChar:ch];
+        CGFloat w = [self slotWidthForChar:[text substringWithRange:NSMakeRange(i, 1)]];
         [widths addObject:@(w)];
         totalW += w;
     }
+    [self updateContainerFrameForWidth:totalW];
     CGFloat h = MAX(self.bounds.size.height, ceil(_monoFont.lineHeight));
     CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
     for (NSUInteger i = 0; i < _slotLabels.count && i < widths.count; i++) {
         CGFloat w = widths[i].doubleValue;
-        _slotLabels[i].frame = CGRectMake(x, 0, w, h);
+        if (CGAffineTransformIsIdentity(_slotLabels[i].transform)) {
+            _slotLabels[i].frame = CGRectMake(x, 0, w, h);
+        }
         x += w;
     }
 }
@@ -544,10 +635,26 @@ static char kRollingViewKey;
 - (void)syncFromSource {
     UILabel *src = _sourceLabel;
     if (!src) return;
-    NSString *next = src.text ?: src.attributedText.string ?: @"";
-    [self refreshStyleFromSource];
-    if (!CGRectEqualToRect(self.frame, src.frame)) self.frame = src.frame;
     if (src.alpha != 0.0) src.alpha = 0.0;
+    [self refreshStyleFromSource];
+    NSString *fallback = src.text ?: src.attributedText.string ?: @"";
+    if (!_currentText.length && fallback.length) {
+        [self applyText:fallback];
+    } else {
+        [self updateContainerFrameForWidth:[self totalWidthForText:_currentText ?: fallback]];
+    }
+    triggerSyncedTimerUpdate();
+    updateSyncedTimerSchedule();
+}
+
+- (void)applyText:(NSString *)next {
+    UILabel *src = _sourceLabel;
+    if (!src || !next.length) return;
+    [self refreshStyleFromSource];
+    if (src.alpha != 0.0) src.alpha = 0.0;
+
+    CGFloat totalW = [self totalWidthForText:next];
+    [self updateContainerFrameForWidth:totalW];
 
     if ([next isEqualToString:_currentText]) {
         for (UILabel *l in _slotLabels) {
@@ -580,17 +687,9 @@ static char kRollingViewKey;
 
     // Precompute exact untransformed slot frames before setting any animation transforms.
     NSMutableArray<NSValue *> *slotFrames = [NSMutableArray arrayWithCapacity:next.length];
-    CGFloat totalW = 0;
-    NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:next.length];
-    for (NSUInteger i = 0; i < next.length; i++) {
-        NSString *ch = [next substringWithRange:NSMakeRange(i, 1)];
-        CGFloat w = [self slotWidthForChar:ch];
-        [widths addObject:@(w)];
-        totalW += w;
-    }
     CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
     for (NSUInteger i = 0; i < next.length; i++) {
-        CGFloat w = widths[i].doubleValue;
+        CGFloat w = [self slotWidthForChar:[next substringWithRange:NSMakeRange(i, 1)]];
         [slotFrames addObject:[NSValue valueWithCGRect:CGRectMake(x, 0, w, h)]];
         x += w;
     }
@@ -639,11 +738,14 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
     SGRMonospacedDigits(label);
     UIView *parent = label.superview;
     if (parent) {
+        parent.clipsToBounds = NO;
         SGRRollingTimeView *rolling = objc_getAssociatedObject(label, &kRollingViewKey);
         if (!rolling) {
             rolling = [[SGRRollingTimeView alloc] initWithSource:label rollsUp:rollsUp rightAligned:rightAligned];
             objc_setAssociatedObject(label, &kRollingViewKey, rolling, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        if (rollsUp) sg_elapsedRolling = rolling;
+        else sg_remainingRolling = rolling;
         if (rolling.superview != parent) [parent addSubview:rolling];
         [rolling syncFromSource];
     }

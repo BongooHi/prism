@@ -218,6 +218,8 @@ static void placeTitleRow(SGRLyricsLayout l) {
     CGAffineTransform rise = CGAffineTransformMakeTranslation(0, round(lift));
     if (!CGAffineTransformEqualToTransform(info.transform, rise)) info.transform = rise;
     SGRPlayerLayoutHeaderRow(info, open);
+    // Lock header button / Star positions inside the same layout pass so closing Lyrics never jumps.
+    [info layoutIfNeeded];
 }
 
 #pragma mark - opening and closing

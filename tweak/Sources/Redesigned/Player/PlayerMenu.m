@@ -252,6 +252,126 @@ static SGRGlassMenuItem *makeItem(NSString *title, NSString *detail, NSString *s
     return it;
 }
 
+static void shareCurrentTrack(UIView *anchor) {
+    SPTPlayerTrack *track = SGPlayerState().track;
+    NSString *uri = track ? SGURIString(track.URI) : nil;
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    NSURL *url = (parts.count >= 3 && [parts[1] isEqualToString:@"track"])
+        ? [NSURL URLWithString:[NSString stringWithFormat:@"https://open.spotify.com/track/%@", parts[2]]]
+        : nil;
+    NSMutableArray *activityItems = [NSMutableArray array];
+    if (track.trackTitle.length && track.artistName.length) {
+        [activityItems addObject:[NSString stringWithFormat:@"%@ — %@", track.trackTitle, track.artistName]];
+    }
+    if (url) [activityItems addObject:url];
+    if (!activityItems.count) return;
+    UIViewController *top = SGTopController();
+    if (!top) return;
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:activityItems applicationActivities:nil];
+    vc.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (vc.popoverPresentationController && anchor) {
+        vc.popoverPresentationController.sourceView = anchor;
+        vc.popoverPresentationController.sourceRect = anchor.bounds;
+    }
+    [top presentViewController:vc animated:YES completion:nil];
+}
+
+UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
+    __weak UIView *weakAnchor = anchorButton;
+    __weak UIView *weakNative = nativeMoreButton;
+
+    UIDeferredMenuElement *provider = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+        BOOL lyricsOpen = SGRPlayerLyricsOpen();
+        BOOL queueOpen = SGRPlayerQueueOpen();
+        BOOL musicHapticsOn = SGFlag(SGKeyMusicHaptics, NO);
+        BOOL sleepOn = SGRSleepTimerActive();
+        NSString *dspSummary = SGDSPSummary();
+
+        // Top inline icon row (Chroma / Apple Music compact quick actions).
+        UIAction *quickLyrics = [UIAction actionWithTitle:@"Lyrics"
+                                                    image:[UIImage systemImageNamed:(lyricsOpen ? @"quote.bubble.fill" : @"quote.bubble")]
+                                               identifier:nil
+                                                  handler:^(__unused UIAction *a) {
+            SGRPlayerToggleLyrics();
+        }];
+        UIAction *quickQueue = [UIAction actionWithTitle:@"Queue"
+                                                   image:[UIImage systemImageNamed:@"list.bullet"]
+                                              identifier:nil
+                                                 handler:^(__unused UIAction *a) {
+            SGRPlayerToggleQueue();
+        }];
+        UIAction *quickShare = [UIAction actionWithTitle:@"Share"
+                                                   image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                                              identifier:nil
+                                                 handler:^(__unused UIAction *a) {
+            shareCurrentTrack(weakAnchor);
+        }];
+        UIMenu *quickRow = [UIMenu menuWithTitle:@""
+                                           image:nil
+                                      identifier:nil
+                                         options:UIMenuOptionsDisplayInline
+                                        children:@[quickLyrics, quickQueue, quickShare]];
+        if (@available(iOS 16.0, *)) {
+            quickRow.preferredElementSize = UIMenuElementSizeSmall;
+        }
+
+        // Standard vertical Prism / track options.
+        UIAction *audioRoute = [UIAction actionWithTitle:@"Audio Route & Quality"
+                                                   image:[UIImage systemImageNamed:@"hifispeaker.fill"]
+                                              identifier:nil
+                                                 handler:^(__unused UIAction *a) {
+            SGRPlayerPresentAudioRoutePopover();
+        }];
+        UIAction *dsp = [UIAction actionWithTitle:@"Audio Effects"
+                                            image:[UIImage systemImageNamed:@"waveform"]
+                                       identifier:nil
+                                          handler:^(__unused UIAction *a) {
+            presentModalNav(SGDSPSettingsPage());
+        }];
+        dsp.subtitle = dspSummary;
+
+        UIAction *haptics = [UIAction actionWithTitle:@"Music Haptics"
+                                                image:[UIImage systemImageNamed:@"iphone.radiowaves.left.and.right"]
+                                           identifier:nil
+                                              handler:^(__unused UIAction *a) {
+            BOOL next = !SGFlag(SGKeyMusicHaptics, NO);
+            SGSetEnabled(SGKeyMusicHaptics, next);
+            SGSetMusicHapticsEnabled(next);
+        }];
+        haptics.state = musicHapticsOn ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+        UIAction *sleep = [UIAction actionWithTitle:@"Sleep Timer"
+                                              image:[UIImage systemImageNamed:@"moon.fill"]
+                                         identifier:nil
+                                            handler:^(__unused UIAction *a) {
+            SGRPlayerPresentSleepTimerPicker(weakAnchor);
+        }];
+        sleep.subtitle = sleepOn ? SGRSleepTimerSummary() : @"Off";
+        sleep.state = sleepOn ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+        if (lyricsOpen) quickLyrics.state = UIMenuElementStateOn;
+        if (queueOpen) quickQueue.state = UIMenuElementStateOn;
+
+        // Native Spotify track options fallback section.
+        UIAction *native = [UIAction actionWithTitle:@"Spotify Track Options"
+                                               image:[UIImage systemImageNamed:@"ellipsis.circle"]
+                                          identifier:nil
+                                             handler:^(__unused UIAction *a) {
+            fireNativeMore(weakNative);
+        }];
+        native.subtitle = @"Add to Playlist, Queue & more";
+        UIMenu *fallbackSection = [UIMenu menuWithTitle:@""
+                                                  image:nil
+                                             identifier:nil
+                                                options:UIMenuOptionsDisplayInline
+                                               children:@[native]];
+
+        completion(@[quickRow, audioRoute, dsp, haptics, sleep, fallbackSection]);
+    }];
+
+    return [UIMenu menuWithChildren:@[provider]];
+}
+
 void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
     UIWindow *window = anchorButton.window;
     if (!window) {
