@@ -204,6 +204,9 @@ static void requestFromSpotify(NSString *trackID) {
     if ([trackID isEqualToString:SGKaraokePlayingTrack()]) SGLyricsNotifyStatusChange();
     NSString *address = [NSString stringWithFormat:@"https://spclient.wg.spotify.com/color-lyrics/v2/track/%@?format=json&vocalRemoval=false&market=from_token", trackID];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:address]];
+    if (SGLyricsFetchTimeoutEnabled()) {
+        request.timeoutInterval = SGLyricsFetchTimeoutSeconds();
+    }
     [headers enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
         [request setValue:value forHTTPHeaderField:name];
     }];
@@ -213,7 +216,8 @@ static void requestFromSpotify(NSString *trackID) {
     __block NSURLSessionDataTask *task = nil;
     task = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *body, NSURLResponse *response, NSError *error) {
         BOOL cancelled = ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled);
-        NSArray<SGKaraokeLine *> *lines = cancelled ? nil : SGKaraokeLinesFromBody(body);
+        BOOL timedOut = ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorTimedOut);
+        NSArray<SGKaraokeLine *> *lines = (cancelled || timedOut) ? nil : SGKaraokeLinesFromBody(body);
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         if (!cancelled) {
             SGLog(@"karaoke: fetched lyrics for %@: status %ld, %lu lines (%@), error %@", trackID,
@@ -222,7 +226,7 @@ static void requestFromSpotify(NSString *trackID) {
         }
         // A refused authorization is lost too: the captured one may have expired, and Spotify's next
         // spclient request brings a fresh one.
-        BOOL lost = !cancelled && (SGLyricsReplyFailed(response, error) || status == 401 || status == 403);
+        BOOL lost = !cancelled && !timedOut && (SGLyricsReplyFailed(response, error) || status == 401 || status == 403);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (sg_spotifyTask == task) {
                 sg_spotifyTask = nil;
@@ -301,7 +305,7 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
             if (SGKaraokeLinesTiming(lyrics.karaokeLines) != SGKaraokeTimingNone) return;
         }
         [sg_requested removeObject:trackID];
-        if (!isCurrentTrack) return;
+        if (!isCurrentTrack || SGLyricsDidTimeoutForTrack(trackID)) return;
         requestFromSpotify(trackID);
     });
 }

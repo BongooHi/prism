@@ -13,8 +13,22 @@
 #import <stdatomic.h>
 
 static const NSTimeInterval kTimeout = 6;
+static const NSInteger kFetchTimeoutMin = 2;
+static const NSInteger kFetchTimeoutMax = 15;
+static const NSInteger kFetchTimeoutDefault = 4;
 static const NSUInteger kKeptTracks = 100;
 static const NSTimeInterval kLyricsDiskCacheTTL = 7 * 24 * 60 * 60;
+
+BOOL SGLyricsFetchTimeoutEnabled(void) {
+    return SGFlag(SGKeyLyricsFetchTimeoutEnabled, YES);
+}
+
+NSTimeInterval SGLyricsFetchTimeoutSeconds(void) {
+    NSInteger sec = SGInt(SGKeyLyricsFetchTimeoutSeconds, kFetchTimeoutDefault);
+    if (sec < kFetchTimeoutMin) sec = kFetchTimeoutMin;
+    if (sec > kFetchTimeoutMax) sec = kFetchTimeoutMax;
+    return (NSTimeInterval)sec;
+}
 
 static NSString *const kLegacyMusixmatch = @"spotifyglass.musixmatchLyrics";
 static NSString *const kLegacyAllTracks = @"spotifyglass.musixmatchAllTracks";
@@ -55,7 +69,8 @@ NSURL *SGLyricsURL(NSString *base, NSDictionary<NSString *, NSString *> *query) 
 
 static NSMutableURLRequest *requestFor(NSURL *url, NSDictionary<NSString *, NSString *> *headers) {
     if (!url) return nil;
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:kTimeout];
+    NSTimeInterval timeout = SGLyricsFetchTimeoutEnabled() ? SGLyricsFetchTimeoutSeconds() : kTimeout;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:timeout];
     [headers enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
         [request setValue:value forHTTPHeaderField:name];
     }];
@@ -394,8 +409,10 @@ static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 static NSMutableSet<NSString *> *sg_missing;
 static NSMutableSet<NSString *> *sg_inFlight;
 static NSMutableSet<NSString *> *sg_exhausted;
+static NSMutableSet<NSString *> *sg_timedOut;
 static NSMutableSet<NSString *> *sg_instrumental;
 static NSMutableDictionary<NSString *, id> *sg_activeWalks;
+static NSMutableDictionary<NSString *, dispatch_block_t> *sg_timeoutBlocks;
 static NSMutableDictionary<NSString *, NSString *> *sg_credits;
 static NSMutableDictionary<NSString *, NSString *> *sg_attributions;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_spotifyHas;
@@ -410,12 +427,29 @@ static void setUp(void) {
         sg_missing = [NSMutableSet set];
         sg_inFlight = [NSMutableSet set];
         sg_exhausted = [NSMutableSet set];
+        sg_timedOut = [NSMutableSet set];
         sg_instrumental = [NSMutableSet set];
         sg_activeWalks = [NSMutableDictionary dictionary];
+        sg_timeoutBlocks = [NSMutableDictionary dictionary];
         sg_credits = [NSMutableDictionary dictionary];
         sg_attributions = [NSMutableDictionary dictionary];
         sg_spotifyHas = [NSMutableDictionary dictionary];
     });
+}
+
+static void cancelTimeoutFor(NSString *trackID) {
+    if (!trackID.length) return;
+    dispatch_block_t block = sg_timeoutBlocks[trackID];
+    if (block) {
+        dispatch_block_cancel(block);
+        [sg_timeoutBlocks removeObjectForKey:trackID];
+    }
+}
+
+BOOL SGLyricsDidTimeoutForTrack(NSString *trackID) {
+    setUp();
+    if (!trackID.length) return NO;
+    @synchronized (sg_timedOut) { return [sg_timedOut containsObject:trackID]; }
 }
 
 void SGLyricsNotifyStatusChange(void) {
@@ -429,7 +463,9 @@ BOOL SGLyricsIsFetchingForTrack(NSString *trackID) {
     if (!trackID.length) return NO;
     BOOL inFlight = NO;
     @synchronized (sg_inFlight) { inFlight = [sg_inFlight containsObject:trackID]; }
-    return inFlight || SGKaraokeIsFetchingSpotify(trackID);
+    if (inFlight) return YES;
+    if (SGLyricsDidTimeoutForTrack(trackID)) return NO;
+    return SGKaraokeIsFetchingSpotify(trackID);
 }
 
 BOOL SGLyricsDidExhaustForTrack(NSString *trackID) {
@@ -437,6 +473,7 @@ BOOL SGLyricsDidExhaustForTrack(NSString *trackID) {
     if (!trackID.length) return NO;
     if (SGKaraokeLinesForTrack(trackID).count > 0) return NO;
     if (SGLyricsIsFetchingForTrack(trackID)) return NO;
+    if (SGLyricsDidTimeoutForTrack(trackID)) return YES;
     BOOL isInstrumental = NO;
     @synchronized (sg_instrumental) { isInstrumental = [sg_instrumental containsObject:trackID]; }
     if (isInstrumental) return YES;
@@ -459,9 +496,12 @@ void SGLyricsCacheClearAll(void) {
     [sg_kept removeAllObjects];
     @synchronized (sg_missing) { [sg_missing removeAllObjects]; }
     @synchronized (sg_exhausted) { [sg_exhausted removeAllObjects]; }
+    @synchronized (sg_timedOut) { [sg_timedOut removeAllObjects]; }
     @synchronized (sg_instrumental) { [sg_instrumental removeAllObjects]; }
     @synchronized (sg_credits) { [sg_credits removeAllObjects]; }
     @synchronized (sg_attributions) { [sg_attributions removeAllObjects]; }
+    for (dispatch_block_t block in sg_timeoutBlocks.allValues) dispatch_block_cancel(block);
+    [sg_timeoutBlocks removeAllObjects];
     SGSpicyClearMemoryDocuments();
     SGKaraokeClearMemoryCache();
     if (sg_walkedSyllable) {
@@ -536,6 +576,7 @@ static BOOL named(SGLyricsQuery *query) {
 @property (nonatomic) NSUInteger failuresAtStart;
 @property (nonatomic) BOOL retriedPassedOver;
 @property (nonatomic) BOOL cancelled;
+@property (nonatomic) BOOL timedOut;
 @end
 
 @implementation SGLyricsWalk
@@ -557,6 +598,7 @@ static void finish(SGLyricsWalk *walk) {
     SGLyricsQuery *query = walk.query;
     SGLyricsResult *merged = walk.merged;
     NSString *trackID = query.trackID;
+    cancelTimeoutFor(trackID);
     [sg_activeWalks removeObjectForKey:trackID];
     SGLyricsResult *lyrics = merged.karaokeLines.count || merged.texts.count ? merged : nil;
     BOOL everyoneAsked = !walk.passedOver.count;
@@ -577,6 +619,7 @@ static void finish(SGLyricsWalk *walk) {
             }
         } else {
             @synchronized (sg_exhausted) { [sg_exhausted removeObject:trackID]; }
+            @synchronized (sg_timedOut) { [sg_timedOut removeObject:trackID]; }
             @synchronized (sg_instrumental) { [sg_instrumental removeObject:trackID]; }
         }
     }
@@ -763,10 +806,42 @@ static void whenNamed(NSString *trackID, NSTimeInterval waited) {
     });
 }
 
+static void scheduleTimeoutFor(NSString *trackID) {
+    cancelTimeoutFor(trackID);
+    if (!trackID.length || !SGLyricsFetchTimeoutEnabled()) return;
+    NSTimeInterval limit = SGLyricsFetchTimeoutSeconds();
+    dispatch_block_t block = dispatch_block_create(0, ^{
+        [sg_timeoutBlocks removeObjectForKey:trackID];
+        if (!sg_waiting[trackID]) return;
+        SGLyricsWalk *walk = sg_activeWalks[trackID];
+        if (walk && (walk.merged.karaokeLines.count || walk.merged.texts.count)) {
+            SGLog(@"lyrics: %@ reached %.0fs timeout with partial lyrics; returning best match", trackID, limit);
+            finish(walk);
+            return;
+        }
+        SGLog(@"lyrics: %@ timed out after %.0fs; showing empty state", trackID, limit);
+        if (walk) {
+            walk.timedOut = YES;
+            walk.cancelled = YES;
+            [sg_activeWalks removeObjectForKey:trackID];
+        }
+        @synchronized (sg_timedOut) { [sg_timedOut addObject:trackID]; }
+        @synchronized (sg_exhausted) { [sg_exhausted addObject:trackID]; }
+        @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+        NSArray *waiting = sg_waiting[trackID];
+        [sg_waiting removeObjectForKey:trackID];
+        for (void (^done)(SGLyricsResult *) in waiting) done(nil);
+        SGLyricsNotifyStatusChange();
+    });
+    sg_timeoutBlocks[trackID] = block;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(limit * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
+}
+
 void SGLyricsCancelFetchForTrack(NSString *trackID) {
     setUp();
     if (!trackID.length) return;
     void (^cancelBlock)(void) = ^{
+        cancelTimeoutFor(trackID);
         SGLyricsWalk *walk = sg_activeWalks[trackID];
         if (walk) {
             walk.cancelled = YES;
@@ -774,6 +849,7 @@ void SGLyricsCancelFetchForTrack(NSString *trackID) {
         }
         [sg_waiting removeObjectForKey:trackID];
         @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+        @synchronized (sg_timedOut) { [sg_timedOut removeObject:trackID]; }
     };
     if (NSThread.isMainThread) cancelBlock();
     else dispatch_async(dispatch_get_main_queue(), cancelBlock);
@@ -810,7 +886,9 @@ void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result)) {
         sg_waiting[trackID] = [NSMutableArray arrayWithObject:[done copy]];
         @synchronized (sg_inFlight) { [sg_inFlight addObject:trackID]; }
         @synchronized (sg_exhausted) { [sg_exhausted removeObject:trackID]; }
+        @synchronized (sg_timedOut) { [sg_timedOut removeObject:trackID]; }
         SGLyricsNotifyStatusChange();
+        scheduleTimeoutFor(trackID);
         whenNamed(trackID, 0);
     });
 }

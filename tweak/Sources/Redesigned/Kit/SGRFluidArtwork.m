@@ -736,6 +736,18 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
 - (void)updateRenderState;
 @end
 
+static BOOL fluidAppIsActive(void) {
+    return !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+}
+
+static BOOL fluidHierarchyIsVisible(UIView *view) {
+    if (!view || !view.window) return NO;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden || v.alpha <= 0.01) return NO;
+    }
+    return YES;
+}
+
 @implementation SGRFluidArtworkView {
     SGRFluidMetalContext *_ctx;
     MTKView *_mtkView;
@@ -754,6 +766,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     BOOL _crossfading;
     BOOL _drifting;
     BOOL _observedArtwork;
+    BOOL _hasRenderedFrame;
 }
 
 + (BOOL)isSupported {
@@ -787,7 +800,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
         _mtkView.enableSetNeedsDisplay = NO;
         _mtkView.contentScaleFactor = 1.0;
         _mtkView.preferredFramesPerSecond = kDefaultFPS;
-        _mtkView.paused = NO;
+        _mtkView.paused = YES;
         [self addSubview:_mtkView];
     }
 
@@ -806,7 +819,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
                                       NSProcessInfoPowerStateDidChangeNotification,
                                       UIAccessibilityReduceMotionStatusDidChangeNotification,
                                       SGPowerThrottleDidChangeNotification]) {
-        [center addObserver:self selector:@selector(powerOrLifecycleChanged) name:name object:nil];
+        [center addObserver:self selector:@selector(powerOrLifecycleChanged:) name:name object:nil];
     }
     [center addObserver:self selector:@selector(settingsDidChange) name:SGRFluidArtworkSettingsDidChangeNotification object:nil];
     SGRObservePlayerTransition(self, ^(id owner) { [owner updateRenderState]; }, ^(id owner) { [owner updateRenderState]; });
@@ -834,6 +847,19 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     if (_motionHeld == motionHeld) return;
     _motionHeld = motionHeld;
     [self updateRenderState];
+}
+
+- (void)setRenderingSuspended:(BOOL)renderingSuspended {
+    if (_renderingSuspended == renderingSuspended) return;
+    _renderingSuspended = renderingSuspended;
+    if (renderingSuspended) {
+        _drifting = NO;
+        _lastFrameTime = 0;
+        if (_mtkView) _mtkView.paused = YES;
+    } else {
+        [self updateRenderState];
+        if (_mtkView.paused) [self requestSingleFrame];
+    }
 }
 
 - (void)setIgnoresPowerThrottle:(BOOL)ignoresPowerThrottle {
@@ -905,10 +931,24 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     [self requestSingleFrame];
 }
 
-- (void)powerOrLifecycleChanged {
-    dispatch_async(dispatch_get_main_queue(), ^{
+- (void)powerOrLifecycleChanged:(NSNotification *)note {
+    if (note.name == UIApplicationDidEnterBackgroundNotification || note.name == UIApplicationWillResignActiveNotification) {
+        void (^pauseNow)(void) = ^{
+            self->_drifting = NO;
+            self->_lastFrameTime = 0;
+            if (self->_mtkView) self->_mtkView.paused = YES;
+        };
+        if (NSThread.isMainThread) pauseNow();
+        else dispatch_async(dispatch_get_main_queue(), pauseNow);
+        return;
+    }
+    if (NSThread.isMainThread) {
         [self updateRenderState];
-    });
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateRenderState];
+        });
+    }
 }
 
 - (void)setHidden:(BOOL)hidden {
@@ -926,6 +966,15 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     [self updateRenderState];
 }
 
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    if (!newWindow) {
+        _drifting = NO;
+        _lastFrameTime = 0;
+        if (_mtkView) _mtkView.paused = YES;
+    }
+}
+
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     _lastFrameTime = 0;
@@ -934,7 +983,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
         [self syncFromNowPlayingAnimated:NO];
     }
     [self updateRenderState];
-    if (self.window) {
+    if (self.window && !_renderingSuspended) {
         [self setNeedsLayout];
         if (_mtkView.paused) [self requestSingleFrame];
     }
@@ -947,19 +996,20 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
         _lyricsScrim.frame = self.bounds;
     }
     _mtkView.contentScaleFactor = 1.0;
-    if (!CGRectEqualToRect(_mtkView.frame, self.bounds)) {
+    BOOL sizeChanged = !CGRectEqualToRect(_mtkView.frame, self.bounds);
+    if (sizeChanged) {
         _mtkView.frame = self.bounds;
         [_mtkView setNeedsLayout];
         [_mtkView layoutIfNeeded];
     }
     [self updateRenderState];
-    if (_mtkView.paused) [self requestSingleFrame];
+    if (_mtkView.paused && (sizeChanged || !_hasRenderedFrame)) [self requestSingleFrame];
 }
 
 - (void)updateRenderState {
     if (!_mtkView) return;
-    BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
-    BOOL visible = self.window != nil && !self.hidden && self.alpha > 0.01;
+    BOOL front = fluidAppIsActive();
+    BOOL visible = fluidHierarchyIsVisible(self) && !_renderingSuspended;
     BOOL throttled = !_ignoresPowerThrottle && SGPowerIsThrottled();
     BOOL transitioning = !_ignoresPowerThrottle && SGRPlayerIsTransitioning();
 
@@ -970,15 +1020,16 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     _drifting = shouldDrift;
 
     BOOL shouldTick = visible && front && (_drifting || _crossfading || _lyricsDimAnimating);
-    if (!shouldTick && !_mtkView.paused) {
+    if (!shouldTick) {
         _lastFrameTime = 0;
     }
-    _mtkView.paused = !shouldTick;
+    if (_mtkView.paused != !shouldTick) {
+        _mtkView.paused = !shouldTick;
+    }
 }
 
 - (void)requestSingleFrame {
-    if (!_mtkView || !self.window || self.hidden || self.alpha <= 0.01) return;
-    if (SGAppIsBackgrounded()) return;
+    if (!_mtkView || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)) return;
     if (_mtkView.drawableSize.width < 1 || _mtkView.drawableSize.height < 1) return;
     if (_mtkView.paused) [_mtkView draw];
 }
@@ -1040,8 +1091,14 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
 }
 
 - (void)drawInMTKView:(MTKView *)view {
-    if (!_ctx || SGAppIsBackgrounded()) return;
+    if (!_ctx || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)) {
+        _drifting = NO;
+        _lastFrameTime = 0;
+        if (_mtkView) _mtkView.paused = YES;
+        return;
+    }
     if (view.drawableSize.width < 1 || view.drawableSize.height < 1) return;
+    _hasRenderedFrame = YES;
 
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval dt = (_lastFrameTime > 0) ? MIN(0.1, MAX(0.0, now - _lastFrameTime)) : (1.0 / (double)MAX(15, view.preferredFramesPerSecond));

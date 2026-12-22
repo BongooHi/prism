@@ -75,9 +75,17 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     SGRArtworkField *field = plane ? objc_getAssociatedObject(plane, &kFieldKey) : nil;
     if (field) {
         field.hidden = NO;
+        field.renderingSuspended = NO;
         if (field.superview != plane) [plane addSubview:field];
         showArtwork(field, NO);
     }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    UIView *plane = ((UIViewController *)self).viewIfLoaded;
+    SGRArtworkField *field = plane ? objc_getAssociatedObject(plane, &kFieldKey) : nil;
+    if (field) field.renderingSuspended = YES;
+    %orig;
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -85,6 +93,7 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     UIView *plane = ((UIViewController *)self).viewIfLoaded;
     SGRArtworkField *field = plane ? objc_getAssociatedObject(plane, &kFieldKey) : nil;
     if (field) {
+        field.renderingSuspended = YES;
         field.hidden = YES;
         [field removeFromSuperview];
     }

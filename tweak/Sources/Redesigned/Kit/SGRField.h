@@ -28,6 +28,8 @@ extern NSNotificationName const SGRFieldColorDidChangeNotification;
 @property (nonatomic) BOOL flows;
 // Held still by the owner (the player while playback is paused).
 @property (nonatomic) BOOL motionHeld;
+// Suspends moving background GPU/animation loops immediately when YES (e.g., viewWillDisappear).
+@property (nonatomic) BOOL renderingSuspended;
 // When YES, engages lyrics contrast scrim + peak luminance cap on the underlying fluid field.
 @property (nonatomic) BOOL lyricsReadabilityActive;
 - (void)setLyricsReadabilityActive:(BOOL)active animated:(BOOL)animated;

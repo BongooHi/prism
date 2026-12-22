@@ -126,6 +126,7 @@ static NSDictionary *noActions(void) {
             if (!_fluid) {
                 _fluid = [[SGRFluidArtworkView alloc] initWithFrame:self.bounds];
                 _fluid.motionHeld = _motionHeld;
+                _fluid.renderingSuspended = _renderingSuspended;
                 [_fluid setLyricsReadabilityActive:_lyricsReadabilityActive animated:NO];
                 [self addSubview:_fluid];
             }
@@ -160,11 +161,27 @@ static NSDictionary *noActions(void) {
     [self setNeedsLayout];
 }
 
+static BOOL fieldHierarchyIsVisible(UIView *view) {
+    if (!view || !view.window) return NO;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden || v.alpha <= 0.01) return NO;
+    }
+    return YES;
+}
+
 - (void)setMotionHeld:(BOOL)held {
     if (held == _motionHeld) return;
     _motionHeld = held;
     _fluid.motionHeld = held;
     [self updateMotion];
+}
+
+- (void)setRenderingSuspended:(BOOL)suspended {
+    if (suspended == _renderingSuspended) return;
+    _renderingSuspended = suspended;
+    _fluid.renderingSuspended = suspended;
+    if (suspended && _flow.moving) _flow.moving = NO;
+    else [self updateMotion];
 }
 
 - (void)setLyricsReadabilityActive:(BOOL)lyricsReadabilityActive {
@@ -206,7 +223,7 @@ static NSDictionary *noActions(void) {
                                       UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification,
                                       NSProcessInfoPowerStateDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification,
                                       SGPowerThrottleDidChangeNotification]) {
-        [center addObserver:self selector:@selector(updateMotionSoon) name:name object:nil];
+        [center addObserver:self selector:@selector(updateMotionSoon:) name:name object:nil];
     }
     SGRObservePlayerTransition(self, ^(id owner) { [owner updateMotion]; }, ^(id owner) { [owner updateMotion]; });
 }
@@ -215,9 +232,21 @@ static NSDictionary *noActions(void) {
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
-// The power state is reported off the main thread.
-- (void)updateMotionSoon {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self updateMotion]; });
+// The power state is reported off the main thread; lifecycle notifications fire on main and pause immediately.
+- (void)updateMotionSoon:(NSNotification *)note {
+    if (note.name == UIApplicationDidEnterBackgroundNotification || note.name == UIApplicationWillResignActiveNotification) {
+        void (^pauseNow)(void) = ^{
+            if (self->_flow.moving) self->_flow.moving = NO;
+        };
+        if (NSThread.isMainThread) pauseNow();
+        else dispatch_async(dispatch_get_main_queue(), pauseNow);
+        return;
+    }
+    if (NSThread.isMainThread) {
+        [self updateMotion];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self updateMotion]; });
+    }
 }
 
 - (void)setHidden:(BOOL)hidden {
@@ -230,11 +259,18 @@ static NSDictionary *noActions(void) {
     [self updateMotion];
 }
 
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    if (!newWindow) {
+        if (_flow.moving) _flow.moving = NO;
+    }
+}
+
 - (void)updateMotion {
     if (!_flow) return;
     // A locked phone keeps the player in its window, so being in front counts as much as being in one.
     BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    BOOL visible = self.window != nil && !self.hidden && self.alpha > 0.01;
+    BOOL visible = fieldHierarchyIsVisible(self) && !_renderingSuspended;
     BOOL moving = _flows && !_flow.hidden && visible && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
                && !SGPowerIsThrottled() && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld;
     if (moving == _flow.moving) return;

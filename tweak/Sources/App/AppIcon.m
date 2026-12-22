@@ -32,9 +32,6 @@ static NSArray<SGAppIconOption *> *allIconOptions(void) {
         options = @[
             make(nil, @"spotify-default", @"Spotify (Default)", @"Stock Spotify App Icon", @"music.note"),
             make(@"PrismClassic", @"prism-classic", @"Prism Classic", @"Optical Refraction", @"triangle.fill"),
-            make(@"PrismGlassDisc", @"prism-glass-disc", @"Glass Disc", @"Liquid Vinyl / CD", @"opticaldisc.fill"),
-            make(@"PrismWaveform", @"prism-waveform", @"Waveform", @"Refracted Equalizer", @"waveform"),
-            make(@"PrismClearMinimal", @"prism-clear-minimal", @"Clear Minimal", @"Ultra-Clean Frosted", @"square.stack.3d.up.fill"),
             make(@"PrismDarkObsidian", @"prism-dark-obsidian", @"OLED Stealth", @"Pitch-Black Glass Outline", @"triangle"),
         ];
     });

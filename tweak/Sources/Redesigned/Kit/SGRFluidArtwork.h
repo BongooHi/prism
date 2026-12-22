@@ -57,6 +57,9 @@ NSString *SGRFluidSummary(void);
 // Freezes drift when YES (e.g., playback paused).
 @property (nonatomic) BOOL motionHeld;
 
+// Suspends GPU rendering immediately when YES (e.g., viewWillDisappear) while keeping the last frame visible.
+@property (nonatomic) BOOL renderingSuspended;
+
 // When YES, seeds from SGRNowPlayingArtwork and updates automatically on track/artwork changes.
 @property (nonatomic) BOOL tracksNowPlayingArtwork;
 

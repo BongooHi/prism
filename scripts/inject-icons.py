@@ -22,9 +22,6 @@ from PIL import Image
 
 ALTERNATES = [
     ("PrismClassic", "prism-classic"),
-    ("PrismGlassDisc", "prism-glass-disc"),
-    ("PrismWaveform", "prism-waveform"),
-    ("PrismClearMinimal", "prism-clear-minimal"),
     ("PrismDarkObsidian", "prism-dark-obsidian"),
 ]
 
@@ -114,7 +111,7 @@ def main() -> int:
                 resize_png(src, out, px)
                 staged_files[f"{app_dir}{icon_name}{suffix}"] = out.read_bytes()
 
-        # 2) In-app picker preview thumbnails (180x180) for all 5 icons under Payload/*.app/PrismIcons/
+        # 2) In-app picker preview thumbnails (180x180) for all 2 alternate icons under Payload/*.app/PrismIcons/
         for slug in required:
             src = icons_dir / f"{slug}.png"
             out = staging / "PrismIcons" / f"{slug}.png"

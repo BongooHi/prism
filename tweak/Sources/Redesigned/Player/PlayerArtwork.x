@@ -53,12 +53,48 @@ static BOOL inCoverCell(UIView *tilt) {
     return NO;
 }
 
+// Cap the Now Playing cover against the window's safe-area height and artwork band so 6.1" (iPhone 12 Pro)
+// and 6.7" (iPhone 15 Plus) screens scale with balanced proportions instead of raw screen width.
+static const CGFloat kMaxCoverSafeAreaHeightRatio = 0.44;
+static const CGFloat kMaxCoverSidePt = 372.0;
+
+static CGFloat coverFitScaleFor(UIView *tilt, SGRArtworkLayoutMode mode) {
+    UIWindow *win = tilt.window;
+    CGFloat rawSide = MAX(tilt.bounds.size.width, tilt.bounds.size.height);
+    if (!win || rawSide < kCoverMinWidth) return 1.0;
+
+    CGFloat winW = win.bounds.size.width;
+    CGFloat winH = win.bounds.size.height;
+    UIEdgeInsets safe = win.safeAreaInsets;
+    CGFloat safeH = MAX(320.0, winH - safe.top - safe.bottom);
+
+    CGFloat maxByBand = CGFLOAT_MAX;
+    for (UIView *v = tilt.superview; v; v = v.superview) {
+        if (v.bounds.size.width >= winW - 1.0 && v.bounds.size.height >= 180.0) {
+            maxByBand = MAX(180.0, v.bounds.size.height - 16.0);
+            break;
+        }
+    }
+
+    if (mode == SGRArtworkLayoutFullScreen) {
+        CGFloat fullSide = rawSide * 1.12;
+        if (maxByBand < CGFLOAT_MAX && fullSide > maxByBand) {
+            return MAX(0.70, maxByBand / fullSide);
+        }
+        return 1.0;
+    }
+
+    CGFloat maxSide = MIN(MIN(safeH * kMaxCoverSafeAreaHeightRatio, maxByBand), kMaxCoverSidePt);
+    return MIN(1.0, MAX(0.70, maxSide / rawSide));
+}
+
 static void scaleCover(UIView *tilt, CGFloat scale) {
     UIView *cover = coverIn(tilt);
     if (!cover) return;
     SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
     SGRArtworkLayoutMode mode = SGRCurrentArtworkLayout();
-    CGFloat layoutScale = (mode == SGRArtworkLayoutFullScreen) ? (scale * 1.12) : scale;
+    CGFloat fitScale = coverFitScaleFor(tilt, mode);
+    CGFloat layoutScale = ((mode == SGRArtworkLayoutFullScreen) ? (scale * 1.12) : scale) * fitScale;
     // Gently raise the artwork when idle to trim the empty top gap above the cover while staying
     // identity-aligned during open/close morph transitions.
     CGFloat liftY = SGRPlayerIsTransitioning() ? 0.0 : -10.0;
