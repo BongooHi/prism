@@ -886,7 +886,7 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     if (shouldAnimate) {
         _lyricsDimAnimating = YES;
         _lastFrameTime = 0;
-        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        [UIView animateWithDuration:0.48 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
             self->_lyricsScrim.alpha = active ? 1.0 : 0.0;
         } completion:nil];
     } else {
@@ -1109,7 +1109,7 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     }
 
     if (_lyricsDimAnimating) {
-        float step = (float)(dt / 0.28);
+        float step = (float)(dt / 0.48);
         if (_targetLyricsDim > _lyricsDimFactor) {
             _lyricsDimFactor = fminf(_targetLyricsDim, _lyricsDimFactor + step);
         } else {

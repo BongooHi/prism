@@ -4216,12 +4216,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     // MARK: - DisplayLink & Battery / Thermal Guardrails
 
     private func canRunDisplayLink() -> Bool {
-        guard window != nil, !isHidden, alpha > 0.01 else { return false }
-        var cur: UIView? = superview
-        while let v = cur {
-            if v.isHidden || v.alpha <= 0.01 { return false }
-            cur = v.superview
-        }
+        guard window != nil else { return false }
         if hostDelegate?.spicyLyricsIsAppBackgrounded() == true { return false }
         return UIApplication.shared.applicationState == .active
     }

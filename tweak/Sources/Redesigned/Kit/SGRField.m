@@ -204,7 +204,7 @@ static BOOL fieldHierarchyIsVisible(UIView *view) {
         CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"opacity"];
         anim.fromValue = @(from);
         anim.toValue = @(targetOpacity);
-        anim.duration = 0.28;
+        anim.duration = 0.48;
         anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [_fallbackScrim addAnimation:anim forKey:@"opacity"];
     } else {

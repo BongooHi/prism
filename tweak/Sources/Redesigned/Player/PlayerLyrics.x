@@ -41,8 +41,12 @@ static const CGFloat kLyricsTop = 26;          // generous breathing room betwee
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
 // The lines are a surface arriving, not something moving: they come up from just under full size as the
 // room for them opens, and go at once when it closes. An exit the eye waits through reads as a stall.
-static const CGFloat kLyricsEnterScale = 0.96;
-static const NSTimeInterval kLyricsIn = 0.3, kLyricsInDelay = 0.12;
+static const CGFloat kLyricsEnterScale = 0.965;
+static const NSTimeInterval kLyricsIn = 0.42, kLyricsInDelay = 0.16;
+static const NSTimeInterval kLyricsOut = 0.28;
+static const NSTimeInterval kOverlaySwapDuration = 0.38;
+static const NSTimeInterval kOverlaySpringDuration = 0.62;
+static const CGFloat kOverlaySpringDamping = 0.92;
 // A track that changes while the lines are up has this long to bring its own before they are put away.
 static const NSTimeInterval kLyricsGrace = 3;
 // Below this the player has not laid out yet and nothing can be measured from it.
@@ -351,7 +355,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         if (animated && !SGRReduceMotion()) {
             overlay.stage.alpha = 0;
             overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
-            [UIView animateWithDuration:0.26 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            [UIView animateWithDuration:kOverlaySwapDuration delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
                 overlay.stage.alpha = 1;
                 overlay.stage.transform = CGAffineTransformIdentity;
             } completion:nil];
@@ -430,8 +434,8 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             [host layoutIfNeeded];
             [CATransaction commit];
         }];
-        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86 initialVelocity:CGVectorMake(0, 0)];
-        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.42 timingParameters:timing];
+        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:kOverlaySpringDuration timingParameters:timing];
         sg_transitionAnimator = anim;
         [anim addAnimations:^{
             overlay.thumb.transform = away;
@@ -483,12 +487,12 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             [host layoutIfNeeded];
             [CATransaction commit];
         }];
-        [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        [UIView animateWithDuration:kLyricsOut delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
             overlay.stage.alpha = 0;
             overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
         } completion:nil];
-        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86 initialVelocity:CGVectorMake(0, 0)];
-        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.42 timingParameters:timing];
+        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:kOverlaySpringDuration timingParameters:timing];
         sg_transitionAnimator = anim;
         [anim addAnimations:^{
             overlay.thumb.transform = CGAffineTransformIdentity;

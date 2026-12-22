@@ -31,9 +31,6 @@
 #define SGKeySpicyAPIKey @"spotifyglass.spicyApiKey"
 // Selected preset for the grouped Sources UI (Balanced / Syllable Strict / Asian-Anime / Custom).
 #define SGKeyLyricsPreset @"spotifyglass.lyricsPreset"
-// Configurable total timeout for the lyrics fetch waterfall (2s-15s, default 4s, enabled by default).
-#define SGKeyLyricsFetchTimeoutEnabled @"spotifyglass.lyricsFetchTimeoutEnabled"
-#define SGKeyLyricsFetchTimeoutSeconds @"spotifyglass.lyricsFetchTimeoutSeconds"
 
 typedef NS_ENUM(NSInteger, SGLyricsTier) {
     SGLyricsTierPrimary = 0,    // Primary (Syllable / Word)
@@ -155,9 +152,6 @@ NSString *SGLyricsString(id value);
 
 // Fetch lifecycle status & cache management for UI overlays and Mod Settings.
 extern NSString *const SGLyricsStatusDidChangeNotification;
-BOOL SGLyricsFetchTimeoutEnabled(void);
-NSTimeInterval SGLyricsFetchTimeoutSeconds(void);
-BOOL SGLyricsDidTimeoutForTrack(NSString *trackID);
 BOOL SGLyricsIsFetchingForTrack(NSString *trackID);
 BOOL SGLyricsDidExhaustForTrack(NSString *trackID);
 void SGLyricsCancelFetchForTrack(NSString *trackID);

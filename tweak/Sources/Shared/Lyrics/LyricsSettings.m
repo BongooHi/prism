@@ -151,24 +151,8 @@ SGModSection *SGLyricsSourcesSection(BOOL namingSource) {
         if (names.count == 1) return names.firstObject;
         return [NSString stringWithFormat:@"%@ +%lu", names.firstObject, (unsigned long)(names.count - 1)];
     };
-    SGModRow *fetchTimeout = SGSwitchRow(@"Lyrics Fetch Timeout",
-                                         @"Show No lyrics instead of hanging when providers stall",
-                                         SGKeyLyricsFetchTimeoutEnabled);
-    SGModRow *timeoutDuration = SGSliderRow(@"Timeout duration", nil, 2.0, 15.0, 1.0,
-        ^double { return SGLyricsFetchTimeoutSeconds(); },
-        ^(double v) {
-            NSInteger sec = (NSInteger)llround(v);
-            if (sec < 2) sec = 2;
-            if (sec > 15) sec = 15;
-            SGSetInt(SGKeyLyricsFetchTimeoutSeconds, sec);
-        },
-        ^NSString *(double v) { return [NSString stringWithFormat:@"%lds", (long)llround(v)]; });
-    timeoutDuration.visible = ^BOOL { return SGLyricsFetchTimeoutEnabled(); };
-
     NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObjects:sources,
-        SGSwitchRow(@"Lyrics for every track", @"Even where Spotify has none", SGKeyLyricsAllTracks),
-        fetchTimeout,
-        timeoutDuration, nil];
+        SGSwitchRow(@"Lyrics for every track", @"Even where Spotify has none", SGKeyLyricsAllTracks), nil];
     if (namingSource) [rows addObject:SGSwitchRow(@"Show source", @"Attribution & mapper credits at bottom of lyrics", SGKeyLyricsCredit)];
     return SGSection(@"Sources", rows);
 }
