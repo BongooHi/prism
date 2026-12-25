@@ -386,11 +386,11 @@ public final class SGSpicyLyricsParser: NSObject {
 
     // MARK: - 3. LRC Parser (Standard [mm:ss.xx] & Enhanced Word-Level <mm:ss.xx>)
 
-    @objc(parseLRC:trackURI:sourceId:sourceName:)
     private static let lrcLineStampRegex = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]")
     private static let lrcWordStampRegex = try? NSRegularExpression(pattern: "<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>")
     private static let lrcMetaByRegex = try? NSRegularExpression(pattern: "^\\[(?:by|author|re|tool):\\s*([^\\]]+)\\]$", options: [.caseInsensitive])
 
+    @objc(parseLRC:trackURI:sourceId:sourceName:)
     public static func parseLRC(
         _ lrc: String,
         trackURI: String,

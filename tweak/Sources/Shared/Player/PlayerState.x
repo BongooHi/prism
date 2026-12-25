@@ -13,6 +13,7 @@ static NSHashTable<id<SGPlayerStateObserver>> *sg_stateObservers;
 static SPTPlayerState *sg_playerState;
 static __weak id<SPTPlayer> sg_player;
 static NSString *sg_stateKey;
+static double sg_lastPausedPos = -1.0;
 // Set once the now playing platform has reported; the mod's own observer on the player stands down.
 static BOOL sg_platformReported = NO;
 
@@ -52,7 +53,19 @@ static void publish(SPTPlayerState *state) {
     if (!state) return;
     sg_playerState = state;
     NSString *key = keyOf(state);
-    if ([key isEqualToString:sg_stateKey]) return;
+    BOOL pausedSeek = NO;
+    if (state.isPaused) {
+        double pos = [state respondsToSelector:@selector(positionAsOfTimestamp)]
+            ? state.positionAsOfTimestamp
+            : ([state respondsToSelector:@selector(position)] ? state.position : -1.0);
+        if (pos >= 0.0) {
+            if (sg_lastPausedPos >= 0.0 && fabs(pos - sg_lastPausedPos) > 0.25) pausedSeek = YES;
+            sg_lastPausedPos = pos;
+        }
+    } else {
+        sg_lastPausedPos = -1.0;
+    }
+    if (!pausedSeek && [key isEqualToString:sg_stateKey]) return;
     sg_stateKey = key;
     NSArray<id<SGPlayerStateObserver>> *snapshot = sg_stateObservers.allObjects;
     for (id<SGPlayerStateObserver> observer in snapshot) {
