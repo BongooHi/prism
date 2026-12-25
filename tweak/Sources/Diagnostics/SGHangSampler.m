@@ -4,6 +4,7 @@
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <stdatomic.h>
+#import <os/lock.h>
 #import "Core/SGCore.h"
 #import "SGHangSampler.h"
 
@@ -18,6 +19,7 @@ static uintptr_t sg_stackLow, sg_stackHigh;
 static atomic_int sg_watches;
 static atomic_uint_fast64_t sg_pending;   // mach time of the ping not answered yet, 0 when none
 static atomic_bool sg_running;
+static os_unfair_lock sg_reasonLock = OS_UNFAIR_LOCK_INIT;
 static NSString *sg_reason;
 
 static double seconds(uint64_t mach) {
@@ -104,7 +106,14 @@ static void *watch(void *unused) {
                     int count = walk(frames);
                     samples++;
                     lastSample = stalled;
-                    if (count) logSample(frames, count, stalled, samples, sg_reason);
+                    if (count) {
+                        @autoreleasepool {
+                            os_unfair_lock_lock(&sg_reasonLock);
+                            NSString *reasonCopy = sg_reason;
+                            os_unfair_lock_unlock(&sg_reasonLock);
+                            logSample(frames, count, stalled, samples, reasonCopy ?: @"unknown");
+                        }
+                    }
                 }
             }
         }
@@ -126,7 +135,9 @@ void SGHangSamplerStart(NSString *reason, NSTimeInterval duration) {
         sg_stackHigh = (uintptr_t)pthread_get_stackaddr_np(main);
         sg_stackLow = sg_stackHigh - pthread_get_stacksize_np(main);
     }
+    os_unfair_lock_lock(&sg_reasonLock);
     sg_reason = [reason copy];
+    os_unfair_lock_unlock(&sg_reasonLock);
     atomic_fetch_add(&sg_watches, 1);
     if (!atomic_exchange(&sg_running, true)) {
         pthread_t thread;

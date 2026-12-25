@@ -36,18 +36,27 @@ static CGColorRef copyBlack(CGColorRef color) {
 
 %hook CAGradientLayer
 - (void)setColors:(NSArray *)colors {
-    NSMutableArray *mapped = [[NSMutableArray alloc] initWithCapacity:colors.count];
-    for (id entry in colors) {
+    if (!colors.count) {
+        %orig;
+        return;
+    }
+    NSMutableArray *mapped = nil;
+    for (NSUInteger i = 0; i < colors.count; i++) {
+        id entry = colors[i];
         CGColorRef color = (__bridge CGColorRef)entry;
         if (!isBaseGrey(color)) {
-            [mapped addObject:entry];
+            if (mapped) [mapped addObject:entry];
             continue;
+        }
+        if (!mapped) {
+            mapped = [[NSMutableArray alloc] initWithCapacity:colors.count];
+            for (NSUInteger j = 0; j < i; j++) [mapped addObject:colors[j]];
         }
         CGColorRef black = copyBlack(color);
         [mapped addObject:(__bridge id)black];
         CGColorRelease(black);
     }
-    %orig(colors ? mapped : nil);
+    %orig(mapped ?: colors);
 }
 %end
 
@@ -57,7 +66,9 @@ static CGColorRef copyBlack(CGColorRef color) {
 - (void)viewDidLayoutSubviews {
     %orig;
     for (UIView *sub in ((UIViewController *)self).view.subviews) {
-        if ([sub isKindOfClass:UICollectionView.class]) sub.backgroundColor = UIColor.blackColor;
+        if ([sub isKindOfClass:UICollectionView.class] && ![sub.backgroundColor isEqual:UIColor.blackColor]) {
+            sub.backgroundColor = UIColor.blackColor;
+        }
     }
 }
 %end

@@ -349,6 +349,16 @@ static NSData *encodeCachedPalette(SGRPalette *p) {
     [self paletteForImage:image identity:nil request:request completion:completion];
 }
 
+static NSUInteger paletteMemoryCost(SGRPalette *p) {
+    NSUInteger cost = 256;
+    for (UIImage *img in @[p.backdrop ?: NSNull.null, p.dissolve ?: NSNull.null]) {
+        if (![img isKindOfClass:UIImage.class]) continue;
+        CGImageRef cg = img.CGImage;
+        if (cg) cost += (NSUInteger)(CGImageGetBytesPerRow(cg) * CGImageGetHeight(cg));
+    }
+    return cost;
+}
+
 + (void)paletteForImage:(UIImage *)image identity:(NSString *)identity request:(SGRPaletteRequest)request completion:(void (^)(SGRPalette *palette))completion {
     if (!completion) return;
     if (!image) {
@@ -371,7 +381,7 @@ static NSData *encodeCachedPalette(SGRPalette *p) {
             NSData *diskData = SGCacheReadData(@"artwork-palette", cacheKey, 14 * 24 * 60 * 60);
             SGRPalette *diskHit = decodeCachedPalette(diskData);
             if (diskHit) {
-                SGCacheWriteObject(@"artwork-palette-obj", cacheKey, diskHit, 1);
+                SGCacheWriteObject(@"artwork-palette-obj", cacheKey, diskHit, paletteMemoryCost(diskHit));
                 dispatch_async(dispatch_get_main_queue(), ^{ completion(diskHit); });
                 return;
             }
@@ -400,7 +410,7 @@ static NSData *encodeCachedPalette(SGRPalette *p) {
                 CGImageRelease(blurred);
             }
             if (cacheKey) {
-                SGCacheWriteObject(@"artwork-palette-obj", cacheKey, palette, 1);
+                SGCacheWriteObject(@"artwork-palette-obj", cacheKey, palette, paletteMemoryCost(palette));
                 NSData *encoded = encodeCachedPalette(palette);
                 if (encoded) SGCacheWriteData(@"artwork-palette", cacheKey, encoded);
             }

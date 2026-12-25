@@ -230,18 +230,25 @@ static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
-    _cdBackdropBlur.frame = bounds;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _scrim.frame = CGRectMake(0, 0, bounds.size.width, MIN(kTopScrim, bounds.size.height));
+    if (!CGRectEqualToRect(_cdBackdropBlur.frame, bounds)) _cdBackdropBlur.frame = bounds;
+    CGRect scrimFrame = CGRectMake(0, 0, bounds.size.width, MIN(kTopScrim, bounds.size.height));
     CGFloat fade = round(bounds.size.height * kDissolve);
-    _dissolve.frame = CGRectMake(0, bounds.size.height - fade, bounds.size.width, fade);
-    [CATransaction commit];
+    CGRect dissolveFrame = CGRectMake(0, bounds.size.height - fade, bounds.size.width, fade);
+    if (!CGRectEqualToRect(_scrim.frame, scrimFrame) || !CGRectEqualToRect(_dissolve.frame, dissolveFrame)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _scrim.frame = scrimFrame;
+        _dissolve.frame = dissolveFrame;
+        [CATransaction commit];
+    }
 
     BOOL showCD = (SGRCurrentAlbumHeaderStyle() == SGRAlbumHeaderWithCD);
-    _cdBackdropBlur.hidden = !showCD;
-    _cdView.hidden = !showCD;
-    _sleeveShadow.hidden = !showCD;
+    if (_cdBackdropBlur.hidden != !showCD) _cdBackdropBlur.hidden = !showCD;
+    if (_cdView.hidden != !showCD) {
+        _cdView.hidden = !showCD;
+        [_cdView updateMotion];
+    }
+    if (_sleeveShadow.hidden != !showCD) _sleeveShadow.hidden = !showCD;
     if (!showCD) return;
 
     // Position square album sleeve + spinning detailed CD with ~64% of the CD exposed to the right.
@@ -254,11 +261,17 @@ static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) 
     CGFloat startX = round((bounds.size.width - groupW) / 2.0);
     CGFloat startY = round(topSafe + MAX(0, (availH - sleeveSide) * 0.36));
 
-    _sleeveShadow.frame = CGRectMake(startX, startY, sleeveSide, sleeveSide);
-    _sleeveCover.frame = _sleeveShadow.bounds;
-    _sleeveSpine.frame = CGRectMake(8, 0, 1.5, sleeveSide);
+    CGRect sleeveFrame = CGRectMake(startX, startY, sleeveSide, sleeveSide);
+    if (!CGRectEqualToRect(_sleeveShadow.frame, sleeveFrame)) {
+        _sleeveShadow.frame = sleeveFrame;
+        _sleeveShadow.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_sleeveShadow.bounds cornerRadius:12].CGPath;
+    }
+    if (!CGRectEqualToRect(_sleeveCover.frame, _sleeveShadow.bounds)) _sleeveCover.frame = _sleeveShadow.bounds;
+    CGRect spineFrame = CGRectMake(8, 0, 1.5, sleeveSide);
+    if (!CGRectEqualToRect(_sleeveSpine.frame, spineFrame)) _sleeveSpine.frame = spineFrame;
 
-    _cdView.frame = CGRectMake(startX + sleeveSide - round(discSide * 0.36), startY + 2.0, discSide, discSide);
+    CGRect cdFrame = CGRectMake(startX + sleeveSide - round(discSide * 0.36), startY + 2.0, discSide, discSide);
+    if (!CGRectEqualToRect(_cdView.frame, cdFrame)) _cdView.frame = cdFrame;
     [_cdView configureWithStyle:SGRCurrentDiscStyle() albumTitle:_albumTitle artistName:_artistName];
 }
 

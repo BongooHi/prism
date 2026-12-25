@@ -53,7 +53,8 @@ static void glassBehindRoundButtons(UIViewController *unit) {
         // Dark whatever the system is set to: the player is presented outside the navigation stacks
         // Spotify makes dark itself, so its panes took the system's light glass on a phone in light mode.
         if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        glass.frame = CGRectMake(CGRectGetMidX(f) - side / 2, CGRectGetMidY(f) - side / 2, side, side);
+        CGRect gFrame = CGRectMake(CGRectGetMidX(f) - side / 2, CGRectGetMidY(f) - side / 2, side, side);
+        if (!CGRectEqualToRect(glass.frame, gFrame)) glass.frame = gFrame;
         SGShapeGlass(glass, side / 2, YES);
     }
     SGHideGlassFrom(host, index);
@@ -70,7 +71,7 @@ static void glassBehindRoundButtons(UIViewController *unit) {
 
 static char kBackdropKey;
 
-static UIImage *sg_cover;       // the cover the backdrop stands on, compared by pointer
+static __weak UIImage *sg_cover; // compared by pointer without pinning full-res artwork in RAM
 static UIImage *sg_coverSmall;
 static __weak UIImageView *sg_coverView;
 
@@ -150,6 +151,10 @@ static UIView *backdropIn(UIView *plane) {
     CGSize size = tilt.bounds.size;
     // The player's cover only; the bar downstairs carries a 40pt one of its own.
     if (size.width < 200) return;
+    static char kTiltSizedKey;
+    NSValue *lastVal = objc_getAssociatedObject(tilt, &kTiltSizedKey);
+    if (lastVal && CGSizeEqualToSize(lastVal.CGSizeValue, size)) return;
+    objc_setAssociatedObject(tilt, &kTiltSizedKey, [NSValue valueWithCGSize:size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     SGForEachView(tilt, ^(UIView *view) {
         if (view == tilt || !CGSizeEqualToSize(view.bounds.size, size)) return;
         view.layer.cornerRadius = kArtRadius;

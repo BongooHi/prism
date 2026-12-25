@@ -13,7 +13,7 @@ static void soften(UIScrollView *scrollView) {
         UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
         UIScrollEdgeEffect *bottom = scrollView.bottomEdgeEffect;
         UIScrollEdgeEffectStyle *soft = UIScrollEdgeEffectStyle.softStyle;
-        if (top.style == objc_getAssociatedObject(scrollView, &setKey) && bottom.style == soft) return;
+        if ((top.style == soft || [top.style isEqual:soft]) && (bottom.style == soft || [bottom.style isEqual:soft])) return;
         top.style = soft;
         bottom.style = soft;
         objc_setAssociatedObject(scrollView, &setKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

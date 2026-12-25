@@ -372,7 +372,8 @@ void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPau
 }
 
 static void updateMarqueeTimer(void) {
-    BOOL shouldRun = sg_infoHost.window != nil && sg_titleElementRef != nil && !SGPlayerState().isPaused;
+    BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    BOOL shouldRun = front && sg_infoHost.window != nil && sg_titleElementRef != nil && !SGPlayerState().isPaused;
     if (!shouldRun) {
         if (sg_marqueeTimer) {
             [sg_marqueeTimer invalidate];
@@ -381,10 +382,11 @@ static void updateMarqueeTimer(void) {
         return;
     }
     if (sg_marqueeTimer) return;
-    sg_marqueeTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(NSTimer *timer) {
+    sg_marqueeTimer = [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
         UIView *host = sg_infoHost;
         UIView *elem = sg_titleElementRef;
-        if (!host || !host.window || !elem) {
+        BOOL active = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+        if (!active || !host || !host.window || !elem) {
             [timer invalidate];
             if (sg_marqueeTimer == timer) sg_marqueeTimer = nil;
             return;
@@ -399,6 +401,7 @@ static void updateMarqueeTimer(void) {
         }
         SGRPlayerApplyMarqueeMask(elem, sg_lastAllowedWidth, NO);
     }];
+    sg_marqueeTimer.tolerance = 0.04;
 }
 
 static BOOL sg_inHeaderLayout;
@@ -993,13 +996,18 @@ void SGRPlayerRefreshHeaderLayout(void) {
     _lastTrackURI = uri;
     _lastPaused = paused ? 1 : 0;
 
+    if (SGAppIsBackgrounded()) {
+        updateMarqueeTimer();
+        return;
+    }
+
     UIView *host = sg_infoHost;
     UIView *elem = sg_titleElementRef;
     // Immediately sync all header & Like/Star icons on every track change or state update.
     if (trackChanged) {
         UIView *oldAdd = host ? objc_getAssociatedObject(host, &kAddKey) : nil;
         if (oldAdd) objc_setAssociatedObject(oldAdd, &kLikedStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (elem && (SGRPlayerQueueOpen() || SGRPlayerLyricsOpen()) && !SGRReduceMotion()) {
+        if (elem && elem.window && (SGRPlayerQueueOpen() || SGRPlayerLyricsOpen()) && !SGRReduceMotion()) {
             CATransition *fade = [CATransition animation];
             fade.type = kCATransitionFade;
             fade.duration = 0.28;
@@ -1007,17 +1015,25 @@ void SGRPlayerRefreshHeaderLayout(void) {
             [elem.layer addAnimation:fade forKey:@"sgr.titleCrossfade"];
         }
     }
-    if (host && !sg_headerTransitioning) {
+    if (!host || !host.window) {
+        updateMarqueeTimer();
+        return;
+    }
+    if (!sg_headerTransitioning) {
         __weak UIView *weakHostSync = host;
         SGRPlayerLayoutHeaderRow(host, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
         if (trackChanged) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIView *h = weakHostSync;
-                if (h && !sg_headerTransitioning) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+                if (!SGAppIsBackgrounded() && h && h.window && !sg_headerTransitioning) {
+                    SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+                }
             });
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIView *h = weakHostSync;
-                if (h && !sg_headerTransitioning) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+                if (!SGAppIsBackgrounded() && h && h.window && !sg_headerTransitioning) {
+                    SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+                }
             });
         }
     }
@@ -1028,11 +1044,11 @@ void SGRPlayerRefreshHeaderLayout(void) {
             __weak UIView *weakHost = host;
             __weak UIView *weakElem = elem;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (sg_headerTransitioning) return;
+                if (sg_headerTransitioning || SGAppIsBackgrounded()) return;
                 UIView *h = weakHost;
-                if (h) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
+                if (h && h.window) SGRPlayerLayoutHeaderRow(h, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
                 UIView *e = weakElem;
-                if (!e) return;
+                if (!e || !e.window) return;
                 BOOL stillPaused = SGPlayerState().isPaused;
                 SGRPlayerResetMarquee(e, stillPaused);
                 SGRPlayerApplyMarqueeMask(e, sg_lastAllowedWidth, stillPaused);
@@ -1070,6 +1086,14 @@ static SGRPlayerHeaderMarqueeWatcher *sg_marqueeWatcher;
     %init;
     sg_marqueeWatcher = [SGRPlayerHeaderMarqueeWatcher new];
     SGAddPlayerStateObserver(sg_marqueeWatcher);
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification,
+                                      UIApplicationWillResignActiveNotification,
+                                      UIApplicationDidBecomeActiveNotification]) {
+        [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            updateMarqueeTimer();
+        }];
+    }
     SGRequireClasses(@[
         @"_TtC20NowPlaying_ModesImpl18HeaderElementsUnit",
         @"_TtC20NowPlaying_ModesImpl23InformationElementsUnit",

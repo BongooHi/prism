@@ -69,6 +69,16 @@ static UIImage *primaryBundleIcon(void) {
 }
 
 static UIImage *previewImageFor(SGAppIconOption *option) {
+    static NSCache<NSString *, UIImage *> *previewCache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        previewCache = [NSCache new];
+        previewCache.countLimit = 16;
+    });
+    NSString *cacheKey = option.slug ?: @"default";
+    UIImage *cached = [previewCache objectForKey:cacheKey];
+    if (cached) return cached;
+
     NSBundle *bundle = NSBundle.mainBundle;
     UIImage *raw = nil;
     if (!option.iconName) {
@@ -85,7 +95,7 @@ static UIImage *previewImageFor(SGAppIconOption *option) {
     CGSize target = CGSizeMake(48, 48);
     if (raw) {
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:target];
-        return [[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        UIImage *rendered = [[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             CGRect rect = (CGRect){CGPointZero, target};
             UIBezierPath *squircle = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:11];
             [squircle addClip];
@@ -94,6 +104,8 @@ static UIImage *previewImageFor(SGAppIconOption *option) {
             squircle.lineWidth = 1;
             [squircle stroke];
         }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (rendered) [previewCache setObject:rendered forKey:cacheKey];
+        return rendered;
     }
     return SGTileImage(option.fallbackSymbol);
 }

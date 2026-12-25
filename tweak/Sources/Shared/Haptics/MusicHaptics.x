@@ -98,10 +98,10 @@ static float sg_mono[kMonoFrames];
 
 static void pushEvent(const SGMusicEvent *event, void *context) {
     unsigned head = atomic_load_explicit(&sg_head, memory_order_relaxed);
-    unsigned tail = atomic_load_explicit(&sg_tail, memory_order_relaxed);
+    unsigned tail = atomic_load_explicit(&sg_tail, memory_order_acquire);
     if (head - tail >= kRingSize) return;
     sg_ring[head & (kRingSize - 1)] = *event;
-    atomic_store_explicit(&sg_head, head + 1, memory_order_relaxed);
+    atomic_store_explicit(&sg_head, head + 1, memory_order_release);
 }
 
 static inline float sampleAt(const void *data, UInt32 index, UInt32 bytes, BOOL isFloat, UInt32 fraction) {
@@ -457,7 +457,8 @@ static void *playerLoop(void *unused) {
             BOOL rumbles = follows != SGMusicFollowsBeat, snares = follows != SGMusicFollowsBass;
             if (!rumbles) stopRumble(CHHapticTimeImmediate);
             BOOL any = NO;
-            unsigned head = atomic_load(&sg_head), tail = atomic_load(&sg_tail);
+            unsigned head = atomic_load_explicit(&sg_head, memory_order_acquire);
+            unsigned tail = atomic_load_explicit(&sg_tail, memory_order_relaxed);
             if (tail != head && startEngine()) {
                 for (; tail != head; tail++) {
                     SGMusicEvent event = sg_ring[tail & (kRingSize - 1)];
@@ -469,7 +470,7 @@ static void *playerLoop(void *unused) {
                 }
                 any = YES;
             }
-            atomic_store(&sg_tail, head);
+            atomic_store_explicit(&sg_tail, head, memory_order_release);
             if (any) {
                 lastEvent = now;
                 idle = NO;
@@ -507,7 +508,7 @@ static void updateListening(void) {
             pthread_attr_init(&attributes);
             pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
             pthread_t thread;
-            pthread_create(&thread, &attributes, playerLoop, NULL);
+            if (pthread_create(&thread, &attributes, playerLoop, NULL) == 0) pthread_detach(thread);
             pthread_attr_destroy(&attributes);
         });
     }

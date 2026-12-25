@@ -810,16 +810,26 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     CGFloat targetBarW = (leftCount <= 2)
         ? MIN(w - 96.0, MAX(224.0, round(w * 0.59)))
         : MIN(w - 92.0, leftCount * 82.0 + 72.0);
-    _leftTabBar.transform = CGAffineTransformIdentity;
     CGRect leftBarFrame = CGRectMake(0, 0, targetBarW, h);
+    BOOL leftBoundsChanged = !CGRectEqualToRect(_leftTabBar.bounds, leftBarFrame);
+    if (leftBoundsChanged) {
+        _leftTabBar.bounds = leftBarFrame;
+    }
+    CGPoint leftBarCenter = CGPointMake(targetBarW / 2.0, h / 2.0);
+    if (!CGPointEqualToPoint(_leftTabBar.center, leftBarCenter)) {
+        _leftTabBar.center = leftBarCenter;
+    }
     BOOL animating = _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
     if (!collapsed && !animating) {
-        if (!CGRectEqualToRect(_leftTabBar.frame, leftBarFrame)) _leftTabBar.frame = leftBarFrame;
-        _leftTabBar.hidden = NO;
-        _leftTabBar.alpha = 1.0;
-        _leftTabBar.userInteractionEnabled = YES;
-        [_leftTabBar setNeedsLayout];
-        [_leftTabBar layoutIfNeeded];
+        BOOL wasHidden = _leftTabBar.hidden;
+        if (wasHidden) _leftTabBar.hidden = NO;
+        if (!CGAffineTransformIsIdentity(_leftTabBar.transform)) _leftTabBar.transform = CGAffineTransformIdentity;
+        if (fabs(_leftTabBar.alpha - 1.0) > 0.001) _leftTabBar.alpha = 1.0;
+        if (!_leftTabBar.userInteractionEnabled) _leftTabBar.userInteractionEnabled = YES;
+        if (leftBoundsChanged || wasHidden) {
+            [_leftTabBar setNeedsLayout];
+            [_leftTabBar layoutIfNeeded];
+        }
         restoreTabBarPlatterVisibility(_leftTabBar);
     }
 
@@ -864,15 +874,18 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     CGFloat rightSide = collapsed ? kAppleCompactH : expSide;
     CGFloat rightMargin = collapsed ? kAppleCompactMargin : expMargin;
     CGFloat rightY = collapsed ? cmpY : expY;
-    _rightCircle.transform = CGAffineTransformIdentity;
+    if (!CGAffineTransformIsIdentity(_rightCircle.transform)) _rightCircle.transform = CGAffineTransformIdentity;
     CGRect rightFrame = CGRectMake(w - rightMargin - rightSide, rightY, rightSide, rightSide);
     if (!CGRectEqualToRect(_rightCircle.frame, rightFrame)) _rightCircle.frame = rightFrame;
-    _rightGlass.alpha = 1.0;
-    _rightGlass.contentView.clipsToBounds = YES;
-    _rightGlass.frame = _rightCircle.bounds;
+    if (fabs(_rightGlass.alpha - 1.0) > 0.001) _rightGlass.alpha = 1.0;
+    if (!_rightGlass.contentView.clipsToBounds) _rightGlass.contentView.clipsToBounds = YES;
+    if (!CGRectEqualToRect(_rightGlass.frame, _rightCircle.bounds)) _rightGlass.frame = _rightCircle.bounds;
     SGShapeGlass(_rightGlass, rightSide / 2.0, YES);
     CGFloat iconSide = collapsed ? 22.0 : 25.0;
-    _rightIcon.frame = CGRectMake(round((rightSide - iconSide) / 2.0), round((rightSide - iconSide) / 2.0), iconSide, iconSide);
+    CGRect iconBounds = CGRectMake(0, 0, iconSide, iconSide);
+    if (!CGRectEqualToRect(_rightIcon.bounds, iconBounds)) _rightIcon.bounds = iconBounds;
+    CGPoint iconCenter = CGPointMake(rightSide / 2.0, rightSide / 2.0);
+    if (!CGPointEqualToPoint(_rightIcon.center, iconCenter)) _rightIcon.center = iconCenter;
 }
 
 - (void)layoutSubviews {
@@ -1223,9 +1236,12 @@ static UIView *tabBarOf(UIView *item) {
     return nil;
 }
 
+static BOOL sg_inTabBarLayout;
+
 %hook _TtC23NavigationUI_TabBarImpl10TabBarView
 - (void)layoutSubviews {
     %orig;
+    sg_inTabBarLayout = YES;
     SGRComposeTabBar((UIView *)self);
     for (UIView *sub in ((UIView *)self).subviews) {
         if (![sub isKindOfClass:SGRTabBarHost.class]) [sub layoutIfNeeded];
@@ -1233,6 +1249,7 @@ static UIView *tabBarOf(UIView *item) {
     holdHome((UIView *)self);
     syncBar((UIView *)self);
     SGRLogTabBarRow((UIView *)self);
+    sg_inTabBarLayout = NO;
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
@@ -1254,6 +1271,7 @@ static UIView *tabBarOf(UIView *item) {
 
 // The bar's own pass runs before Spotify has filled the row; the items lay out as they arrive.
 static void itemDidLayOut(UIView *item) {
+    if (sg_inTabBarLayout) return;
     UIView *bar = tabBarOf(item);
     if (!bar) return;
     SGRComposeTabBar(bar);
@@ -1296,6 +1314,16 @@ static void itemDidLayOut(UIView *item) {
 // Responsive iOS 26 minimize-on-scroll: always expands near top, ignores bottom rubber-band rebound
 // and horizontal carousels, uses lowered drag thresholds (22pt down / 18pt up) plus fast-flick
 // velocity checks (even during deceleration), and prevents jitter with a short 0.20s cooldown.
+// Uses a reusable box object so 120Hz scrolling allocates zero NSNumber/associated objects per tick.
+@interface SGRScrollAnchorBox : NSObject {
+@public
+    CGFloat y;
+    BOOL valid;
+}
+@end
+@implementation SGRScrollAnchorBox
+@end
+
 static char kLastOffsetKey;
 static CFTimeInterval sg_lastTabBarFlipTime;
 %hook UIScrollView
@@ -1315,14 +1343,21 @@ static CFTimeInterval sg_lastTabBarFlipTime;
     CGFloat maxY = MAX(minY, self.contentSize.height + self.adjustedContentInset.bottom - self.bounds.size.height);
     CFTimeInterval now = CACurrentMediaTime();
 
+    SGRScrollAnchorBox *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
+    if (!anchor) {
+        anchor = [SGRScrollAnchorBox new];
+        anchor->y = offset.y;
+        anchor->valid = YES;
+        objc_setAssociatedObject(self, &kLastOffsetKey, anchor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
     // Always expand at or near the top resting offset, and never contract on top rubber-band rebound.
     if (offset.y <= minY + 24.0) {
+        anchor->y = offset.y;
+        anchor->valid = YES;
         if (apple.scrollCollapsed) {
             sg_lastTabBarFlipTime = now;
-            objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [apple setScrollCollapsed:NO animated:YES];
-        } else {
-            objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }
@@ -1331,35 +1366,35 @@ static CFTimeInterval sg_lastTabBarFlipTime;
     if (offset.y >= maxY - 12.0) return;
 
     if (!self.isDragging && !self.isDecelerating) {
-        objc_setAssociatedObject(self, &kLastOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->valid = NO;
         return;
     }
 
-    NSNumber *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
-    if (!anchor) {
-        anchor = @(offset.y);
-        objc_setAssociatedObject(self, &kLastOffsetKey, anchor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!anchor->valid) {
+        anchor->y = offset.y;
+        anchor->valid = YES;
     }
 
     if ((now - sg_lastTabBarFlipTime) < 0.20) {
+        anchor->y = offset.y;
         return;
     }
 
-    CGFloat anchorY = anchor.doubleValue;
+    CGFloat anchorY = anchor->y;
     CGFloat delta = offset.y - anchorY;
     // Fast-flick velocity check works right as dragging transitions into deceleration:
     // positive vel.y (swiping content down toward top) expands; negative vel.y contracts.
     if (!apple.scrollCollapsed && (vel.y < -350.0 || delta >= 22.0)) {
         sg_lastTabBarFlipTime = now;
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
         [apple setScrollCollapsed:YES animated:YES];
     } else if (apple.scrollCollapsed && (vel.y > 350.0 || delta <= -18.0)) {
         sg_lastTabBarFlipTime = now;
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
         [apple setScrollCollapsed:NO animated:YES];
     } else if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
         // Advance anchor while moving further in the current state's direction so reversal measures cleanly.
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
     }
 }
 %end

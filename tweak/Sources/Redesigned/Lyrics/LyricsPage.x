@@ -15,14 +15,16 @@
 #import "Redesigned/Kit/SGRKit.h"
 
 static char kPageGlassKey, kPageFluidKey;
-static __weak SGRFluidArtworkView *sg_lyricsFluid;
+static NSHashTable<SGRFluidArtworkView *> *sg_lyricsFluids;
 
 @interface SGRLyricsFluidWatcher : NSObject <SGPlayerStateObserver>
 @end
 
 @implementation SGRLyricsFluidWatcher
 - (void)playerStateDidChange:(SPTPlayerState *)state {
-    sg_lyricsFluid.motionHeld = state.isPaused;
+    for (SGRFluidArtworkView *fluid in sg_lyricsFluids.allObjects) {
+        fluid.motionHeld = state.isPaused;
+    }
 }
 @end
 
@@ -60,7 +62,7 @@ static UIView *clearAncestors(UIView *view) {
     // Dark whatever the system is set to: the page is presented outside the navigation stacks Spotify
     // makes dark, and would be light glass under white lyrics on a phone in light mode.
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    glass.frame = page.bounds;
+    if (!CGRectEqualToRect(glass.frame, page.bounds)) glass.frame = page.bounds;
     glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     // Full bleed, so the shape is spelled out: a fresh pane does not promise square corners.
     SGShapeGlass(glass, 0, NO);
@@ -70,6 +72,7 @@ static UIView *clearAncestors(UIView *view) {
         if (!fluid) {
             fluid = [[SGRFluidArtworkView alloc] initWithFrame:page.bounds];
             fluid.tracksNowPlayingArtwork = YES;
+            fluid.isFullscreenOverlay = YES;
             fluid.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             fluid.layer.zPosition = -2;
             objc_setAssociatedObject(page, &kPageFluidKey, fluid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -77,22 +80,28 @@ static UIView *clearAncestors(UIView *view) {
         fluid.hidden = NO;
         [fluid setLyricsReadabilityActive:YES animated:(fluid.superview != nil)];
         fluid.motionHeld = SGPlayerState().isPaused;
-        fluid.frame = page.bounds;
+        if (!CGRectEqualToRect(fluid.frame, page.bounds)) fluid.frame = page.bounds;
         if (fluid.superview != page) [page insertSubview:fluid atIndex:0];
-        sg_lyricsFluid = fluid;
-    } else {
+        [sg_lyricsFluids addObject:fluid];
+    } else if (fluid) {
         fluid.hidden = YES;
+        [fluid releaseDrawableResources];
     }
 }
 %end
 
 %ctor {
     if (!SGRedesignedUI()) return;
+    sg_lyricsFluids = [NSHashTable weakObjectsHashTable];
     %init;
     sg_lyricsWatcher = [SGRLyricsFluidWatcher new];
     SGAddPlayerStateObserver(sg_lyricsWatcher);
     [NSNotificationCenter.defaultCenter addObserverForName:SGRFluidArtworkSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-        if (sg_lyricsFluid) sg_lyricsFluid.hidden = !SGEnabled(SGRKeyPlayerMotion);
+        BOOL on = SGEnabled(SGRKeyPlayerMotion);
+        for (SGRFluidArtworkView *fluid in sg_lyricsFluids.allObjects) {
+            fluid.hidden = !on;
+            if (!on) [fluid releaseDrawableResources];
+        }
     }];
     SGRequireClasses(@[@"_TtC32Lyrics_FullscreenElementPageImpl14FullscreenView"]);
 }

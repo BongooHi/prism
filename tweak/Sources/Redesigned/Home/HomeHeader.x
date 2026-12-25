@@ -149,8 +149,9 @@ static void syncGreetingScroll(UIScrollView *feed) {
     if (!title) return;
     CGFloat scrollY = MAX(0, feed.contentOffset.y + feed.adjustedContentInset.top);
     CGFloat alpha = MAX(0, MIN(1, 1.0 - (scrollY / 36.0)));
-    title.alpha = alpha;
-    title.transform = CGAffineTransformMakeTranslation(0, -MIN(scrollY, 44.0));
+    if (fabs(title.alpha - alpha) > 0.005) title.alpha = alpha;
+    CGAffineTransform xf = CGAffineTransformMakeTranslation(0, -MIN(scrollY, 44.0));
+    if (!CGAffineTransformEqualToTransform(title.transform, xf)) title.transform = xf;
 }
 
 static BOOL findHeader(UIView *view) {
@@ -187,8 +188,8 @@ static void layoutHeader(UIViewController *page) {
     if (stack.semanticContentAttribute != UISemanticContentAttributeForceRightToLeft) {
         stack.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
         [stack setNeedsLayout];
+        [stack layoutIfNeeded];
     }
-    [stack layoutIfNeeded];
 
     UILabel *title = titleIn(header);
     NSString *text = SGFlag(SGRKeyHomeGreeting, YES) ? homeGreetingText() : tabName(header.window);

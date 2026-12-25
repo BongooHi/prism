@@ -99,6 +99,8 @@
 + (NSString *)canonicalTrackID:(NSString *)trackOrURI;
 + (NSString *)canonicalTrackURI:(NSString *)trackOrURI;
 - (SGSpicyLyricDocument *)loadWithTrackURI:(NSString *)rawTrack sourceId:(NSString *)sourceId expectedTag:(NSString *)expectedTag;
+- (void)loadAsyncWithTrackURI:(NSString *)rawTrack sourceId:(NSString *)sourceId expectedTag:(NSString *)expectedTag
+                   completion:(void (^)(SGSpicyLyricDocument *doc))completion;
 - (void)save:(SGSpicyLyricDocument *)document sourceTag:(NSString *)sourceTag;
 - (void)save:(SGSpicyLyricDocument *)document cacheSourceId:(NSString *)cacheSourceId sourceTag:(NSString *)sourceTag;
 - (NSData *)readSlot:(NSInteger)slot forTrackURI:(NSString *)rawTrack;

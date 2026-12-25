@@ -14,6 +14,7 @@
 //   402x49 of four ElementContentView<TabBarItemElement> 100x49, each an SPTEncoreIconView 24x24
 //   at y 12.5 over an SPTEncoreLabel at y 35.
 #import "Core/SGCore.h"
+#import "Diagnostics/Diagnostics.h"
 #import "Navbar.h"
 #import "Headers/SPTEncoreIconView.h"
 #import "Shared/Navigation/Links.h"
@@ -279,7 +280,10 @@ static CGFloat slotCentreX(UIView *view) {
     UIStackView *row = sg_row;
     if (!row) return NAN;
     UIView *slot = nil;
-    for (UIView *v = view; v.superview; v = v.superview) if (v.superview == row) { slot = v; break; }
+    UIView *v = view;
+    for (int depth = 0; v && v.superview && depth < 5; depth++, v = v.superview) {
+        if (v.superview == row) { slot = v; break; }
+    }
     if (!slot) return NAN;
     return [slot convertPoint:CGPointMake(CGRectGetMidX(slot.bounds), 0) toView:view.superview].x;
 }
@@ -317,6 +321,7 @@ void SGRefreshTabBar(void) {
 // What the row settled on, logged whenever it changes: `make log` then says whether the items fit,
 // what is holding their width, and in what order the bar ended up.
 void SGLogTabBarRow(UIView *tabBar) {
+    if (!SGIsDebugBuild()) return;
     UIStackView *stack = SGRowIn(tabBar);
     if (!stack) return;
     NSMutableString *out = [NSMutableString stringWithFormat:@"row in %@ %@, icon %@ label %@, stack %@ axis %ld dist %ld align %ld spacing %.1f autolayout %d",
@@ -349,6 +354,7 @@ void SGLogTabBarRow(UIView *tabBar) {
 %hook _TtC28NavigationUI_TabBarItemsImpl29TabBarItemsNavigationListImpl
 - (NSArray *)items {
     NSArray *items = %orig;
+    if (!SGIsDebugBuild()) return items;
     NSMutableString *out = [NSMutableString stringWithFormat:@"list read, %lu items", (unsigned long)items.count];
     for (id item in items) [out appendFormat:@"\n  %@ · %@", [item valueForKey:@"title"], [item valueForKey:@"viewURI"]];
     static NSString *last;

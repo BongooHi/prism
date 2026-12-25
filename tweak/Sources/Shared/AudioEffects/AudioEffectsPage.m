@@ -505,7 +505,16 @@ static UIView *valueAndChevron(NSString *text) {
     [_ticker invalidate];
     _ticker = nil;
     if (SGAppIsBackgrounded()) return;
-    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(tick) userInfo:nil repeats:YES];
+    __weak SGDSPPage *weakSelf = self;
+    _ticker = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        SGDSPPage *strongSelf = weakSelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf tick];
+    }];
+    _ticker.tolerance = 0.2;
 }
 
 - (void)startTickerIfVisible {

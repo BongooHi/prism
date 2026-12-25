@@ -29,6 +29,25 @@ static NSDictionary<NSString *, SGAMLLIndexRecord *> *sg_bySpotifyID;
 static NSDictionary<NSString *, SGAMLLIndexRecord *> *sg_byISRC;
 static NSDictionary<NSString *, SGAMLLIndexRecord *> *sg_byTitleArtist;
 
+static void clearAMLLIndexMemory(void) {
+    os_unfair_lock_lock(&sg_amllLock);
+    sg_bySpotifyID = nil;
+    sg_byISRC = nil;
+    sg_byTitleArtist = nil;
+    sg_amllIndexLoaded = NO;
+    os_unfair_lock_unlock(&sg_amllLock);
+}
+
+__attribute__((constructor)) static void sg_amllMemoryInit(void) {
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+        clearAMLLIndexMemory();
+    }];
+    [nc addObserverForName:SGCacheDidClearNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+        clearAMLLIndexMemory();
+    }];
+}
+
 static NSString *amllNorm(NSString *raw) {
     if (!raw.length) return @"";
     NSString *folded = [[raw lowercaseString] stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:NSLocale.currentLocale];
@@ -142,26 +161,29 @@ static void withAMLLIndex(void (^ready)(void)) {
         });
     };
 
-    NSData *cached = SGCacheReadData(@"amll-index", @"raw-lyrics-index-v1", kAMLLIndexTTL);
-    if (cached.length) {
-        consumeData(cached);
-        return;
-    }
-
-    NSURL *url = [NSURL URLWithString:kAMLLIndexURL];
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:8];
-    [req setValue:@"Prism " @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        SGLyricsNoteReply(resp, err);
-        if (!err && status == 200 && data.length) {
-            SGCacheWriteData(@"amll-index", @"raw-lyrics-index-v1", data);
-            consumeData(data);
-        } else {
-            SGLog(@"amll: index fetch failed (status %ld, err %@)", (long)status, err);
-            consumeData(nil);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        // Read disk-only so the multi-MB JSONL never evicts smaller items from SGCache's RAM dataCache.
+        NSData *cached = SGCacheReadDiskData(@"amll-index", @"raw-lyrics-index-v1", kAMLLIndexTTL);
+        if (cached.length) {
+            consumeData(cached);
+            return;
         }
-    }] resume];
+
+        NSURL *url = [NSURL URLWithString:kAMLLIndexURL];
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:8];
+        [req setValue:@"Prism " @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
+        [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            SGLyricsNoteReply(resp, err);
+            if (!err && status == 200 && data.length) {
+                SGCacheWriteDiskData(@"amll-index", @"raw-lyrics-index-v1", data);
+                consumeData(data);
+            } else {
+                SGLog(@"amll: index fetch failed (status %ld, err %@)", (long)status, err);
+                consumeData(nil);
+            }
+        }] resume];
+    });
 }
 
 static SGAMLLIndexRecord *lookupInAMLLIndex(SGLyricsQuery *query, BOOL *matchedByMetadataOnly) {

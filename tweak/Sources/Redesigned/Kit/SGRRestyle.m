@@ -299,6 +299,7 @@ UIView *SGRFindByIdentifier(UIView *root, NSString *identifier, const void *cach
 }
 
 - (void)setCornerRadius:(CGFloat)radius {
+    if (fabs(_cornerRadius - radius) < 0.01) return;
     _cornerRadius = radius;
     _pathBounds = CGRectNull;
     [self setNeedsLayout];

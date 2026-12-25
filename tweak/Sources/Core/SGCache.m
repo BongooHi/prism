@@ -4,9 +4,29 @@
 #import "SGLog.h"
 
 static const NSUInteger kMemoryDataLimit = 16 * 1024 * 1024;   // 16 MB raw data cache
+static const NSUInteger kMemoryObjectLimit = 32 * 1024 * 1024; // 32 MB decoded object/image cache
 static const NSUInteger kMemoryObjectCount = 160;
 static const unsigned long long kDiskBudgetBytes = 64ULL * 1024ULL * 1024ULL;   // 64 MB disk cap
 static const NSTimeInterval kArtworkMaxAge = 14 * 24 * 60 * 60;
+
+static NSUInteger imageBitmapCost(UIImage *img, NSUInteger fallback) {
+    CGImageRef cg = img.CGImage;
+    if (cg) {
+        size_t bytes = CGImageGetBytesPerRow(cg) * CGImageGetHeight(cg);
+        if (bytes > 0) return (NSUInteger)bytes;
+    }
+    CGFloat w = img.size.width * img.scale;
+    CGFloat h = img.size.height * img.scale;
+    if (w > 0 && h > 0) return (NSUInteger)(w * h * 4.0);
+    return MAX((NSUInteger)1, fallback);
+}
+
+static NSMutableDictionary<NSString *, NSMutableArray<void (^)(UIImage *)> *> *inFlightArtwork(void) {
+    static NSMutableDictionary *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ map = [NSMutableDictionary dictionary]; });
+    return map;
+}
 
 static NSCache<NSString *, NSData *> *dataCache(void) {
     static NSCache<NSString *, NSData *> *cache;
@@ -25,8 +45,24 @@ static NSCache<NSString *, id> *objectCache(void) {
     dispatch_once(&once, ^{
         cache = [NSCache new];
         cache.countLimit = kMemoryObjectCount;
+        cache.totalCostLimit = kMemoryObjectLimit;
     });
     return cache;
+}
+
+static NSCache<NSString *, NSData *> *mediaDataCache(void);
+static NSCache<NSString *, id> *mediaObjectCache(void);
+
+__attribute__((constructor)) static void sg_cacheMemoryWarningInit(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                                                    object:nil
+                                                     queue:nil
+                                                usingBlock:^(__unused NSNotification *note) {
+        [dataCache() removeAllObjects];
+        [objectCache() removeAllObjects];
+        [mediaDataCache() removeAllObjects];
+        [mediaObjectCache() removeAllObjects];
+    }];
 }
 
 static dispatch_queue_t ioQueue(void) {
@@ -104,13 +140,8 @@ static void pruneDiskIfNeeded(void) {
     }
 }
 
-NSData *SGCacheReadData(NSString *space, NSString *key, NSTimeInterval maxAge) {
-    if (!key.length) return nil;
-    NSString *mkey = memoryKey(space, key);
-    NSData *hit = [dataCache() objectForKey:mkey];
-    if (hit) return hit;
-    if (!SGPowerDiskCacheEnabled()) return nil;
-
+NSData *SGCacheReadDiskData(NSString *space, NSString *key, NSTimeInterval maxAge) {
+    if (!key.length || !SGPowerDiskCacheEnabled()) return nil;
     NSString *path = diskPath(space, key);
     NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if (!attrs) return nil;
@@ -121,17 +152,11 @@ NSData *SGCacheReadData(NSString *space, NSString *key, NSTimeInterval maxAge) {
             return nil;
         }
     }
-    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-    if (data.length) [dataCache() setObject:data forKey:mkey cost:data.length];
-    return data;
+    return [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
 }
 
-void SGCacheWriteData(NSString *space, NSString *key, NSData *data) {
-    if (!key.length || !data.length) return;
-    NSString *mkey = memoryKey(space, key);
-    [dataCache() setObject:data forKey:mkey cost:data.length];
-    if (!SGPowerDiskCacheEnabled()) return;
-
+void SGCacheWriteDiskData(NSString *space, NSString *key, NSData *data) {
+    if (!key.length || !data.length || !SGPowerDiskCacheEnabled()) return;
     NSString *path = diskPath(space, key);
     NSData *copy = [data copy];
     dispatch_async(ioQueue(), ^{
@@ -143,9 +168,27 @@ void SGCacheWriteData(NSString *space, NSString *key, NSData *data) {
     });
 }
 
+NSData *SGCacheReadData(NSString *space, NSString *key, NSTimeInterval maxAge) {
+    if (!key.length) return nil;
+    NSString *mkey = memoryKey(space, key);
+    NSData *hit = [dataCache() objectForKey:mkey];
+    if (hit) return hit;
+    NSData *data = SGCacheReadDiskData(space, key, maxAge);
+    if (data.length) [dataCache() setObject:data forKey:mkey cost:data.length];
+    return data;
+}
+
+void SGCacheWriteData(NSString *space, NSString *key, NSData *data) {
+    if (!key.length || !data.length) return;
+    NSString *mkey = memoryKey(space, key);
+    [dataCache() setObject:data forKey:mkey cost:data.length];
+    SGCacheWriteDiskData(space, key, data);
+}
+
 id SGCacheReadObject(NSString *space, NSString *key) {
     if (!key.length) return nil;
-    return [objectCache() objectForKey:memoryKey(space, key)];
+    NSString *mkey = memoryKey(space, key);
+    return [objectCache() objectForKey:mkey] ?: [mediaObjectCache() objectForKey:mkey];
 }
 
 void SGCacheWriteObject(NSString *space, NSString *key, id object, NSUInteger cost) {
@@ -181,6 +224,7 @@ static NSCache<NSString *, id> *mediaObjectCache(void) {
     dispatch_once(&once, ^{
         cache = [NSCache new];
         cache.countLimit = kMediaMemoryObjectCount;
+        cache.totalCostLimit = kMediaMemoryDataLimit;
     });
     return cache;
 }
@@ -292,25 +336,49 @@ void SGMediaCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image)) {
         dispatch_async(dispatch_get_main_queue(), ^{ done(cachedImg); });
         return;
     }
-    NSData *cachedData = SGMediaCacheReadData(@"artwork", key, kArtworkMaxAge);
-    if (cachedData.length) {
-        dispatch_async(ioQueue(), ^{
-            UIImage *img = [UIImage imageWithData:cachedData];
-            if (img) [mediaObjectCache() setObject:img forKey:objKey cost:cachedData.length];
-            dispatch_async(dispatch_get_main_queue(), ^{ done(img); });
-        });
-        return;
-    }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:10];
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-        UIImage *img = (!error && status >= 200 && status < 300 && data.length) ? [UIImage imageWithData:data] : nil;
-        if (img) {
-            SGMediaCacheWriteData(@"artwork", key, data);
-            [mediaObjectCache() setObject:img forKey:objKey cost:data.length];
+    NSMutableDictionary *inFlight = inFlightArtwork();
+    BOOL shouldStart = NO;
+    @synchronized (inFlight) {
+        NSMutableArray *waiters = inFlight[key];
+        if (waiters) {
+            [waiters addObject:[done copy]];
+        } else {
+            inFlight[key] = [NSMutableArray arrayWithObject:[done copy]];
+            shouldStart = YES;
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(img); });
-    }] resume];
+    }
+    if (!shouldStart) return;
+
+    void (^finish)(UIImage *) = ^(UIImage *img) {
+        NSArray<void (^)(UIImage *)> *callbacks = nil;
+        @synchronized (inFlight) {
+            callbacks = [inFlight[key] copy];
+            [inFlight removeObjectForKey:key];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (void (^cb)(UIImage *) in callbacks) cb(img);
+        });
+    };
+
+    dispatch_async(ioQueue(), ^{
+        NSData *cachedData = SGMediaCacheReadData(@"artwork", key, kArtworkMaxAge);
+        if (cachedData.length) {
+            UIImage *img = [UIImage imageWithData:cachedData];
+            if (img) [mediaObjectCache() setObject:img forKey:objKey cost:imageBitmapCost(img, cachedData.length)];
+            finish(img);
+            return;
+        }
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:10];
+        [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+            UIImage *img = (!error && status >= 200 && status < 300 && data.length) ? [UIImage imageWithData:data] : nil;
+            if (img) {
+                SGMediaCacheWriteData(@"artwork", key, data);
+                [mediaObjectCache() setObject:img forKey:objKey cost:imageBitmapCost(img, data.length)];
+            }
+            finish(img);
+        }] resume];
+    });
 }
 
 void SGMediaCacheSaveMetadata(NSString *trackID, NSDictionary *metadata) {

@@ -566,14 +566,19 @@ static void completed(id delegate, NSURLSession *session, NSURLSessionTask *task
 
 // Spotify's own verdict is noted before it is overridden, for the donor to go by. The getter runs for
 // every track in every list many times a second, so it does a few lookups and nothing more.
+static char kNotedTrackKey;
+
 %hook SPTPlayerTrack
 - (NSDictionary *)metadata {
     NSDictionary *metadata = %orig;
     NSString *track = trackOf(self);
     if (!track) return metadata;
     BOOL has = [@"true" isEqual:metadata[@"has_lyrics"]];
-    SGLyricsNoteSpotifyHas(track, has);
-    SGKaraokeRememberTrack(self);
+    if (!objc_getAssociatedObject(self, &kNotedTrackKey)) {
+        objc_setAssociatedObject(self, &kNotedTrackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SGLyricsNoteSpotifyHas(track, has);
+        SGKaraokeRememberTrack(self);
+    }
     if (has || !SGLyricsMayHave(track)) return metadata;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"lyrics: has_lyrics forced on, first for spotify:track:%@", track); });

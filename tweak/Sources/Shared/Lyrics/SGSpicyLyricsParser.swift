@@ -386,6 +386,10 @@ public final class SGSpicyLyricsParser: NSObject {
 
     // MARK: - 3. LRC Parser (Standard [mm:ss.xx] & Enhanced Word-Level <mm:ss.xx>)
 
+    private static let lrcLineStampRegex = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]")
+    private static let lrcWordStampRegex = try? NSRegularExpression(pattern: "<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>")
+    private static let lrcMetaByRegex = try? NSRegularExpression(pattern: "^\\[(?:by|author|re|tool):\\s*([^\\]]+)\\]$", options: [.caseInsensitive])
+
     @objc(parseLRC:trackURI:sourceId:sourceName:)
     public static func parseLRC(
         _ lrc: String,
@@ -396,9 +400,9 @@ public final class SGSpicyLyricsParser: NSObject {
         guard !lrc.isEmpty else { return nil }
         let canonicalURI = SGSpicyLyricsCache.canonicalTrackURI(trackURI)
 
-        let lineStampRegex = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]")
-        let wordStampRegex = try? NSRegularExpression(pattern: "<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>")
-        let metaByRegex = try? NSRegularExpression(pattern: "^\\[(?:by|author|re|tool):\\s*([^\\]]+)\\]$", options: [.caseInsensitive])
+        let lineStampRegex = Self.lrcLineStampRegex
+        let wordStampRegex = Self.lrcWordStampRegex
+        let metaByRegex = Self.lrcMetaByRegex
 
         var mapperCredit: String?
         struct StampedRow {

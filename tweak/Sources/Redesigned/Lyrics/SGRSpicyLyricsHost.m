@@ -61,7 +61,7 @@
 - (void)spicyLyricsDidLongPressLineAtIndex:(NSInteger)index lineText:(NSString *)lineText;
 @end
 
-@interface SGRSpicyLyricsHostCoordinator : NSObject <SGRSpicyLyricsHostDelegate>
+@interface SGRSpicyLyricsHostCoordinator : NSObject <SGRSpicyLyricsHostDelegate, SGPlayerStateObserver>
 + (instancetype)shared;
 @end
 
@@ -69,6 +69,9 @@
     NSString *_meaningsTrack;
     NSDictionary<NSNumber *, NSArray<SGLyricsMeaning *> *> *_meaningsByLine;
     BOOL _askingMeanings;
+    NSString *_lastTrackURI;
+    BOOL _lastPaused;
+    NSInteger _lastPositionMs;
 }
 
 + (instancetype)shared {
@@ -76,8 +79,24 @@
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         instance = [SGRSpicyLyricsHostCoordinator new];
+        SGAddPlayerStateObserver(instance);
     });
     return instance;
+}
+
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    NSString *uri = SGURIString(state.track.URI);
+    BOOL paused = state ? state.isPaused : NO;
+    NSInteger posMs = SGKaraokePositionMs();
+    BOOL trackChanged = uri && ![uri isEqualToString:_lastTrackURI];
+    BOOL pauseChanged = (paused != _lastPaused);
+    BOOL jumped = labs(posMs - _lastPositionMs) > 600;
+    _lastTrackURI = uri;
+    _lastPaused = paused;
+    _lastPositionMs = posMs;
+    if (trackChanged || pauseChanged || jumped) {
+        [NSNotificationCenter.defaultCenter postNotificationName:@"spotifyglass.spicy.playerStateDidChange" object:nil];
+    }
 }
 
 - (NSString *)spicyLyricsCurrentTrackID {

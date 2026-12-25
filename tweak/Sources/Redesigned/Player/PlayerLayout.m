@@ -107,9 +107,18 @@ static void drawCurvedText(CGContextRef ctx, NSString *text, CGPoint center, CGF
 
 static UIImage *renderDiffractionGlint(CGFloat diameter, BOOL rainbow) {
     CGFloat d = MAX(64, round(diameter));
+    static NSCache<NSString *, UIImage *> *glintCache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        glintCache = [NSCache new];
+        glintCache.countLimit = 12;
+    });
+    NSString *key = [NSString stringWithFormat:@"%.0f_%d", d, rainbow ? 1 : 0];
+    UIImage *cached = [glintCache objectForKey:key];
+    if (cached) return cached;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(d, d) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+    UIImage *result = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(d, d) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
         CGContextRef ctx = rc.CGContext;
         CGRect rect = CGRectMake(0, 0, d, d);
         CGPoint c = CGPointMake(d / 2.0, d / 2.0);
@@ -161,6 +170,8 @@ static UIImage *renderDiffractionGlint(CGFloat diameter, BOOL rainbow) {
         }
         CGColorSpaceRelease(cs);
     }];
+    if (result) [glintCache setObject:result forKey:key];
+    return result;
 }
 
 UIImage *SGRRenderDetailedDiscImage(SGRArtworkDiscStyle style, CGFloat diameter, NSString *albumTitle, NSString *artistName) {
@@ -358,6 +369,7 @@ UIImage *SGRRenderDiscImage(SGRArtworkDiscStyle style, CGFloat diameter) {
     NSString *_albumTitle;
     NSString *_artistName;
     CGFloat _renderedDiameter;
+    CGRect _shadowBounds;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -385,7 +397,9 @@ UIImage *SGRRenderDiscImage(SGRArtworkDiscStyle style, CGFloat diameter) {
 
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(updateMotion) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [nc addObserver:self selector:@selector(updateMotion) name:UIApplicationWillResignActiveNotification object:nil];
     [nc addObserver:self selector:@selector(updateMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc addObserver:self selector:@selector(updateMotion) name:UIApplicationDidBecomeActiveNotification object:nil];
     [nc addObserver:self selector:@selector(updateMotion) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(updateMotion) name:SGPowerThrottleDidChangeNotification object:nil];
     return self;
@@ -420,11 +434,16 @@ UIImage *SGRRenderDiscImage(SGRArtworkDiscStyle style, CGFloat diameter) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
-    _discLayer.bounds = b;
-    _discLayer.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-    _diffractionLayer.bounds = b;
-    _diffractionLayer.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-    _staticLightLayer.frame = b;
+    if (!CGRectEqualToRect(b, _shadowBounds)) {
+        _shadowBounds = b;
+        self.layer.shadowPath = CGRectIsEmpty(b) ? NULL : [UIBezierPath bezierPathWithOvalInRect:b].CGPath;
+    }
+    CGPoint center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+    if (!CGRectEqualToRect(_discLayer.bounds, b)) _discLayer.bounds = b;
+    if (!CGPointEqualToPoint(_discLayer.center, center)) _discLayer.center = center;
+    if (!CGRectEqualToRect(_diffractionLayer.bounds, b)) _diffractionLayer.bounds = b;
+    if (!CGPointEqualToPoint(_diffractionLayer.center, center)) _diffractionLayer.center = center;
+    if (!CGRectEqualToRect(_staticLightLayer.frame, b)) _staticLightLayer.frame = b;
     [self renderIfNeeded];
     [self updateMotion];
 }
@@ -435,8 +454,11 @@ UIImage *SGRRenderDiscImage(SGRArtworkDiscStyle style, CGFloat diameter) {
 }
 
 - (void)updateMotion {
+    BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     BOOL spinning = self.window != nil
         && !self.hidden
+        && front
+        && !SGPowerIsThrottled()
         && SGRAnimatedCoversEnabled()
         && !UIAccessibilityIsReduceMotionEnabled();
 
@@ -613,6 +635,7 @@ UIImage *SGRRenderDiscImage(SGRArtworkDiscStyle style, CGFloat diameter) {
     } else if (hs == SGRAlbumHeaderEditorial) {
         _cdView.alpha = 0;
         _cdView.hidden = YES;
+        [_cdView updateMotion];
         _sleeveSpine.hidden = YES;
         _sleeveView.frame = CGRectMake(0, 0, cb.size.width, cb.size.height * 0.72);
         _sleeveView.layer.cornerRadius = 0;
@@ -620,6 +643,7 @@ UIImage *SGRRenderDiscImage(SGRArtworkDiscStyle style, CGFloat diameter) {
         CGFloat side = 118;
         _cdView.alpha = 0;
         _cdView.hidden = YES;
+        [_cdView updateMotion];
         _sleeveSpine.hidden = YES;
         _sleeveView.frame = CGRectMake(round((cb.size.width - side) / 2.0), 30, side, side);
         _sleeveView.layer.cornerRadius = 12;

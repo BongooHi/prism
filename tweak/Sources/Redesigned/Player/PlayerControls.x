@@ -488,9 +488,12 @@ static void updateSyncedTimerSchedule(void);
 @interface SGRPlayerControlsWatcher : NSObject <SGPlayerStateObserver>
 @end
 
-@implementation SGRPlayerControlsWatcher
+@implementation SGRPlayerControlsWatcher {
+    NSUInteger _generation;
+}
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (SGAppIsBackgrounded()) return;
     // The first state can land after the controls laid out, which left the disc for want of one.
     if (!sg_playGlyph) [sg_controlsHost setNeedsLayout];
     refreshPlayGlyph(YES);
@@ -498,12 +501,15 @@ static void updateSyncedTimerSchedule(void);
     SGRPlayerRefreshFooterTint();
     triggerSyncedTimerUpdate();
     updateSyncedTimerSchedule();
+    NSUInteger gen = ++_generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen != self->_generation || SGAppIsBackgrounded()) return;
         if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
         SGRPlayerRefreshFooterTint();
     });
     // Spotify raises its spinner a moment after a state says loading, and drops it a moment after.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen != self->_generation || SGAppIsBackgrounded() || !sg_playGlyph.window) return;
         refreshPlayGlyph(YES);
         if (sg_controlsHost) applyTransportSideControls(sg_controlsHost);
         SGRPlayerRefreshFooterTint();
@@ -577,12 +583,18 @@ static void triggerSyncedTimerUpdate(void) {
 
 static void updateSyncedTimerSchedule(void) {
     SPTPlayerState *state = SGPlayerState();
-    BOOL active = state && !state.isPaused && (sg_elapsedRolling.window != nil || sg_remainingRolling.window != nil);
+    BOOL active = state && !state.isPaused && !SGAppIsBackgrounded()
+        && (sg_elapsedRolling.window != nil || sg_remainingRolling.window != nil);
     if (active) {
         if (!sg_syncedTimer) {
             sg_syncedTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:YES block:^(__unused NSTimer *t) {
+                if (SGAppIsBackgrounded()) {
+                    updateSyncedTimerSchedule();
+                    return;
+                }
                 triggerSyncedTimerUpdate();
             }];
+            sg_syncedTimer.tolerance = 0.05;
             [NSRunLoop.mainRunLoop addTimer:sg_syncedTimer forMode:NSRunLoopCommonModes];
         }
     } else if (sg_syncedTimer) {

@@ -23,6 +23,10 @@ static CFAbsoluteTime sg_spotifyInfoAt;
 static NSString *sg_shownLine;
 static BOOL sg_resending;
 static NSTimer *sg_timer;
+static NSString *sg_cachedPiecesTrack;
+static NSInteger sg_cachedPiecesLine = -1;
+static NSArray<NSNumber *> *sg_cachedPieceStarts;
+static NSArray<NSString *> *sg_cachedPieceTexts;
 
 static NSString *textOf(NSArray<SGKaraokeWord *> *words) {
     SGKaraokeLine *line = [SGKaraokeLine new];
@@ -78,11 +82,24 @@ static NSString *lineFor(NSDictionary *info, double elapsed) {
     if (index < 0 || index >= (NSInteger)lines.count) return nil;
     BOOL nextFarOff = index + 1 == (NSInteger)lines.count || lines[index + 1].start - position > kBreakMs;
     if (position > lines[index].end + kBreakMs && nextFarOff) return nil;
-    NSString *shown = nil;
-    for (NSArray<SGKaraokeWord *> *piece in piecesOf(lines[index])) {
-        if (!shown || piece.firstObject.start <= position) shown = textOf(piece);
+    if (![trackID isEqualToString:sg_cachedPiecesTrack] || index != sg_cachedPiecesLine) {
+        NSArray<NSArray<SGKaraokeWord *> *> *pieces = piecesOf(lines[index]);
+        NSMutableArray<NSNumber *> *starts = [NSMutableArray arrayWithCapacity:pieces.count];
+        NSMutableArray<NSString *> *texts = [NSMutableArray arrayWithCapacity:pieces.count];
+        for (NSArray<SGKaraokeWord *> *piece in pieces) {
+            [starts addObject:@(piece.firstObject.start)];
+            [texts addObject:textOf(piece) ?: @""];
+        }
+        sg_cachedPiecesTrack = [trackID copy];
+        sg_cachedPiecesLine = index;
+        sg_cachedPieceStarts = starts;
+        sg_cachedPieceTexts = texts;
     }
-    return shown;
+    NSString *shown = nil;
+    for (NSUInteger i = 0; i < sg_cachedPieceStarts.count; i++) {
+        if (!shown || sg_cachedPieceStarts[i].integerValue <= position) shown = sg_cachedPieceTexts[i];
+    }
+    return shown.length ? shown : nil;
 }
 
 static NSDictionary *withLine(NSDictionary *info, NSString *line, double elapsed) {
@@ -120,7 +137,8 @@ static void setTicking(BOOL on) {
         return;
     }
     sg_timer = [NSTimer timerWithTimeInterval:kTick repeats:YES block:^(NSTimer *t) { tick(); }];
-    [NSRunLoop.mainRunLoop addTimer:sg_timer forMode:NSRunLoopCommonModes];
+    sg_timer.tolerance = 0.05;
+    [NSRunLoop.mainRunLoop addTimer:sg_timer forMode:NSDefaultRunLoopMode];
 }
 
 // Whether the sound is moving. A rate Spotify did not report at all counts as moving: the line would
@@ -145,8 +163,11 @@ static BOOL playingBy(NSDictionary *info) {
     // Karaoke's lyrics are main-thread state; off it the info goes out as it is and the next tick adds the line.
     if (!NSThread.isMainThread || !info[MPNowPlayingInfoPropertyElapsedPlaybackTime]) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            NSDictionary *latest;
+            @synchronized (sg_lock) { latest = sg_spotifyInfo; }
             sg_shownLine = nil;
-            setTicking(playing);
+            BOOL nowPlaying = playingBy(latest) && latest[MPNowPlayingInfoPropertyElapsedPlaybackTime] != nil;
+            setTicking(nowPlaying);
         });
         %orig;
         return;

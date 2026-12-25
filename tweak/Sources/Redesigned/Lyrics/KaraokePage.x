@@ -27,8 +27,8 @@ static void syncFullscreenRendererMode(UIView *host) {
     SGRSpicyLyricsView *view = spicyViewIn(host, YES);
     BOOL reattached = (view.superview != host);
     if (reattached) [host addSubview:view];
-    else [host bringSubviewToFront:view];
-    view.frame = host.bounds;
+    else if (host.subviews.lastObject != view) [host bringSubviewToFront:view];
+    if (!CGRectEqualToRect(view.frame, host.bounds)) view.frame = host.bounds;
     if (created || reattached) [view refreshLyricsIfNeeded];
     [view syncSiblings];
 }
@@ -59,6 +59,7 @@ static void syncFullscreenRendererMode(UIView *host) {
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *note) {
         for (UIView *host in [sg_fullscreenHosts allObjects]) {
+            if (!host.window) continue;
             syncFullscreenRendererMode(host);
             [host setNeedsLayout];
         }

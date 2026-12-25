@@ -38,10 +38,14 @@ static const uint8_t *propertyBytes(id object, const char *name, size_t length) 
 }
 
 static BOOL stateFromIdentifier(NSString *identifier, SGRDownloadState *state) {
-    NSDictionary<NSString *, NSNumber *> *states = @{
-        @"None": @(SGRDownloadNone), @"Waiting": @(SGRDownloadWaiting), @"Downloading": @(SGRDownloadDownloading),
-        @"Downloaded": @(SGRDownloadDownloaded), @"Error": @(SGRDownloadError),
-    };
+    static NSDictionary<NSString *, NSNumber *> *states;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        states = @{
+            @"None": @(SGRDownloadNone), @"Waiting": @(SGRDownloadWaiting), @"Downloading": @(SGRDownloadDownloading),
+            @"Downloaded": @(SGRDownloadDownloaded), @"Error": @(SGRDownloadError),
+        };
+    });
     NSNumber *found = states[[identifier substringFromIndex:kIdentifierPrefix.length]];
     if (!found) return NO;
     *state = found.integerValue;
@@ -177,10 +181,22 @@ static UIColor *tintFor(SGRDownloadState state) {
     }
     _stop = [CAShapeLayer layer];
     [_ring.layer addSublayer:_stop];
+    CGRect canvas = CGRectMake(0, 0, kCanvas, kCanvas);
+    CGPoint middle = CGPointMake(kCanvas / 2, kCanvas / 2);
+    for (CAShapeLayer *layer in @[_track, _arc, _stop]) layer.frame = canvas;
+    UIBezierPath *circle = [UIBezierPath bezierPathWithArcCenter:middle radius:kRingRadius startAngle:-M_PI_2
+                                                        endAngle:3 * M_PI_2 clockwise:YES];
+    _track.path = circle.CGPath;
+    _arc.path = circle.CGPath;
+    CGRect stop = CGRectMake(middle.x - kStopSide / 2, middle.y - kStopSide / 2, kStopSide, kStopSide);
+    _stop.path = [UIBezierPath bezierPathWithRoundedRect:stop cornerRadius:1.5].CGPath;
     [self sgr_paint];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(sgr_syncMotion) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(sgr_syncMotion) name:UIApplicationWillResignActiveNotification object:nil];
     [center addObserver:self selector:@selector(sgr_syncMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [center addObserver:self selector:@selector(sgr_syncMotion) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(sgr_syncMotion) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(sgr_syncMotion) name:SGPowerThrottleDidChangeNotification object:nil];
     return self;
 }
@@ -190,7 +206,8 @@ static UIColor *tintFor(SGRDownloadState state) {
 }
 
 - (void)sgr_syncMotion {
-    if (SGAppIsBackgrounded() || SGPowerIsThrottled() || !self.window) {
+    if (SGAppIsBackgrounded() || SGPowerIsThrottled() || SGRReduceMotion() || !self.window
+        || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
         [_arc removeAnimationForKey:@"sgr.spin"];
     } else if (_showsState && _state == SGRDownloadWaiting) {
         [self sgr_setProgress:-1 animated:NO];
@@ -209,22 +226,11 @@ static UIColor *tintFor(SGRDownloadState state) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
-    _symbol.frame = bounds;
-    _ring.bounds = CGRectMake(0, 0, kCanvas, kCanvas);
-    _ring.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-    CGRect canvas = CGRectMake(0, 0, kCanvas, kCanvas);
-    CGPoint middle = CGPointMake(kCanvas / 2, kCanvas / 2);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    for (CAShapeLayer *layer in @[_track, _arc, _stop]) layer.frame = canvas;
-    // From twelve o'clock, clockwise, the way a download fills.
-    UIBezierPath *circle = [UIBezierPath bezierPathWithArcCenter:middle radius:kRingRadius startAngle:-M_PI_2
-                                                        endAngle:3 * M_PI_2 clockwise:YES];
-    _track.path = circle.CGPath;
-    _arc.path = circle.CGPath;
-    CGRect stop = CGRectMake(middle.x - kStopSide / 2, middle.y - kStopSide / 2, kStopSide, kStopSide);
-    _stop.path = [UIBezierPath bezierPathWithRoundedRect:stop cornerRadius:1.5].CGPath;
-    [CATransaction commit];
+    if (!CGRectEqualToRect(_symbol.frame, bounds)) _symbol.frame = bounds;
+    CGRect ringBounds = CGRectMake(0, 0, kCanvas, kCanvas);
+    if (!CGRectEqualToRect(_ring.bounds, ringBounds)) _ring.bounds = ringBounds;
+    CGPoint center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    if (!CGPointEqualToPoint(_ring.center, center)) _ring.center = center;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
@@ -234,9 +240,7 @@ static UIColor *tintFor(SGRDownloadState state) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    // Core Animation drops a repeating animation when the layer leaves the window; the turning ring is put
-    // back on the way in.
-    if (self.window && _showsState && _state == SGRDownloadWaiting) [self sgr_setProgress:-1 animated:NO];
+    [self sgr_syncMotion];
 }
 
 // The ring: a known fraction fills it from the top; none turns a short arc round and round.
@@ -246,14 +250,16 @@ static UIColor *tintFor(SGRDownloadState state) {
     if (turning) {
         [CATransaction setDisableActions:YES];
         _arc.strokeEnd = 0.28;
-        if (!SGAppIsBackgrounded() && !SGPowerIsThrottled() && ![_arc animationForKey:@"sgr.spin"]) {
+        BOOL canSpin = self.window != nil && !SGAppIsBackgrounded() && !SGPowerIsThrottled() && !SGRReduceMotion()
+            && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+        if (canSpin && ![_arc animationForKey:@"sgr.spin"]) {
             CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
             spin.fromValue = @0;
             spin.toValue = @(2 * M_PI);
             spin.duration = 1;
             spin.repeatCount = HUGE_VALF;
             [_arc addAnimation:spin forKey:@"sgr.spin"];
-        } else if (SGAppIsBackgrounded() || SGPowerIsThrottled()) {
+        } else if (!canSpin) {
             [_arc removeAnimationForKey:@"sgr.spin"];
         }
     } else {

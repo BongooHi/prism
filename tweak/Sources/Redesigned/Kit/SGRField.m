@@ -41,7 +41,7 @@ static NSDictionary *noActions(void) {
     BOOL _watching;
     UIColor *_color;
     UIColor *_preferred;   // the page's own colour, made fit; wins over the artwork's
-    UIImage *_image;
+    __weak UIImage *_image;
     NSString *_identity;
     NSUInteger _generation;
     BOOL _read;
@@ -101,18 +101,25 @@ static NSDictionary *noActions(void) {
     CGRect bounds = self.bounds;
     UIEdgeInsets bleed = _bleed;
     CGRect painted = CGRectMake(-bleed.left, -bleed.top, bounds.size.width + bleed.left + bleed.right, bounds.size.height + bleed.top + bleed.bottom);
+    CGFloat backdropH = [self backdropHeightNow];
+    CGRect backdropFrame = CGRectMake(0, 0, bounds.size.width, backdropH);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _solid.frame = painted;
+    if (!CGRectEqualToRect(_solid.frame, painted)) _solid.frame = painted;
     CGFloat height = windowHeight(self), total = MAX(1, painted.size.height);
     CGFloat from = height * kBlackFrom + bleed.top;
     CGFloat to = MAX(from + 1, height * kBlackTo + bleed.top);
-    _black.frame = painted;
-    _black.locations = @[@(MIN(1, from / total)), @(MIN(1, to / total))];
-    _backdrop.frame = CGRectMake(0, 0, bounds.size.width, [self backdropHeightNow]);
-    _flow.frame = CGRectMake(0, 0, bounds.size.width, [self backdropHeightNow]);
-    _fallbackScrim.frame = painted;
-    if (_fluid) _fluid.frame = CGRectMake(0, -bleed.top, bounds.size.width, MAX(bounds.size.height, [self backdropHeightNow]) + bleed.top);
+    if (!CGRectEqualToRect(_black.frame, painted)) {
+        _black.frame = painted;
+        _black.locations = @[@(MIN(1, from / total)), @(MIN(1, to / total))];
+    }
+    if (!CGRectEqualToRect(_backdrop.frame, backdropFrame)) _backdrop.frame = backdropFrame;
+    if (_flow && !CGRectEqualToRect(_flow.frame, backdropFrame)) _flow.frame = backdropFrame;
+    if (!CGRectEqualToRect(_fallbackScrim.frame, painted)) _fallbackScrim.frame = painted;
+    if (_fluid) {
+        CGRect fluidFrame = CGRectMake(0, -bleed.top, bounds.size.width, MAX(bounds.size.height, backdropH) + bleed.top);
+        if (!CGRectEqualToRect(_fluid.frame, fluidFrame)) _fluid.frame = fluidFrame;
+    }
     [CATransaction commit];
 }
 
@@ -147,9 +154,10 @@ static NSDictionary *noActions(void) {
     } else {
         _flow.hidden = YES;
         _fluid.hidden = YES;
+        [_fluid releaseDrawableResources];
         _fallbackScrim.opacity = _lyricsReadabilityActive ? 1.0f : 0.0f;
-        if (_image && _showsBackdrop) {
-            UIImage *img = _image;
+        UIImage *img = _image ?: SGRNowPlayingArtwork(NULL, NULL);
+        if (img && _showsBackdrop) {
             NSString *ident = _identity;
             _image = nil;
             _identity = nil;

@@ -100,8 +100,8 @@ static NSArray *discColors(UIColor *color) {
 - (void)layoutSublayers {
     [super layoutSublayers];
     CGRect bounds = self.bounds;
-    _base.frame = bounds;
-    _shade.frame = bounds;
+    if (!CGRectEqualToRect(_base.frame, bounds)) _base.frame = bounds;
+    if (!CGRectEqualToRect(_shade.frame, bounds)) _shade.frame = bounds;
     if (CGSizeEqualToSize(bounds.size, _laidOutFor) || bounds.size.width < 1 || bounds.size.height < 1) return;
     _laidOutFor = bounds.size;
     BOOL moving = _moving;
@@ -147,7 +147,7 @@ static NSArray *discColors(UIColor *color) {
 - (void)start {
     if (self.bounds.size.width < 1) return;
     _since = CACurrentMediaTime();
-    CAFrameRateRange rate = CAFrameRateRangeMake(15, 60, 30);
+    CAFrameRateRange rate = CAFrameRateRangeMake(15, 30, 24);
     for (int i = 0; i < kDiscs; i++) {
         CAGradientLayer *disc = _discs[i];
         CGPathRef loop = [self newLoopOf:i];

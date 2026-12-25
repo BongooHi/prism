@@ -11,6 +11,11 @@ NSData *SGCacheReadData(NSString *space, NSString *key, NSTimeInterval maxAge);
 // SGPowerDiskCacheEnabled().
 void SGCacheWriteData(NSString *space, NSString *key, NSData *data);
 
+// Disk-only variants for large payloads (e.g. multi-MB lyric indices) that should not evict
+// smaller items from the in-memory data cache.
+NSData *SGCacheReadDiskData(NSString *space, NSString *key, NSTimeInterval maxAge);
+void SGCacheWriteDiskData(NSString *space, NSString *key, NSData *data);
+
 // In-memory NSCache helpers for decoded objects (parsed lyrics, palettes, UIImages).
 id SGCacheReadObject(NSString *space, NSString *key);
 void SGCacheWriteObject(NSString *space, NSString *key, id object, NSUInteger cost);

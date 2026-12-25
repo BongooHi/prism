@@ -1,3 +1,4 @@
+#import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "SGDSPCurveView.h"
@@ -267,20 +268,27 @@ static NSString *signedNumber(double value, int decimals) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    CGRect bounds = self.bounds;
     CGRect plot = [self plotRect];
-    CGFloat width = self.bounds.size.width;
+    CGFloat width = bounds.size.width;
 
     [_reset sizeToFit];
-    _reset.frame = CGRectMake(width - kSide - _reset.bounds.size.width, 0, _reset.bounds.size.width, kBarHeight);
-    // Measured here: a button's configuration catches up with a new title only on its next pass, so
-    // sizeToFit would still be fitting the old name.
+    CGRect resetFrame = CGRectMake(width - kSide - _reset.bounds.size.width, 0, _reset.bounds.size.width, kBarHeight);
+    if (!CGRectEqualToRect(_reset.frame, resetFrame)) _reset.frame = resetFrame;
     if (_presets) {
         NSString *title = _presets.configuration.title ?: @"";
         CGFloat needed = ceil([title sizeWithAttributes:@{NSFontAttributeName: SGTitleFont()}].width) + 5 + 12;
-        _presets.frame = CGRectMake(kSide, 0, MIN(needed, width / 2), kBarHeight);
+        CGRect pFrame = CGRectMake(kSide, 0, MIN(needed, width / 2), kBarHeight);
+        if (!CGRectEqualToRect(_presets.frame, pFrame)) _presets.frame = pFrame;
     }
     _name.font = SGTitleFont();
-    _name.frame = CGRectMake(kSide, 0, width / 2, kBarHeight);
+    CGRect nameFrame = CGRectMake(kSide, 0, width / 2, kBarHeight);
+    if (!CGRectEqualToRect(_name.frame, nameFrame)) _name.frame = nameFrame;
+
+    static char kLastCurveBoundsKey;
+    NSValue *prevBounds = objc_getAssociatedObject(self, &kLastCurveBoundsKey);
+    if (prevBounds && CGRectEqualToRect(prevBounds.CGRectValue, bounds)) return;
+    objc_setAssociatedObject(self, &kLastCurveBoundsKey, [NSValue valueWithCGRect:bounds], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -295,7 +303,7 @@ static NSString *signedNumber(double value, int decimals) {
     [zero moveToPoint:CGPointMake(CGRectGetMinX(plot), [self yFor:0])];
     [zero addLineToPoint:CGPointMake(CGRectGetMaxX(plot), [self yFor:0])];
     _zero.path = zero.CGPath;
-    _plot.frame = self.bounds;
+    _plot.frame = bounds;
     _plot.mask.frame = CGRectInset(plot, 0, -kInset);
     [CATransaction commit];
 

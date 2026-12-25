@@ -165,8 +165,10 @@ void SGOpenModSettings(UIView *source) {
 static void placeRow(UICollectionView *list, SGModSettingsRow *row) {
     SGAdoptFonts(list, row);
     CGFloat bottom = list.contentSize.height;
-    row.hidden = !row.drawer && bottom <= 0;
-    row.frame = CGRectMake(0, row.drawer ? -kRowHeight : bottom, list.bounds.size.width, kRowHeight);
+    BOOL shouldHide = !row.drawer && bottom <= 0;
+    if (row.hidden != shouldHide) row.hidden = shouldHide;
+    CGRect target = CGRectMake(0, row.drawer ? -kRowHeight : bottom, list.bounds.size.width, kRowHeight);
+    if (!CGRectEqualToRect(row.frame, target)) row.frame = target;
 
     UIEdgeInsets inset = list.contentInset;
     NSValue *applied = objc_getAssociatedObject(list, &kInsetKey);
@@ -226,17 +228,23 @@ static BOOL isSettingsRoot(UIViewController *list) {
 
 // The drawer's list (trees/test6.txt: SideDrawerListCollectionView under the profile header, Your
 // plan its first cell) is one of several collection views on the page, so it is found by name.
+static char kDrawerInstalledKey;
+
 %hook _TtC23SideDrawer_ListPageImpl18ListViewController
 - (void)viewDidLayoutSubviews {
     %orig;
+    if (objc_getAssociatedObject(self, &kDrawerInstalledKey)) return;
+    __block BOOL installed = NO;
     SGForEachView(((UIViewController *)self).view, ^(UIView *v) {
         if (![v isKindOfClass:UICollectionView.class] || ![NSStringFromClass(v.class) containsString:@"SideDrawerListCollectionView"]) return;
+        installed = YES;
         if (objc_getAssociatedObject(v, &kRowKey)) return;
         SGModSettingsRow *row = [[SGModSettingsRow alloc] initWithFrame:CGRectZero];
         row.drawer = YES;
         objc_setAssociatedObject(v, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [v addSubview:row];
     });
+    if (installed) objc_setAssociatedObject(self, &kDrawerInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 %end
 

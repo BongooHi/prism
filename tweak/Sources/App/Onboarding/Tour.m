@@ -335,15 +335,21 @@ BOOL SGOnboardingShowing(void) {
     return sg_tour != nil;
 }
 
-void SGShowOnboarding(void) {
-    if (sg_tour) return;
+static void showOnboardingWithTries(NSInteger triesLeft) {
+    if (sg_tour || triesLeft <= 0) return;
     UIViewController *top = SGTopController();
-    // Presenting from an alert lands nowhere; the tour waits for it to go.
+    // Presenting from an alert lands nowhere; the tour waits for it to go (bounded retries).
     if (!top || [top isKindOfClass:UIAlertController.class]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SGShowOnboarding(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            showOnboardingWithTries(triesLeft - 1);
+        });
         return;
     }
     SGOnboardingController *tour = [SGOnboardingController new];
     sg_tour = tour;
     [top presentViewController:tour animated:YES completion:nil];
+}
+
+void SGShowOnboarding(void) {
+    showOnboardingWithTries(15);
 }

@@ -1,3 +1,4 @@
+#import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
 #import <simd/simd.h>
@@ -14,9 +15,26 @@ enum {
 };
 static const CFTimeInterval kCrossfadeDuration = 0.6;
 static const NSInteger kThrottledFPS = 15;
-static const NSInteger kDefaultFPS = 30;
+static const NSInteger kDefaultFPS = 24;
+static const NSInteger kMaxAmbientFPS = 30;
 static NSString *const kFluidTuningVersionKey = @"spotifyglass.redesign.fluid.tuningVersion";
 static const NSInteger kFluidTuningVersion = 4;
+
+static NSHashTable<SGRFluidArtworkView *> *sgr_liveFluidViews(void) {
+    static NSHashTable<SGRFluidArtworkView *> *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ table = [NSHashTable weakObjectsHashTable]; });
+    return table;
+}
+
+static BOOL sgr_hasVisibleFluidOverlay(void) {
+    for (SGRFluidArtworkView *v in sgr_liveFluidViews().allObjects) {
+        if (v.isFullscreenOverlay && v.window != nil && !v.hidden && v.alpha > 0.01) {
+            return YES;
+        }
+    }
+    return NO;
+}
 
 typedef struct {
     simd_float4 colors[4];
@@ -603,6 +621,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
 @property (nonatomic, readonly) id<MTLDevice> device;
 @property (nonatomic, readonly) id<MTLCommandQueue> commandQueue;
 @property (nonatomic, readonly) id<MTLRenderPipelineState> pipeline;
+@property (nonatomic, readonly) CIContext *ciContext;
 @property (nonatomic, readonly) dispatch_queue_t textureQueue;
 @property (nonatomic, readonly) NSCache<NSString *, SGRFluidArtworkAsset *> *assetCache;
 + (instancetype)shared;
@@ -669,8 +688,16 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
 
     _textureQueue = dispatch_queue_create("spotifyglass.redesign.fluidTexture",
                                           dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    _ciContext = [CIContext contextWithMTLDevice:_device options:@{kCIContextCacheIntermediates: @NO}];
     _assetCache = [NSCache new];
     _assetCache.countLimit = 16;
+    __weak SGRFluidMetalContext *weakSelf = self;
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                                                    object:nil
+                                                     queue:nil
+                                                usingBlock:^(__unused NSNotification *note) {
+        [weakSelf.assetCache removeAllObjects];
+    }];
     return self;
 }
 
@@ -694,7 +721,7 @@ static SGRFluidPaletteColors extractAreaPalette(const uint8_t *px, NSUInteger si
     dispatch_async(_textureQueue, ^{
         CGImageRef ownedCG = cg;
         if (!ownedCG && ci) {
-            CIContext *ciCtx = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+            CIContext *ciCtx = self.ciContext ?: [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
             ownedCG = [ciCtx createCGImage:ci fromRect:ci.extent];
         }
         CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -754,7 +781,7 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     UIView *_lyricsScrim;
     SGRFluidPaletteColors _prevPalette;
     SGRFluidPaletteColors _currPalette;
-    UIImage *_image;
+    __weak UIImage *_image;
     NSString *_identity;
     NSUInteger _generation;
     CFTimeInterval _driftTime;
@@ -767,6 +794,8 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     BOOL _drifting;
     BOOL _observedArtwork;
     BOOL _hasRenderedFrame;
+    BOOL _wasOverlayVisible;
+    CGSize _lastLayoutSize;
 }
 
 + (BOOL)isSupported {
@@ -798,7 +827,7 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
         _mtkView.userInteractionEnabled = NO;
         _mtkView.autoResizeDrawable = YES;
         _mtkView.enableSetNeedsDisplay = NO;
-        _mtkView.contentScaleFactor = 1.0;
+        _mtkView.contentScaleFactor = 0.5;
         _mtkView.preferredFramesPerSecond = kDefaultFPS;
         _mtkView.paused = YES;
         [self addSubview:_mtkView];
@@ -811,10 +840,13 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     _lyricsScrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:_lyricsScrim];
 
+    [sgr_liveFluidViews() addObject:self];
+
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(appWillPause) name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(appDidBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(memoryWarning) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,
-                                      UIApplicationWillResignActiveNotification,
-                                      UIApplicationDidEnterBackgroundNotification,
                                       UIApplicationWillEnterForegroundNotification,
                                       NSProcessInfoPowerStateDidChangeNotification,
                                       UIAccessibilityReduceMotionStatusDidChangeNotification,
@@ -828,6 +860,10 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    _mtkView.paused = YES;
+    _mtkView.delegate = nil;
+    [_mtkView releaseDrawables];
+    [sgr_liveFluidViews() removeObject:self];
 }
 
 - (void)setUsesStoredParams:(BOOL)usesStoredParams {
@@ -869,8 +905,40 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 }
 
 - (void)setActivePreferredFPS:(NSInteger)activePreferredFPS {
-    _activePreferredFPS = MAX(15, MIN(60, activePreferredFPS));
+    _activePreferredFPS = MAX(15, MIN(kMaxAmbientFPS, activePreferredFPS));
     [self updateRenderState];
+}
+
+- (void)setIgnoresMotionToggle:(BOOL)ignoresMotionToggle {
+    if (_ignoresMotionToggle == ignoresMotionToggle) return;
+    _ignoresMotionToggle = ignoresMotionToggle;
+    [self updateRenderState];
+}
+
+- (void)setIsFullscreenOverlay:(BOOL)isFullscreenOverlay {
+    if (_isFullscreenOverlay == isFullscreenOverlay) return;
+    _isFullscreenOverlay = isFullscreenOverlay;
+    [self updateOverlayBroadcast];
+    [self updateRenderState];
+}
+
+- (void)releaseDrawableResources {
+    if (!_mtkView) return;
+    _mtkView.paused = YES;
+    _lastFrameTime = 0;
+    [_mtkView releaseDrawables];
+}
+
+- (void)updateOverlayBroadcast {
+    if (!_isFullscreenOverlay) return;
+    BOOL nowVisible = self.window != nil && !self.hidden && self.alpha > 0.01;
+    if (nowVisible == _wasOverlayVisible) return;
+    _wasOverlayVisible = nowVisible;
+    for (SGRFluidArtworkView *v in sgr_liveFluidViews().allObjects) {
+        if (v != self && !v.isFullscreenOverlay) {
+            [v updateRenderState];
+        }
+    }
 }
 
 - (void)setLyricsReadabilityActive:(BOOL)lyricsReadabilityActive {
@@ -926,22 +994,43 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 }
 
 - (void)settingsDidChange {
-    if (!_usesStoredParams) return;
-    _params = SGRCurrentFluidParams();
-    [self requestSingleFrame];
+    if (_usesStoredParams) {
+        _params = SGRCurrentFluidParams();
+    }
+    [self updateRenderState];
+    if (_usesStoredParams) [self requestSingleFrame];
 }
 
-- (void)powerOrLifecycleChanged:(NSNotification *)note {
-    if (note.name == UIApplicationDidEnterBackgroundNotification || note.name == UIApplicationWillResignActiveNotification) {
-        void (^pauseNow)(void) = ^{
-            self->_drifting = NO;
-            self->_lastFrameTime = 0;
-            if (self->_mtkView) self->_mtkView.paused = YES;
-        };
-        if (NSThread.isMainThread) pauseNow();
-        else dispatch_async(dispatch_get_main_queue(), pauseNow);
-        return;
+- (void)appWillPause {
+    if (NSThread.isMainThread) {
+        _drifting = NO;
+        _lastFrameTime = 0;
+        _mtkView.paused = YES;
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self appWillPause]; });
     }
+}
+
+- (void)appDidBackground {
+    if (NSThread.isMainThread) {
+        _drifting = NO;
+        _lastFrameTime = 0;
+        _mtkView.paused = YES;
+        [_mtkView releaseDrawables];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self appDidBackground]; });
+    }
+}
+
+- (void)memoryWarning {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.window || self.hidden || self.alpha <= 0.01 || self->_mtkView.paused) {
+            [self->_mtkView releaseDrawables];
+        }
+    });
+}
+
+- (void)powerOrLifecycleChanged:(__unused NSNotification *)note {
     if (NSThread.isMainThread) {
         [self updateRenderState];
     } else {
@@ -952,17 +1041,23 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 }
 
 - (void)setHidden:(BOOL)hidden {
+    if (self.hidden == hidden) return;
     [super setHidden:hidden];
+    [self updateOverlayBroadcast];
     [self updateRenderState];
+    if (hidden) [_mtkView releaseDrawables];
 }
 
 - (void)setAlpha:(CGFloat)alpha {
+    if (fabs(self.alpha - alpha) < 0.001) return;
     [super setAlpha:alpha];
+    [self updateOverlayBroadcast];
     [self updateRenderState];
 }
 
 - (void)didMoveToSuperview {
     [super didMoveToSuperview];
+    [self updateOverlayBroadcast];
     [self updateRenderState];
 }
 
@@ -978,29 +1073,43 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     _lastFrameTime = 0;
-    if (_mtkView) _mtkView.contentScaleFactor = 1.0;
+    [self updateOverlayBroadcast];
     if (self.window && _tracksNowPlayingArtwork) {
         [self syncFromNowPlayingAnimated:NO];
     }
     [self updateRenderState];
-    if (self.window && !_renderingSuspended) {
-        [self setNeedsLayout];
-        if (_mtkView.paused) [self requestSingleFrame];
+    if (self.window) {
+        if (!_renderingSuspended) {
+            if (!CGSizeEqualToSize(_lastLayoutSize, self.bounds.size)) [self setNeedsLayout];
+            if (_mtkView.paused) [self requestSingleFrame];
+        }
+    } else {
+        [_mtkView releaseDrawables];
     }
+}
+
+- (CGFloat)targetScaleForSize:(CGSize)size {
+    // Full-screen blurred lava-lamp backgrounds need only 0.5x scale (75% fewer fragment invocations);
+    // small preview cards stay at 1.0x so miniature silhouettes look crisp.
+    return (MAX(size.width, size.height) > 220.0) ? 0.5 : 1.0;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (!_mtkView) return;
-    if (!CGRectEqualToRect(_lyricsScrim.frame, self.bounds)) {
-        _lyricsScrim.frame = self.bounds;
+    CGRect bounds = self.bounds;
+    BOOL sizeChanged = !CGSizeEqualToSize(_lastLayoutSize, bounds.size);
+    _lastLayoutSize = bounds.size;
+
+    if (!CGRectEqualToRect(_lyricsScrim.frame, bounds)) {
+        _lyricsScrim.frame = bounds;
     }
-    _mtkView.contentScaleFactor = 1.0;
-    BOOL sizeChanged = !CGRectEqualToRect(_mtkView.frame, self.bounds);
-    if (sizeChanged) {
-        _mtkView.frame = self.bounds;
-        [_mtkView setNeedsLayout];
-        [_mtkView layoutIfNeeded];
+    CGFloat desiredScale = [self targetScaleForSize:bounds.size];
+    if (fabs(_mtkView.contentScaleFactor - desiredScale) > 0.01) {
+        _mtkView.contentScaleFactor = desiredScale;
+    }
+    if (!CGRectEqualToRect(_mtkView.frame, bounds)) {
+        _mtkView.frame = bounds;
     }
     [self updateRenderState];
     if (_mtkView.paused && (sizeChanged || !_hasRenderedFrame)) [self requestSingleFrame];
@@ -1010,17 +1119,21 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     if (!_mtkView) return;
     BOOL front = fluidAppIsActive();
     BOOL visible = fluidHierarchyIsVisible(self) && !_renderingSuspended;
+    BOOL featureOn = _ignoresMotionToggle || SGEnabled(SGRKeyPlayerMotion);
+    BOOL occluded = !_isFullscreenOverlay && sgr_hasVisibleFluidOverlay();
     BOOL throttled = !_ignoresPowerThrottle && SGPowerIsThrottled();
     BOOL transitioning = !_ignoresPowerThrottle && SGRPlayerIsTransitioning();
 
-    _mtkView.enableSetNeedsDisplay = NO;
-    _mtkView.preferredFramesPerSecond = throttled ? kThrottledFPS : _activePreferredFPS;
-    BOOL shouldDrift = visible && front && !transitioning && !SGRReduceMotion() && !throttled && !_motionHeld;
+    NSInteger targetFPS = throttled ? kThrottledFPS : _activePreferredFPS;
+    if (_mtkView.preferredFramesPerSecond != targetFPS) {
+        _mtkView.preferredFramesPerSecond = targetFPS;
+    }
+    BOOL shouldDrift = visible && front && featureOn && !occluded && !transitioning && !SGRReduceMotion() && !throttled && !_motionHeld;
     if (shouldDrift && !_drifting) _lastFrameTime = 0;
     _drifting = shouldDrift;
 
-    BOOL shouldTick = visible && front && (_drifting || _crossfading || _lyricsDimAnimating);
-    if (!shouldTick) {
+    BOOL shouldTick = visible && front && featureOn && !occluded && (_drifting || _crossfading || _lyricsDimAnimating);
+    if (!shouldTick && !_mtkView.paused) {
         _lastFrameTime = 0;
     }
     if (_mtkView.paused != !shouldTick) {
@@ -1030,6 +1143,8 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 
 - (void)requestSingleFrame {
     if (!_mtkView || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)) return;
+    if (!(_ignoresMotionToggle || SGEnabled(SGRKeyPlayerMotion))) return;
+    if (!_isFullscreenOverlay && sgr_hasVisibleFluidOverlay()) return;
     if (_mtkView.drawableSize.width < 1 || _mtkView.drawableSize.height < 1) return;
     if (_mtkView.paused) [_mtkView draw];
 }

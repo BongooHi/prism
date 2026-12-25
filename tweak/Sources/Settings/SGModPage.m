@@ -540,7 +540,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     CGFloat offset = self.tableView.contentOffset.y + self.tableView.adjustedContentInset.top;
     CGFloat threshold = MAX(36, self.headerView.bounds.size.height * 0.55);
     CGFloat alpha = MIN(1, MAX(0, (offset - threshold * 0.45) / (threshold * 0.55)));
-    _navTitleLabel.alpha = alpha;
+    if (fabs(_navTitleLabel.alpha - alpha) > 0.005) _navTitleLabel.alpha = alpha;
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
@@ -586,7 +586,16 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     [_ticker invalidate];
     _ticker = nil;
     if (!_live || SGAppIsBackgrounded()) return;
-    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(readValues) userInfo:nil repeats:YES];
+    __weak SGModPage *weakSelf = self;
+    _ticker = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        SGModPage *strongSelf = weakSelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf readValues];
+    }];
+    _ticker.tolerance = 0.2;
 }
 
 - (void)startTickerIfVisible {
@@ -600,16 +609,23 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 
 - (void)readValues {
     for (UITableViewCell *cell in self.tableView.visibleCells) {
-        SGModRow *row = [self rowAt:[self.tableView indexPathForCell:cell]];
+        NSIndexPath *path = [self.tableView indexPathForCell:cell];
+        if (!path) continue;
+        SGModRow *row = [self rowAt:path];
         if (!row.value || row.page) continue;
+        NSString *next = row.value() ?: @"";
         if (row.disclosure) {
-            cell.accessoryView = valueAndChevron(row.value());
+            UILabel *existing = [cell.accessoryView.subviews.firstObject isKindOfClass:UILabel.class]
+                ? (UILabel *)cell.accessoryView.subviews.firstObject : nil;
+            if (existing && [existing.text ?: @"" isEqualToString:next]) continue;
+            cell.accessoryView = valueAndChevron(next);
             [cell setNeedsLayout];
             continue;
         }
         UILabel *label = (UILabel *)cell.accessoryView;
         if (![label isKindOfClass:UILabel.class]) continue;
-        label.text = row.value();
+        if ([label.text ?: @"" isEqualToString:next]) continue;
+        label.text = next;
         [label sizeToFit];
         if (label.bounds.size.width > 175.0) {
             label.bounds = CGRectMake(0, 0, 175.0, label.bounds.size.height);

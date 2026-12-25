@@ -7,6 +7,7 @@
 // Apple Music lights such a line, unless the Lyrics page's "Simulate word-by-word timing" asks for
 // its estimated words to be swept; lyrics with no timing at all are shown as plain text, every line
 // lit, nothing following the clock.
+#import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "SGRKaraokeView.h"
 #import "LyricsText.h"
@@ -1268,7 +1269,35 @@ typedef struct {
 
 - (void)startLink {
     if (![self canRunLink] || _link) return;
-    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+    __weak SGRKaraokeView *weakSelf = self;
+    // Weak proxy breaks CADisplayLink -> target retain cycle.
+    Class proxyCls = NSClassFromString(@"SGRKaraokeLinkProxy");
+    id target = self;
+    SEL sel = @selector(tick);
+    if (!proxyCls) {
+        proxyCls = objc_allocateClassPair(NSObject.class, "SGRKaraokeLinkProxy", 0);
+        if (proxyCls) {
+            class_addMethod(proxyCls, @selector(onTick:), imp_implementationWithBlock(^(id proxySelf, CADisplayLink *link) {
+                void (^cb)(CADisplayLink *) = objc_getAssociatedObject(proxySelf, _cmd);
+                if (cb) cb(link);
+            }), "v@:@");
+            objc_registerClassPair(proxyCls);
+        }
+    }
+    if (proxyCls) {
+        id proxy = [proxyCls new];
+        objc_setAssociatedObject(proxy, @selector(onTick:), ^(CADisplayLink *link) {
+            SGRKaraokeView *strongSelf = weakSelf;
+            if (!strongSelf) {
+                [link invalidate];
+                return;
+            }
+            [strongSelf tick];
+        }, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        target = proxy;
+        sel = @selector(onTick:);
+    }
+    _link = [CADisplayLink displayLinkWithTarget:target selector:sel];
     _link.preferredFrameRateRange = SGPowerIsThrottled()
         ? CAFrameRateRangeMake(24, 30, 30)
         : CAFrameRateRangeMake(80, 120, 120);

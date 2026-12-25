@@ -95,9 +95,13 @@ static void dropDJHeading(UIView *content) {
 }
 
 static BOOL shelfBlockedByPrefs(UIView *content) {
-    BOOL hidePromo = SGFlag(SGRKeyHomeHidePromo, YES);
-    BOOL hideMerch = SGFlag(SGRKeyHomeHideMerch, YES);
-    BOOL hidePodcasts = SGFlag(SGRKeyHomeHidePodcasts, YES);
+    static BOOL hidePromo, hideMerch, hidePodcasts;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        hidePromo = SGFlag(SGRKeyHomeHidePromo, YES);
+        hideMerch = SGFlag(SGRKeyHomeHideMerch, YES);
+        hidePodcasts = SGFlag(SGRKeyHomeHidePodcasts, YES);
+    });
     if (!hidePromo && !hideMerch && !hidePodcasts) return NO;
 
     __block BOOL blocked = NO;

@@ -104,6 +104,15 @@ static void keep(NSString *track, NSArray<SGKaraokeLine *> *lines) {
             [sg_lyrics removeObjectForKey:kept];
             [sg_requested removeObject:kept];
         }
+        if (sg_requested.count > 300) {
+            [sg_requested intersectSet:spared];
+        }
+        if (sg_losses.count > 300) {
+            [sg_losses removeAllObjects];
+        }
+        @synchronized (sg_spotifyExhausted) {
+            if (sg_spotifyExhausted.count > 300) [sg_spotifyExhausted removeAllObjects];
+        }
     }
     sg_lyrics[track] = lines;
 }
@@ -442,6 +451,8 @@ void SGKaraokeRememberTrack(SPTPlayerTrack *track) {
 // for the track after it, while this one still plays: Spotify asks for a track's lyrics within a
 // beat of starting it and gives its card list about a second to load, so an answer that is already
 // in is what puts the card there. The track is named here, so no walk waits for a name.
+static NSUInteger sg_prefetchGen;
+
 static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *state) {
     if (!sg_ownSources) return;
     SGLyricsPrefetch(trackID);
@@ -449,7 +460,12 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
     NSString *nextID = idOf(next);
     if (!nextID || [nextID isEqualToString:trackID]) return;
     remember(next, nextID);
-    SGLyricsPrefetch(nextID);
+    // Debounce upNext prefetch so rapid track skipping does not spawn storms of HTTP waterfalls.
+    NSUInteger gen = ++sg_prefetchGen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen != sg_prefetchGen || SGAppIsBackgrounded()) return;
+        SGLyricsPrefetch(nextID);
+    });
 }
 
 %hook SPTEsperantoPlayer

@@ -49,6 +49,9 @@ static NSString *wordIn(UIView *button) {
     UIImageView *_glyph;
     UILabel *_title;
     __weak UIImageView *_watchedGlyph;
+    __weak UIImage *_takenGlyph;
+    CGSize _cachedTitleSize;
+    BOOL _titleSizeValid;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -70,9 +73,16 @@ static NSString *wordIn(UIView *button) {
     return self;
 }
 
+- (CGSize)sgr_titleSize {
+    if (!_titleSizeValid) {
+        _cachedTitleSize = [_title sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+        _titleSizeValid = YES;
+    }
+    return _cachedTitleSize;
+}
+
 - (CGFloat)sgr_width {
-    [_title sizeToFit];
-    return kCapsuleLead + kGlyphSide + ceil(_title.bounds.size.width) + kCapsuleTrail;
+    return kCapsuleLead + kGlyphSide + ceil([self sgr_titleSize].width) + kCapsuleTrail;
 }
 
 - (void)layoutSubviews {
@@ -80,23 +90,26 @@ static NSString *wordIn(UIView *button) {
     CGRect bounds = self.bounds;
     if (self.fillColor) {
         if (![self.backgroundColor isEqual:self.fillColor]) self.backgroundColor = self.fillColor;
-        self.layer.cornerRadius = bounds.size.height / 2;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
+        CGFloat r = bounds.size.height / 2;
+        if (fabs(self.layer.cornerRadius - r) > 0.01) self.layer.cornerRadius = r;
+        if (self.layer.cornerCurve != kCACornerCurveContinuous) self.layer.cornerCurve = kCACornerCurveContinuous;
     } else {
         SGRGlassCapsuleInside(self, &kCapsuleGlassKey, bounds.size, YES);
     }
     // Given more room than the word asks for, the glyph and the word stay together in the middle.
-    CGFloat lead = kCapsuleLead + MAX(0, round((bounds.size.width - [self sgr_width]) / 2));
-    _glyph.frame = CGRectMake(lead, round((bounds.size.height - kGlyphSide) / 2), kGlyphSide, kGlyphSide);
+    CGSize text = [self sgr_titleSize];
+    CGFloat contentW = kCapsuleLead + kGlyphSide + ceil(text.width) + kCapsuleTrail;
+    CGFloat lead = kCapsuleLead + MAX(0, round((bounds.size.width - contentW) / 2));
+    CGRect glyphFrame = CGRectMake(lead, round((bounds.size.height - kGlyphSide) / 2), kGlyphSide, kGlyphSide);
+    if (!CGRectEqualToRect(_glyph.frame, glyphFrame)) _glyph.frame = glyphFrame;
     // Spotify's glyph comes on a 48pt canvas and is scaled down into the frame; one drawn tight is shown at
     // its own size instead of blown up to fill it.
     CGSize image = _glyph.image.size;
     UIViewContentMode mode = image.width <= kGlyphSide && image.height <= kGlyphSide ? UIViewContentModeCenter : UIViewContentModeScaleAspectFit;
     if (_glyph.contentMode != mode) _glyph.contentMode = mode;
-    [_title sizeToFit];
-    CGSize text = _title.bounds.size;
-    _title.frame = CGRectMake(CGRectGetMaxX(_glyph.frame), round((bounds.size.height - text.height) / 2),
-                              MAX(0, bounds.size.width - kCapsuleTrail - CGRectGetMaxX(_glyph.frame)), text.height);
+    CGRect titleFrame = CGRectMake(CGRectGetMaxX(_glyph.frame), round((bounds.size.height - text.height) / 2),
+                                   MAX(0, bounds.size.width - kCapsuleTrail - CGRectGetMaxX(_glyph.frame)), text.height);
+    if (!CGRectEqualToRect(_title.frame, titleFrame)) _title.frame = titleFrame;
 }
 
 - (void)feedFrom:(UIView *)source {
@@ -110,17 +123,22 @@ static NSString *wordIn(UIView *button) {
     UIImageView *glyph = glyphIn(source, MIN(size.width, size.height));
 
     UIFont *font = SGRFont(UIFontTextStyleSubheadline, UIFontWeightSemibold, UIContentSizeCategoryLarge);
-    if (![_title.font isEqual:font]) _title.font = font;
+    if (![_title.font isEqual:font]) {
+        _title.font = font;
+        _titleSizeValid = NO;
+    }
     UIColor *content = self.contentColor ?: SGRAccent();
     if (![_title.textColor isEqual:content]) _title.textColor = content;
     if (word && ![_title.text isEqualToString:word]) {
         _title.text = word;
+        _titleSizeValid = NO;
         self.accessibilityLabel = word;
         [self setNeedsLayout];
     }
     if (![_glyph.tintColor isEqual:content]) _glyph.tintColor = content;
 
-    if (glyph.image && _glyph.image != glyph.image) {
+    if (glyph.image && _takenGlyph != glyph.image) {
+        _takenGlyph = glyph.image;
         _glyph.image = [glyph.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         static dispatch_once_t once;
         dispatch_once(&once, ^{
@@ -269,11 +287,10 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
         ? [NSNumberFormatter localizedStringFromNumber:@(progress) numberStyle:NSNumberFormatterPercentStyle] : nil;
     if (![self.accessibilityValue ?: @"" isEqualToString:value ?: @""]) self.accessibilityValue = value;
 
-    // Spotify lays nothing out that the page hears as a download moves on, so the state is read again:
-    // twice a second while one runs, for the ring, and now and then otherwise, for one started or removed
-    // from elsewhere (the ⋯ sheet). Only while the button is on screen.
+    // Only poll while a download is actively in progress; idle / downloaded states refresh on tap,
+    // didMoveToWindow, and didBecomeActive instead of burning a continuous 2s timer.
     BOOL running = state == SGRDownloadWaiting || state == SGRDownloadDownloading;
-    [self sgr_followDownload:self.window ? (running ? 0.5 : 2) : 0];
+    [self sgr_followDownload:(self.window && running) ? 0.5 : 0];
     return YES;
 }
 
@@ -298,8 +315,9 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
     }
     NSString *word = source.accessibilityLabel ?: wordIn(source);
     if (word && ![self.accessibilityLabel isEqualToString:word]) self.accessibilityLabel = word;
-    // Nothing is laid out when it changes from elsewhere (the ⋯ sheet), so it is read again as download is.
-    [self sgr_followDownload:self.window ? 2 : 0];
+    // Artist Follow pushes state via trailingStateChanged, and Add-To refreshes on tap / appear / foreground;
+    // no continuous polling timer is needed once state is shown.
+    [self sgr_followDownload:0];
 }
 
 // Shows whether Spotify's add-to button has its album or playlist saved; YES when `source` is one.
@@ -343,7 +361,7 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
     if (self.readState) {
         BOOL on = NO;
         if (self.readState(&on)) [self sgr_showOn:on off:self.stateOffSymbol on:self.stateOnSymbol source:source];
-        else [self sgr_followDownload:self.window ? 2 : 0];
+        else [self sgr_followDownload:0];
         BOOL known = _stateShown >= 0;
         if (_glyph.hidden == known) _glyph.hidden = !known;
         if (self.userInteractionEnabled != known) {

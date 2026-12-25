@@ -8,6 +8,7 @@
 #import "Core/SGCore.h"
 #import "Headers/SPTPlayer.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/Player/PlayerState.h"
 #import "LiveActivity.h"
 
 API_AVAILABLE(ios(17.0))
@@ -62,7 +63,8 @@ static void startTimer(NSTimeInterval every) API_AVAILABLE(ios(17.0)) {
     if (SGAppIsBackgrounded()) return;
     sg_tickEvery = every;
     sg_timer = [NSTimer timerWithTimeInterval:every repeats:YES block:^(NSTimer *t) { tick(); }];
-    [NSRunLoop.mainRunLoop addTimer:sg_timer forMode:NSRunLoopCommonModes];
+    sg_timer.tolerance = every * 0.2;
+    [NSRunLoop.mainRunLoop addTimer:sg_timer forMode:NSDefaultRunLoopMode];
 }
 
 static void stopTimer(void) API_AVAILABLE(ios(17.0)) {
@@ -158,14 +160,24 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     id<SPTPlayer> player = SGKaraokePlayer();
     SPTPlayerState *state = player.state;
     SPTPlayerTrack *track = state.track;
-    if (!track.trackTitle.length) return;
+    if (!track.trackTitle.length) {
+        if (sg_timer && sg_tickEvery != kPausedTick) startTimer(kPausedTick);
+        return;
+    }
     NSString *trackID = SGKaraokePlayingTrack();
     checkSleepTimer(player, state, trackID);
 
     NSInteger view = SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics);
     BOOL paused = state.isPaused;
-    NSTimeInterval every = paused ? kPausedTick : kTick;
-    if (sg_timer && sg_tickEvery != every) startTimer(every);
+    BOOL hasSleep = (sg_sleepEnd != nil || sg_sleepTrack != nil);
+    BOOL needsFastTick = !paused && (view == SGLiveActivityLyrics || sg_sleepTrack != nil);
+    if (!needsFastTick && !hasSleep) {
+        // Queue / Panel / Paused without a sleep timer are driven by SGPlayerStateObserver + intents.
+        stopTimer();
+    } else {
+        NSTimeInterval every = needsFastTick ? kTick : kPausedTick;
+        if (!sg_timer || sg_tickEvery != every) startTimer(every);
+    }
     NSString *line = @"", *next = @"";
     if (view == SGLiveActivityLyrics) line = lyricsLine(trackID, &next);
 
@@ -261,6 +273,22 @@ static void runAction(NSString *action) {
     SGLog(@"live activity: %@ -> %@", action, result);
 }
 
+API_AVAILABLE(ios(17.0))
+@interface SGLiveActivityPlayerWatcher : NSObject <SGPlayerStateObserver>
+@end
+
+@implementation SGLiveActivityPlayerWatcher
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (!SGFlag(SGKeyLiveActivity, NO) || SGAppIsBackgrounded()) return;
+    if (NSThread.isMainThread) tick();
+    else dispatch_async(dispatch_get_main_queue(), ^{
+        if (SGFlag(SGKeyLiveActivity, NO) && !SGAppIsBackgrounded()) tick();
+    });
+}
+@end
+
+static id sg_liveActivityWatcher;
+
 void SGSetLiveActivityEnabled(BOOL on) {
     if (@available(iOS 17.0, *)) {
         [sg_timer invalidate];
@@ -275,6 +303,8 @@ void SGSetLiveActivityEnabled(BOOL on) {
         }
         static dispatch_once_t observing;
         dispatch_once(&observing, ^{
+            sg_liveActivityWatcher = [SGLiveActivityPlayerWatcher new];
+            SGAddPlayerStateObserver(sg_liveActivityWatcher);
             NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
             [center addObserverForName:@"SGLiveActivityPlay" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                 if ([note.object isKindOfClass:NSString.class]) playQueued(note.object);
@@ -283,7 +313,7 @@ void SGSetLiveActivityEnabled(BOOL on) {
             [center addObserverForName:@"SGLiveActivityAction" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                 if (![note.object isKindOfClass:NSString.class]) return;
                 runAction(note.object);
-                if (sg_timer) tick();
+                if (SGFlag(SGKeyLiveActivity, NO) && !SGAppIsBackgrounded()) tick();
             }];
             // Strictly pause the polling timer when entering the background and resume on foreground return.
             [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
@@ -291,11 +321,10 @@ void SGSetLiveActivityEnabled(BOOL on) {
             }];
             [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                 if (!SGFlag(SGKeyLiveActivity, NO)) return;
-                startTimer(kTick);
                 tick();
             }];
         });
-        startTimer(kTick);
+        tick();
         SGLog(@"live activity: on");
     }
 }

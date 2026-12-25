@@ -677,12 +677,15 @@ static void replace(void) {
 
 @implementation SGRPlayerLyricsWatcher {
     NSString *_track;
+    NSUInteger _generation;
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     NSString *track = SGURIString(state.track.URI);
     if (!track || [track isEqualToString:_track]) return;
     _track = track;
+    NSUInteger gen = ++_generation;
+    if (SGAppIsBackgrounded()) return;
     SGRPlayerLyricsChanged();
     if (sg_mode == SGRPlayerOverlayLyrics && sg_host) {
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
@@ -692,6 +695,7 @@ static void replace(void) {
     // Never forcibly close the lyrics view when a track is instrumental or has no lyrics.
     for (NSNumber *delay in @[@1, @(kLyricsGrace)]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gen != self->_generation || SGAppIsBackgrounded()) return;
             SGRPlayerLyricsChanged();
         });
     }

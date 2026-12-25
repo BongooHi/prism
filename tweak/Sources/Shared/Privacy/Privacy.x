@@ -63,12 +63,34 @@ static void countOne(NSString *label) {
 static NSString *labelFor(NSURL *url) {
     NSString *host = url.host.lowercaseString;
     if (!host) return nil;
-    NSString *path = url.path ?: @"";
+    static NSArray<NSString *> *domains, *dotDomains, *paths, *labels;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray *d = [NSMutableArray arrayWithCapacity:kRuleCount];
+        NSMutableArray *dd = [NSMutableArray arrayWithCapacity:kRuleCount];
+        NSMutableArray *p = [NSMutableArray arrayWithCapacity:kRuleCount];
+        NSMutableArray *l = [NSMutableArray arrayWithCapacity:kRuleCount];
+        for (size_t i = 0; i < kRuleCount; i++) {
+            NSString *dom = @(kRules[i].host);
+            [d addObject:dom];
+            [dd addObject:[@"." stringByAppendingString:dom]];
+            [p addObject:kRules[i].path ? @(kRules[i].path) : @""];
+            [l addObject:@(kRules[i].label)];
+        }
+        domains = d;
+        dotDomains = dd;
+        paths = p;
+        labels = l;
+    });
+    NSString *path = nil;
     for (size_t i = 0; i < kRuleCount; i++) {
-        NSString *domain = @(kRules[i].host);
-        if (![host isEqualToString:domain] && ![host hasSuffix:[@"." stringByAppendingString:domain]]) continue;
-        if (kRules[i].path && ![path containsString:@(kRules[i].path)]) continue;
-        return @(kRules[i].label);
+        if (![host isEqualToString:domains[i]] && ![host hasSuffix:dotDomains[i]]) continue;
+        NSString *wantPath = paths[i];
+        if (wantPath.length) {
+            if (!path) path = url.path ?: @"";
+            if (![path containsString:wantPath]) continue;
+        }
+        return labels[i];
     }
     return nil;
 }

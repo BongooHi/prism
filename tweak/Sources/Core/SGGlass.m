@@ -6,14 +6,22 @@
 // unresolved and the pane renders as a plain blur, while the capsule shape, which is the view's
 // own property, still comes out right. Spotify's own Reprise glass builds its effect the same way.
 UIVisualEffect *SGGlassEffect(void) {
-    Class glass = NSClassFromString(@"UIGlassEffect");
-    if ([glass respondsToSelector:@selector(effectWithStyle:)]) return [glass effectWithStyle:0];
+    static Class glassClass;
+    static BOOL hasStyle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        glassClass = NSClassFromString(@"UIGlassEffect");
+        hasStyle = [glassClass respondsToSelector:@selector(effectWithStyle:)];
+    });
+    if (hasStyle) return [glassClass effectWithStyle:0];
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
 }
 
 UIVisualEffect *SGInteractiveGlassEffect(void) {
+    static SEL setInteractive;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ setInteractive = NSSelectorFromString(@"setInteractive:"); });
     UIVisualEffect *effect = SGGlassEffect();
-    SEL setInteractive = NSSelectorFromString(@"setInteractive:");
     if ([effect respondsToSelector:setInteractive]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, setInteractive, YES);
     }
@@ -59,23 +67,42 @@ void SGHideGlassFrom(UIView *host, NSUInteger count) {
     for (NSUInteger i = count; i < panes.count; i++) panes[i].hidden = YES;
 }
 
+static char kGlassShapeKey;
+
 void SGShapeGlass(UIView *glass, CGFloat radius, BOOL capsule) {
-    Class config = NSClassFromString(@"UICornerConfiguration");
-    Class cornerRadius = NSClassFromString(@"UICornerRadius");
+    if (!glass) return;
+    static Class configClass, radiusClass;
+    static BOOL hasCapsule, hasUniform;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        configClass = NSClassFromString(@"UICornerConfiguration");
+        radiusClass = NSClassFromString(@"UICornerRadius");
+        hasCapsule = configClass && [configClass respondsToSelector:@selector(capsuleConfiguration)];
+        hasUniform = configClass && radiusClass
+            && [configClass respondsToSelector:@selector(configurationWithUniformRadius:)]
+            && [radiusClass respondsToSelector:@selector(fixedRadius:)];
+    });
+
+    BOOL useConfig = configClass && [glass respondsToSelector:@selector(setCornerConfiguration:)] && (capsule ? hasCapsule : hasUniform);
+    CGFloat effectiveRadius = useConfig ? (capsule ? -1.0 : radius) : (capsule ? glass.bounds.size.height / 2.0 : radius);
+    NSNumber *last = objc_getAssociatedObject(glass, &kGlassShapeKey);
+    if (last && fabs(last.doubleValue - effectiveRadius) < 0.01) return;
+
     id shape = nil;
-    if (config && [glass respondsToSelector:@selector(setCornerConfiguration:)]) {
-        if (capsule && [config respondsToSelector:@selector(capsuleConfiguration)]) {
-            shape = [config capsuleConfiguration];
-        } else if ([config respondsToSelector:@selector(configurationWithUniformRadius:)] && [cornerRadius respondsToSelector:@selector(fixedRadius:)]) {
-            shape = [config configurationWithUniformRadius:[cornerRadius fixedRadius:radius]];
+    if (useConfig) {
+        if (capsule && hasCapsule) {
+            shape = [configClass capsuleConfiguration];
+        } else if (hasUniform) {
+            shape = [configClass configurationWithUniformRadius:[radiusClass fixedRadius:radius]];
         }
     }
     if (shape) {
         [glass setCornerConfiguration:shape];
-        glass.clipsToBounds = NO;
+        if (glass.clipsToBounds) glass.clipsToBounds = NO;
     } else {
-        glass.layer.cornerRadius = capsule ? glass.bounds.size.height / 2 : radius;
-        glass.layer.cornerCurve = kCACornerCurveContinuous;
-        glass.clipsToBounds = YES;
+        if (fabs(glass.layer.cornerRadius - effectiveRadius) > 0.01) glass.layer.cornerRadius = effectiveRadius;
+        if (glass.layer.cornerCurve != kCACornerCurveContinuous) glass.layer.cornerCurve = kCACornerCurveContinuous;
+        if (!glass.clipsToBounds) glass.clipsToBounds = YES;
     }
+    objc_setAssociatedObject(glass, &kGlassShapeKey, @(effectiveRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
