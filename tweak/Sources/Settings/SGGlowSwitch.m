@@ -101,7 +101,6 @@ static CAShapeLayer *newStroke(CGFloat width) {
     _knob.layer.shadowOpacity = 0.3;
     _knob.layer.shadowRadius = 3;
     _knob.layer.shadowOffset = CGSizeMake(0, 1);
-    _knob.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, kKnobSize, kKnobSize)].CGPath;
     [self addSubview:_knob];
 
     _haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
@@ -156,6 +155,7 @@ static CAShapeLayer *newStroke(CGFloat width) {
     CGFloat x = self.on ? self.bounds.size.width - kKnobInset - width : kKnobInset;
     _knob.frame = CGRectMake(x, kKnobInset, width, side);
     _knob.layer.cornerRadius = side / 2;
+    _knob.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_knob.bounds cornerRadius:side / 2].CGPath;
 }
 
 // Colours for the state. Off is meant to tempt: the rainbow already circles the rim, softer, with a
