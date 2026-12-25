@@ -24,7 +24,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
 
@@ -44,9 +44,11 @@ jobs:
       - name: Install tools
         run: |
           brew install make
-          curl -fsSL https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 -o /usr/local/bin/ldid
-          chmod +x /usr/local/bin/ldid "$THEOS/bin/dm.pl"
-          ln -sf "$THEOS/bin/dm.pl" /usr/local/bin/dpkg-deb
+          BIN_DIR="$(brew --prefix)/bin"
+          ARCH="$(uname -m)"
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ARCH}" -o "$BIN_DIR/ldid"
+          chmod +x "$BIN_DIR/ldid" "$THEOS/bin/dm.pl"
+          ln -sf "$THEOS/bin/dm.pl" "$BIN_DIR/dpkg-deb"
           python3 -m pip install --break-system-packages pillow git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download IPA
