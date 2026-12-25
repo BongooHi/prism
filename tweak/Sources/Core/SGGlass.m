@@ -87,6 +87,8 @@ void SGShapeGlass(UIView *glass, CGFloat radius, BOOL capsule) {
     CGFloat effectiveRadius = useConfig ? (capsule ? -1.0 : radius) : (capsule ? glass.bounds.size.height / 2.0 : radius);
     NSNumber *last = objc_getAssociatedObject(glass, &kGlassShapeKey);
     if (last && fabs(last.doubleValue - effectiveRadius) < 0.01) return;
+    // Never tear down or snap an already-configured UIGlassEffect corner configuration mid-animation.
+    if (last && UIView.inheritedAnimationDuration > 0.0 && useConfig && last.doubleValue < 0.0 && capsule) return;
 
     id shape = nil;
     if (useConfig) {
@@ -102,7 +104,7 @@ void SGShapeGlass(UIView *glass, CGFloat radius, BOOL capsule) {
     } else {
         if (fabs(glass.layer.cornerRadius - effectiveRadius) > 0.01) glass.layer.cornerRadius = effectiveRadius;
         if (glass.layer.cornerCurve != kCACornerCurveContinuous) glass.layer.cornerCurve = kCACornerCurveContinuous;
-        if (!glass.clipsToBounds) glass.clipsToBounds = YES;
+        if (!glass.clipsToBounds && UIView.inheritedAnimationDuration <= 0.0) glass.clipsToBounds = YES;
     }
     objc_setAssociatedObject(glass, &kGlassShapeKey, @(effectiveRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

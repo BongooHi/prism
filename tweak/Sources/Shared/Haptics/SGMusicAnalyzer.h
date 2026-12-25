@@ -1,82 +1,65 @@
-// Music Haptics' ear: the samples Spotify sends to the speaker turned into what the Taptic Engine plays,
-// a tap where a drum hits and a level for the rumble under the bass.
+// Music Haptics 5-band real-time DSP analyzer (ported from ytkace's YTKACEMultiBandDSP):
+//   - Bass (LowPass at configurable 80/120/250 Hz): warm continuous low-end rumble envelope
+//   - Kicks (transient onset detector on bass band, 105 ms cooldown): deep kick punch transient
+//   - Drums & Percussion (HighPass > 2.2 kHz, 85 ms cooldown): short percussive groove + snare/clap transient
+//   - Melody (Dual BandPass: 360 Hz chord body + 3.2 kHz synth/lead): bright crystalline envelope
+//   - Vocals (BandPass 1.15 kHz, 550 Hz-2.2 kHz formant band): smooth mid continuous envelope
 //
-// Two bands are listened to, the bass under 110 Hz (kicks) and the top over 2 kHz (snares, claps). A band
-// hits when its energy over the last few ms (25 for the bass, a cycle of its lowest notes) rises well
-// above its own average of the last second, and may hit again once it has fallen back under that
-// average; the top also needs the middle of the sound (250 Hz to 2 kHz) to lift with it, which a snare
-// or a clap does and a hi-hat does not. A tap's intensity is how far over the average the hit went,
-// scaled by how loud the band is against its recent peak, and its sharpness is how bright the sound is.
-// The level follows the bass envelope against the same peak, so quiet passages rumble less.
-//
-// Tuned on the Mac against librosa's onsets for a 172 BPM track (precision 0.88, recall 0.82, 3.3 taps a
-// second) and a synthetic 124 BPM beat over a held bass (57 of 58 kicks and all 29 snares, no hi-hats).
-//
-// Plain C over a struct the caller owns: it runs on Core Audio's render thread, so nothing here
-// allocates, locks, logs or sends a message. Compiles on the Mac as is, for tuning against a file.
+// Plain C + Accelerate vDSP over a caller-owned struct: runs on Core Audio's real-time render thread
+// with zero heap allocations, zero locks, zero Obj-C messaging, and denormal flushing on every chunk.
 #import <Foundation/Foundation.h>
-
-// A hit says which band it came from, so what Music Haptics follows (Haptics.h) can leave some out.
-typedef NS_ENUM(uint8_t, SGMusicEventKind) {
-    SGMusicEventKick,    // a hit in the bass (a kick, an 808): one transient
-    SGMusicEventSnare,   // a hit in the top (a snare, a clap): one transient
-    SGMusicEventLevel,   // the continuous vibration from here on, sent about 60 times a second
-};
+#import <stdint.h>
 
 typedef struct {
-    uint64_t hostTime;    // mach absolute time of the sound, as the render timestamp gave it
-    float intensity;      // 0...1
-    float sharpness;      // 0...1
-    SGMusicEventKind kind;
-} SGMusicEvent;
+    uint64_t hostTime;     // mach_absolute_time of the analyzed slice
+    float bass;            // Low-end continuous energy [0..1]
+    float vocals;          // Vocal presence continuous energy [0..1]
+    float melody;          // Harmonic / synth / piano continuous energy [0..1]
+    float drumBody;        // Short percussive groove energy [0..1]
+    float kickTransient;   // Bass kick onset strength [0..1]
+    float drumTransient;   // Snare / clap / hi-hat onset strength [0..1]
+} SGMusicBandFrame;
 
-typedef void (*SGMusicEmit)(const SGMusicEvent *event, void *context);
-
-enum { SGMusicHistoryLength = 256, SGMusicAttackHops = 4, SGMusicWindowHops = 4 };
+typedef void (*SGMusicEmitFrame)(const SGMusicBandFrame *frame, void *context);
 
 typedef struct {
-    double b0, b1, b2, a1, a2;
-    double z1, z2;
+    double coeffs[5];   // {b0, b1, b2, a1, a2} for vDSP_deq22D
+    double x1, x2;
+    double y1, y2;
 } SGMusicBiquad;
 
-typedef struct {
-    float history[SGMusicHistoryLength];   // the energy of each hop of the last second
-    int count, next;
-    double sum;
-    float window[SGMusicWindowHops];   // the energy of the last hops
-    int windowNext;
-    float lastInstant;
-    float peakDb;         // the loudest this band has been lately, falling slowly
-    float recentDb[SGMusicAttackHops];
-    int recentNext;
-    int rest;             // hops before the band may hit again
-    int pending;          // hops a hit has been rising for, 0 when none
-    float pendingRatio;   // the most the rising hit went over the average
-    float pendingEnergy;  // its energy then
-    float lastHit;        // the energy of the last hit taken
-    int sinceHit;         // hops since then
-    float pendingDb;
-    float pendingBright;
-    uint64_t pendingTime;
-    int armed;
-} SGMusicBand;
+enum { SGMusicDSPChunkFrames = 256 };
 
 typedef struct {
     double sampleRate;
     double ticksPerSecond;
-    int hopFrames, hopFilled;
-    int historyHops;
-    uint64_t hopTime;
-    double lowSum, highSum, midSum, fullSum;
-    SGMusicBiquad lowPass[2], highPass[2], midPass[2];
-    SGMusicBand kick, snap, mid;   // the bass, the top, and the middle (only its average is read)
-    double bassEnvelope, brightness;
-    int levelCountdown;
-    int sinceKick;        // hops since the bass last hit
+    double bassCutoffHz;
+
+    SGMusicBiquad bassLPF;
+    SGMusicBiquad vocalBPF;
+    SGMusicBiquad melodyLowBPF;
+    SGMusicBiquad melodyHighBPF;
+    SGMusicBiquad drumHPF;
+
+    float bassEnv;
+    float slowBassBaseline;
+    float vocalEnv;
+    float melodyEnv;
+    float drumBodyEnv;
+    float slowDrumBaseline;
+
+    uint64_t lastKickTicks;
+    uint64_t lastDrumTicks;
+    uint64_t lastEmitTicks;
+    float pendingKick;
+    float pendingDrum;
 } SGMusicAnalyzer;
 
-// Before the first buffer, and again when the sample rate changes or the sound jumps (a seek).
-void SGMusicAnalyzerReset(SGMusicAnalyzer *analyzer, double sampleRate, double ticksPerSecond);
-// `mono` holds `frames` samples in -1...1, the first reaching the output at `hostTime`.
+// Resets filter state and envelopes for a new sample rate, bass cutoff, or track/route reset.
+void SGMusicAnalyzerReset(SGMusicAnalyzer *analyzer, double sampleRate, double bassCutoffHz, double ticksPerSecond);
+// Updates bass cutoff frequency in place when changed by user settings.
+void SGMusicAnalyzerSetBassCutoff(SGMusicAnalyzer *analyzer, double bassCutoffHz);
+// Analyzes `frames` mono Float32 samples in -1..1 starting at `hostTime`, emitting ~50 Hz frames
+// (or immediately when a transient fires).
 void SGMusicAnalyzerProcess(SGMusicAnalyzer *analyzer, const float *mono, uint32_t frames, uint64_t hostTime,
-                             SGMusicEmit emit, void *context);
+                            SGMusicEmitFrame emit, void *context);

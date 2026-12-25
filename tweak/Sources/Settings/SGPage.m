@@ -22,6 +22,20 @@ static BOOL sg_pagesConform;
     self.tableView.backgroundColor = SGPageBackground();
     self.tableView.separatorColor = [UIColor colorWithWhite:1 alpha:0.1];
     self.tableView.sectionHeaderTopPadding = 0;
+    if ([self respondsToSelector:@selector(setContentScrollView:forEdge:)]) {
+        [self setContentScrollView:self.tableView forEdge:NSDirectionalRectEdgeTop];
+    }
+    SGApplyTopScrollEdgeEffect(self.tableView);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    SGApplyTopScrollEdgeEffect(self.tableView);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    SGApplyTopScrollEdgeEffect(self.tableView);
 }
 
 - (NSString *)spt_pageIdentifier {

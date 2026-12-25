@@ -341,6 +341,7 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
             BOOL next = !SGFlag(SGKeyMusicHaptics, NO);
             SGSetEnabled(SGKeyMusicHaptics, next);
             SGSetMusicHapticsEnabled(next);
+            SGPlayFeedback(SGFeedbackToggle);
         }];
         haptics.state = musicHapticsOn ? UIMenuElementStateOn : UIMenuElementStateOff;
 

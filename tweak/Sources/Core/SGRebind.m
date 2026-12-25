@@ -17,17 +17,24 @@ static const struct mach_header_64 *mainExecutable(intptr_t *slide) {
 }
 
 // Writes one pointer, making its page writable first; a page dyld made read only after binding
-// (__DATA_CONST, __AUTH_CONST) is copied and made read only again.
+// (__DATA_CONST, __AUTH_CONST) tries direct RW first and falls back to COW copy before restoring RO.
 static BOOL writeSlot(void **slot, void *value, BOOL readOnly) {
     vm_size_t page = vm_page_size;
     vm_address_t start = (vm_address_t)slot & ~(page - 1);
-    kern_return_t result = vm_protect(mach_task_self(), start, page, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    if (result != KERN_SUCCESS) {
-        SGLog(@"rebind: vm_protect failed (%d)", result);
-        return NO;
+    BOOL changedProtection = NO;
+    if (readOnly) {
+        kern_return_t result = vm_protect(mach_task_self(), start, page, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+        if (result != KERN_SUCCESS) {
+            result = vm_protect(mach_task_self(), start, page, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+        }
+        if (result != KERN_SUCCESS) {
+            SGLog(@"rebind: vm_protect failed (%d)", result);
+            return NO;
+        }
+        changedProtection = YES;
     }
     *slot = value;
-    if (readOnly) vm_protect(mach_task_self(), start, page, FALSE, VM_PROT_READ);
+    if (changedProtection) vm_protect(mach_task_self(), start, page, FALSE, VM_PROT_READ);
     return YES;
 }
 

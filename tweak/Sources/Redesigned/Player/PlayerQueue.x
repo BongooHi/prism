@@ -1138,6 +1138,7 @@ static SGRQueueObserver *sg_queueObserver;
 }
 
 - (void)tapSleepTimer {
+    SGPlayFeedback(SGFeedbackToggle);
     SGRPlayerPresentSleepTimerPicker(_sleepPill);
 }
 
@@ -1444,6 +1445,9 @@ static SGRQueueObserver *sg_queueObserver;
                 SPTPlayerTrack *after = (dest.row > 0 && (NSUInteger)(dest.row - 1) < _tracks.count) ? _tracks[(NSUInteger)(dest.row - 1)] : nil;
                 sg_bestFutureTracks = [_tracks copy];
                 commitQueueReorder(moved, (NSUInteger)dest.row, after);
+            }
+            if (gesture.state == UIGestureRecognizerStateEnded) {
+                SGPlayFeedback(SGFeedbackRelease);
             }
 
             if (_pendingTracks) {

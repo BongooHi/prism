@@ -108,6 +108,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
     // Native iOS 26 clear interactive Liquid Glass capsule (UIGlassEffectStyleRegular, untinted).
     _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _glassView.frame = self.bounds;
+    _glassView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _glassView.alpha = 1.0;
     _glassView.userInteractionEnabled = YES;
@@ -389,6 +391,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 }
 
 - (void)openFullPlayer {
+    SGPlayFeedback(SGFeedbackGrab);
     triggerSpotifyBarOpen(self.spotifyBarView);
 }
 
@@ -397,18 +400,19 @@ static void triggerSpotifyBarOpen(UIView *root) {
     CGRect b = self.bounds;
     if (b.size.width < 60 || b.size.height < 30) return;
 
-    CGFloat r = b.size.height / 2.0;
-    _glassView.frame = b;
-    _glassView.alpha = 1.0;
-    _glassView.contentView.clipsToBounds = YES;
-    SGShapeGlass(_glassView, r, YES);
+    // Keep the initial UIGlassEffect + capsule UICornerConfiguration untouched across layout passes
+    // so the glass blur never snaps or tears down mid-animation.
+    if (!CGRectEqualToRect(_glassView.frame, b)) _glassView.frame = b;
 
     CGFloat artSide = _compact ? 32.0 : 38.0;
     CGFloat artX = _compact ? 8.0 : 7.0;
     CGFloat artMidY = round((b.size.height - artSide) / 2.0) + artSide / 2.0;
     _artworkView.bounds = CGRectMake(0, 0, artSide, artSide);
     _artworkView.center = CGPointMake(artX + artSide / 2.0, artMidY);
-    _artworkView.layer.cornerRadius = artSide / 2.0;
+    CGFloat artRadius = artSide / 2.0;
+    if (fabs(_artworkView.layer.cornerRadius - artRadius) > 0.01) {
+        _artworkView.layer.cornerRadius = artRadius;
+    }
 
     CGFloat btnW = _compact ? 30.0 : 34.0;
     CGFloat btnH = _compact ? 44.0 : 40.0;
@@ -421,10 +425,16 @@ static void triggerSpotifyBarOpen(UIView *root) {
     CGFloat tw = MAX(20.0, CGRectGetMinX(_playButton.frame) - tx - 6.0);
     _textWrap.bounds = CGRectMake(0, 0, tw, b.size.height);
     _textWrap.center = CGPointMake(tx + tw / 2.0, b.size.height / 2.0);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _textFadeMask.frame = _textWrap.bounds;
-    [CATransaction commit];
+    if (!CGRectEqualToRect(_textFadeMask.frame, _textWrap.bounds)) {
+        [CATransaction begin];
+        if (UIView.inheritedAnimationDuration > 0.0) {
+            [CATransaction setAnimationDuration:UIView.inheritedAnimationDuration];
+        } else {
+            [CATransaction setDisableActions:YES];
+        }
+        _textFadeMask.frame = _textWrap.bounds;
+        [CATransaction commit];
+    }
 
     if (_compact) {
         _artistLabel.alpha = 0;
@@ -461,11 +471,9 @@ void SGRNowPlayingBarApplyCoordinatedState(BOOL collapsed) {
     SGRAppleMiniBar *mini = (SGRAppleMiniBar *)sg_appleMiniBar;
     if (!container || !mini) return;
     CGRect target = appleBarTargetFrame(container, collapsed);
-    mini.transform = CGAffineTransformIdentity;
+    if (!CGAffineTransformIsIdentity(mini.transform)) mini.transform = CGAffineTransformIdentity;
     mini.compact = collapsed;
     mini.frame = target;
-    mini.glassView.alpha = 1.0;
-    mini.glassView.contentView.clipsToBounds = YES;
     [mini layoutIfNeeded];
 }
 
@@ -476,12 +484,10 @@ void SGRNowPlayingBarFinishCoordinatedState(BOOL collapsed) {
     UIView *container = sg_barContainerView;
     SGRAppleMiniBar *mini = (SGRAppleMiniBar *)sg_appleMiniBar;
     if (!container || !mini) return;
-    mini.transform = CGAffineTransformIdentity;
+    if (!CGAffineTransformIsIdentity(mini.transform)) mini.transform = CGAffineTransformIdentity;
     CGRect target = appleBarTargetFrame(container, collapsed);
     mini.compact = collapsed;
     mini.frame = target;
-    mini.glassView.alpha = 1.0;
-    mini.glassView.contentView.clipsToBounds = YES;
     [mini syncFromState:SGPlayerState()];
     [mini layoutIfNeeded];
 }
@@ -500,10 +506,10 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
         return;
     }
     [sg_barCollapseAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.92 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.50 timingParameters:timing];
     [anim addAnimations:^{
-        mini.transform = CGAffineTransformIdentity;
+        if (!CGAffineTransformIsIdentity(mini.transform)) mini.transform = CGAffineTransformIdentity;
         mini.compact = collapsed;
         mini.frame = targetFrame;
         [mini layoutIfNeeded];

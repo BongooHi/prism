@@ -119,6 +119,7 @@ SGModRow *SGPageRow(NSString *title, UIViewController *(^page)(void)) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.tableView.tableFooterView = _footer;
+    SGApplyTopScrollEdgeEffect(self.tableView);
 }
 
 - (void)viewWillLayoutSubviews {
@@ -517,6 +518,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         self.tableView.tableHeaderView = _intro;
     }
     self.tableView.tableFooterView = _footer;
+    SGApplyTopScrollEdgeEffect(self.tableView);
 }
 
 - (void)viewWillLayoutSubviews {
@@ -549,6 +551,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    SGApplyTopScrollEdgeEffect(self.tableView);
     SGInsetForBars(self.tableView);
     [self updateNavTitleAlpha];
 }
@@ -654,20 +657,24 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 }
 
 - (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
+    if (!_shown[(NSUInteger)section].count) return nil;
     NSString *title = _sections[(NSUInteger)section].title;
     return title ? SGSectionHeader(table, title) : nil;
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
+    if (!_shown[(NSUInteger)section].count) return CGFLOAT_MIN;
     return _sections[(NSUInteger)section].title ? SGSectionHeaderHeight : SGSectionGap;
 }
 
 - (UIView *)tableView:(UITableView *)table viewForFooterInSection:(NSInteger)section {
+    if (!_shown[(NSUInteger)section].count) return nil;
     NSString *footer = _sections[(NSUInteger)section].footer;
     return footer ? SGSectionFooter(table, footer) : nil;
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForFooterInSection:(NSInteger)section {
+    if (!_shown[(NSUInteger)section].count) return CGFLOAT_MIN;
     NSString *footer = _sections[(NSUInteger)section].footer;
     return footer ? SGSectionFooterHeight(table, footer) : CGFLOAT_MIN;
 }

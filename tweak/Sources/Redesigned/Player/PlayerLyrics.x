@@ -30,6 +30,7 @@
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Lyrics/SGSpicyBridge.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Player.h"
 #import "PlayerQueue.h"
 
@@ -526,6 +527,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
 }
 
 void SGRPlayerToggleLyrics(void) {
+    SGPlayFeedback(SGFeedbackSheet);
     if (sg_mode == SGRPlayerOverlayLyrics) {
         setOverlayMode(SGRPlayerOverlayNone, YES);
     } else {
@@ -534,6 +536,7 @@ void SGRPlayerToggleLyrics(void) {
 }
 
 void SGRPlayerToggleQueue(void) {
+    SGPlayFeedback(SGFeedbackSheet);
     if (sg_mode == SGRPlayerOverlayQueue) {
         setOverlayMode(SGRPlayerOverlayNone, YES);
     } else {

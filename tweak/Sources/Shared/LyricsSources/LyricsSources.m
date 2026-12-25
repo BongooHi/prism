@@ -80,9 +80,51 @@ static dispatch_queue_t lyricsParseQueue(void) {
     return q;
 }
 
-static void sendOffMain(NSURLRequest *request, void (^doneOffMain)(NSData *body)) {
+static NSMutableDictionary<NSString *, NSMutableSet<NSURLSessionDataTask *> *> *sg_activeTasks;
+
+static void registerTaskForTrack(NSString *trackID, NSURLSessionDataTask *task) {
+    if (!trackID.length || !task) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ sg_activeTasks = [NSMutableDictionary dictionary]; });
+    @synchronized (sg_activeTasks) {
+        NSMutableSet *set = sg_activeTasks[trackID];
+        if (!set) {
+            set = [NSMutableSet set];
+            sg_activeTasks[trackID] = set;
+        }
+        [set addObject:task];
+    }
+}
+
+static void unregisterTaskForTrack(NSString *trackID, NSURLSessionDataTask *task) {
+    if (!trackID.length || !task || !sg_activeTasks) return;
+    @synchronized (sg_activeTasks) {
+        NSMutableSet *set = sg_activeTasks[trackID];
+        [set removeObject:task];
+        if (!set.count) [sg_activeTasks removeObjectForKey:trackID];
+    }
+}
+
+static void cancelTasksForTrack(NSString *trackID) {
+    if (!trackID.length || !sg_activeTasks) return;
+    NSArray<NSURLSessionDataTask *> *tasks = nil;
+    @synchronized (sg_activeTasks) {
+        NSMutableSet *set = sg_activeTasks[trackID];
+        if (set.count) tasks = set.allObjects;
+        [sg_activeTasks removeObjectForKey:trackID];
+    }
+    for (NSURLSessionDataTask *t in tasks) [t cancel];
+}
+
+void SGLyricsRunOffMain(dispatch_block_t block) {
+    if (!block) return;
+    dispatch_async(lyricsParseQueue(), block);
+}
+
+static void sendOffMainTracked(NSString *trackID, NSURLRequest *request, BOOL silentFailure,
+                               void (^doneOffMain)(NSData *body, NSInteger statusCode)) {
     if (!request) {
-        dispatch_async(lyricsParseQueue(), ^{ doneOffMain(nil); });
+        dispatch_async(lyricsParseQueue(), ^{ doneOffMain(nil, 0); });
         return;
     }
     NSString *cacheKey = cacheKeyForRequest(request);
@@ -90,21 +132,34 @@ static void sendOffMain(NSURLRequest *request, void (^doneOffMain)(NSData *body)
         if (cacheKey) {
             NSData *cached = SGCacheReadData(@"lyrics-http", cacheKey, kLyricsDiskCacheTTL);
             if (cached.length) {
-                doneOffMain(cached);
+                doneOffMain(cached, 200);
                 return;
             }
         }
         NSURL *url = request.URL;
-        [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        __block NSURLSessionDataTask *task = nil;
+        task = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            unregisterTaskForTrack(trackID, task);
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-            SGLyricsNoteReply(response, error);
+            BOOL cancelled = (error && error.code == NSURLErrorCancelled);
+            if (!silentFailure && !cancelled) SGLyricsNoteReply(response, error);
             if (error || status >= 400) {
-                SGLog(@"lyrics: %@ answered %ld, error %@", url.host, (long)status, error);
+                if (!cancelled && !(silentFailure && (status == 401 || status == 404 || status == 429))) {
+                    SGLog(@"lyrics: %@ answered %ld, error %@", url.host, (long)status, error);
+                }
             } else if (cacheKey && data.length) {
                 SGCacheWriteData(@"lyrics-http", cacheKey, data);
             }
-            doneOffMain(status >= 400 ? nil : data);
-        }] resume];
+            doneOffMain((error || status >= 400) ? nil : data, status);
+        }];
+        registerTaskForTrack(trackID, task);
+        [task resume];
+    });
+}
+
+static void sendOffMain(NSURLRequest *request, void (^doneOffMain)(NSData *body)) {
+    sendOffMainTracked(nil, request, NO, ^(NSData *body, __unused NSInteger statusCode) {
+        doneOffMain(body);
     });
 }
 
@@ -168,11 +223,27 @@ void SGLyricsGetJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, 
     });
 }
 
+void SGLyricsGetJSONForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(id root, NSInteger statusCode)) {
+    sendOffMainTracked(trackID, requestFor(url, headers), silentFailure, ^(NSData *body, NSInteger statusCode) {
+        id parsed = jsonIn(body);
+        dispatch_async(dispatch_get_main_queue(), ^{ done(parsed, statusCode); });
+    });
+}
+
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text)) {
     NSDictionary *headers = @{@"User-Agent": @"Prism " @SG_VERSION @" (https://github.com/BongooHi/prism)"};
     sendOffMain(requestFor(url, headers), ^(NSData *body) {
         NSString *text = body.length ? [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{ done(text); });
+    });
+}
+
+void SGLyricsGetTextForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(NSString *text, NSInteger statusCode)) {
+    NSMutableDictionary *merged = [NSMutableDictionary dictionaryWithObject:@"Prism " @SG_VERSION @" (https://github.com/BongooHi/prism)" forKey:@"User-Agent"];
+    if (headers) [merged addEntriesFromDictionary:headers];
+    sendOffMainTracked(trackID, requestFor(url, merged), silentFailure, ^(NSData *body, NSInteger statusCode) {
+        NSString *text = body.length ? [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ done(text, statusCode); });
     });
 }
 
@@ -261,16 +332,20 @@ NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void) {
             return provider;
         };
         all = @[
-            make(@"local",      @"Local Custom TTML", @"Your .ttml, .json, or .lrc files in Documents/Lyrics.",                 SGLyricsTierPrimary,  @"TTML", NO,  SGLocalTTMLAsk),
-            make(@"unison",     @"Unison",            @"Hand-timed community TTML syllable & word lyrics.",                     SGLyricsTierPrimary,  @"SYL",  YES, SGUnisonAsk),
-            make(@"amll",       @"AMLL TTML DB",      @"Community-contributed TTML archive with rich timing & translations.",   SGLyricsTierPrimary,  @"SYL",  NO,  SGAMLLAsk),
-            make(@"spicy",      @"Spicy Lyrics",      @"Apple Music syllable timing & optional sanctioned community API.",      SGLyricsTierPrimary,  @"SYL",  YES, SGSpicyLyricsAsk),
-            make(@"binilyrics", @"BiniLyrics",        @"Apple Music syllable & TTML mirror.",                                   SGLyricsTierPrimary,  @"SYL",  YES, SGBiniLyricsAsk),
-            make(@"musixmatch", @"Musixmatch",        @"Spotify's licensed line & word-synced catalogue.",                      SGLyricsTierPrimary,  @"WRD",  NO,  SGMusixmatchAsk),
-            make(@"qrc",        @"QQ Music",          @"Native QRC syllable-synced lyrics (TripleDES + zlib, ±3s match).",      SGLyricsTierRegional, @"SYL",  YES, SGQQMusicAsk),
-            make(@"krc",        @"Kugou",             @"Native KRC syllable-synced lyrics (XOR + zlib, ±3s match).",            SGLyricsTierRegional, @"SYL",  YES, SGKugouAsk),
-            make(@"netease",    @"NetEase",           @"Community word timing (±3s match; censors profanity with asterisks).",  SGLyricsTierRegional, @"WRD",  YES, SGNetEaseAsk),
-            make(@"lrclib",     @"LRCLIB",            @"Open-source line-synced fallback catalogue.",                           SGLyricsTierFallback, @"LRC",  YES, SGLrcLibAsk),
+            make(@"local",        @"Local Custom TTML", @"Your .ttml, .json, or .lrc files in Documents/Lyrics.",                 SGLyricsTierPrimary,  @"TTML", NO,  SGLocalTTMLAsk),
+            make(@"unison",       @"Unison",            @"Hand-timed community TTML syllable & word lyrics.",                     SGLyricsTierPrimary,  @"SYL",  YES, SGUnisonAsk),
+            make(@"amll",         @"AMLL TTML DB",      @"Community-contributed TTML archive with rich timing & translations.",   SGLyricsTierPrimary,  @"SYL",  NO,  SGAMLLAsk),
+            make(@"spicy",        @"Spicy Lyrics",      @"Apple Music syllable timing & optional sanctioned community API.",      SGLyricsTierPrimary,  @"SYL",  YES, SGSpicyLyricsAsk),
+            make(@"lrcred",       @"LRC.RED",           @"ISRC & metadata-indexed Apple Music word-synced TTML archive.",         SGLyricsTierPrimary,  @"SYL",  NO,  SGLrcRedAsk),
+            make(@"lyricsplus",   @"Lyrics+",           @"KPOE multi-source syllable & word-synced aggregator.",                  SGLyricsTierPrimary,  @"SYL",  YES, SGLyricsPlusAsk),
+            make(@"lastwave",     @"LastWave",          @"Spotify Track ID & ISRC word-synced lyrics catalog (clashgram.org).",   SGLyricsTierPrimary,  @"WRD",  NO,  SGLastWaveAsk),
+            make(@"binilyrics",   @"BiniLyrics",        @"Legacy binimum Apple Music syllable & TTML mirror.",                    SGLyricsTierPrimary,  @"SYL",  YES, SGBiniLyricsAsk),
+            make(@"betterlyrics", @"BetterLyrics",      @"Public keyless TTML cache hits (skips 401/429 cleanly).",               SGLyricsTierPrimary,  @"SYL",  YES, SGBetterLyricsAsk),
+            make(@"musixmatch",   @"Musixmatch",        @"Spotify's licensed line & word-synced catalogue.",                      SGLyricsTierPrimary,  @"WRD",  NO,  SGMusixmatchAsk),
+            make(@"qrc",          @"QQ Music",          @"Native QRC syllable-synced lyrics (TripleDES + zlib, ±3s match).",      SGLyricsTierRegional, @"SYL",  YES, SGQQMusicAsk),
+            make(@"krc",          @"Kugou",             @"Native KRC syllable-synced lyrics (XOR + zlib, ±3s match).",            SGLyricsTierRegional, @"SYL",  YES, SGKugouAsk),
+            make(@"netease",      @"NetEase",           @"Community word timing (±3s match; censors profanity with asterisks).",  SGLyricsTierRegional, @"WRD",  YES, SGNetEaseAsk),
+            make(@"lrclib",       @"LRCLIB",            @"Open-source line-synced fallback catalogue.",                           SGLyricsTierFallback, @"LRC",  YES, SGLrcLibAsk),
         ];
     });
     return all;
@@ -306,11 +381,11 @@ void SGLyricsSetPreset(SGLyricsPreset preset) {
 NSArray<NSString *> *SGLyricsOrderForPreset(SGLyricsPreset preset) {
     switch (preset) {
         case SGLyricsPresetBalanced:
-            return @[@"local", @"unison", @"amll", @"spicy", @"binilyrics", @"musixmatch", @"lrclib"];
+            return @[@"local", @"unison", @"amll", @"spicy", @"lrcred", @"lyricsplus", @"lastwave", @"binilyrics", @"betterlyrics", @"musixmatch", @"lrclib"];
         case SGLyricsPresetSyllableStrict:
-            return @[@"local", @"unison", @"amll", @"spicy", @"binilyrics", @"musixmatch", @"qrc", @"krc", @"netease"];
+            return @[@"local", @"unison", @"amll", @"spicy", @"lrcred", @"lyricsplus", @"lastwave", @"binilyrics", @"betterlyrics", @"musixmatch", @"qrc", @"krc", @"netease"];
         case SGLyricsPresetAsianAnime:
-            return @[@"qrc", @"krc", @"amll", @"netease", @"spicy", @"binilyrics", @"unison", @"local", @"lrclib"];
+            return @[@"qrc", @"krc", @"amll", @"lyricsplus", @"lrcred", @"netease", @"spicy", @"lastwave", @"binilyrics", @"unison", @"betterlyrics", @"local", @"lrclib"];
         case SGLyricsPresetCustom:
             return SGLyricsOrder();
     }
@@ -429,6 +504,14 @@ static void setUp(void) {
         sg_credits = [NSMutableDictionary dictionary];
         sg_attributions = [NSMutableDictionary dictionary];
         sg_spotifyHas = [NSMutableDictionary dictionary];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                                                        object:nil
+                                                         queue:nil
+                                                    usingBlock:^(__unused NSNotification *note) {
+            [sg_kept removeAllObjects];
+            @synchronized (sg_missing) { [sg_missing removeAllObjects]; }
+            @synchronized (sg_exhausted) { [sg_exhausted removeAllObjects]; }
+        }];
     });
 }
 
@@ -625,7 +708,8 @@ static void acceptProviderAnswer(SGLyricsWalk *walk, SGLyricsProvider *provider,
     learnFrom(query, fresh);
 
     if (!fresh && !hadNameBefore && !walk.retriedPassedOver &&
-        ([provider.key isEqualToString:@"local"] || [provider.key isEqualToString:@"amll"])) {
+        ([provider.key isEqualToString:@"local"] || [provider.key isEqualToString:@"amll"] ||
+         [provider.key isEqualToString:@"lrcred"] || [provider.key isEqualToString:@"lastwave"])) {
         if (![walk.passedOver containsObject:provider.key]) [walk.passedOver addObject:provider.key];
     }
 
@@ -796,6 +880,7 @@ static void whenNamed(NSString *trackID, NSTimeInterval waited) {
 void SGLyricsCancelFetchForTrack(NSString *trackID) {
     setUp();
     if (!trackID.length) return;
+    cancelTasksForTrack(trackID);
     void (^cancelBlock)(void) = ^{
         SGLyricsWalk *walk = sg_activeWalks[trackID];
         if (walk) {

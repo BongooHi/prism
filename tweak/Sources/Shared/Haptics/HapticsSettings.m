@@ -1,28 +1,33 @@
-// The Vibrations sections of the Player page, under either look (App/Pages.m puts them there): a card
-// per switch, the way the Audio effects page has one per effect, each opening out into its settings while
-// its switch is on. Controls has its strength; Music Haptics its strength and what it follows, a choice
-// that also says whether the rumble plays, rather than a switch of its own that one choice would leave
-// with nothing to do.
+// Vibrations settings (Mod Settings > Player > Vibrations) + dedicated Music Haptics page with
+// full 5-band per-element control ported from ytkace (Master intensity, Bass cutoff, plus individual
+// enable toggles and dedicated intensity sliders for Bass, Kicks, Drums, Melody, and Vocals).
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Haptics.h"
 
-static NSString *const kMusicHapticsInfo = @"The iPhone taps along with the drums and rumbles under the bass of whatever Spotify is playing, worked out from the sound as it plays, much like Music Haptics in Apple Music.\n\nIt follows the sound this iPhone plays, through its speaker or headphones, while Spotify is open: iOS plays no haptics for an app in the background, and a song playing on another device through Connect has no sound here to follow.";
+static NSString *const kMusicHapticsInfo = @"Translates Spotify's live audio into multi-band Taptic Engine feedback across Bass, Kicks, Drums, Melody, and Vocals.\n\nIt follows audio played on this iPhone (speaker or headphones) while Spotify is open and automatically pauses when silent, backgrounded, or throttled.";
 
-static NSArray<NSString *> *followsNames(void) {
-    return @[@"Everything", @"Beat", @"Bass"];
+static NSArray<NSString *> *cutoffNames(void) {
+    return @[@"80 Hz Sub-Bass", @"120 Hz Punchy Kick", @"250 Hz Full Low-End"];
 }
 
-static NSArray<NSString *> *followsNotes(void) {
-    return @[@"A tap on each kick and snare, and a rumble under the bass",
-             @"A tap on each kick and snare, no rumble",
-             @"A tap on each kick, and a rumble under the bass"];
+static NSArray<NSString *> *cutoffNotes(void) {
+    return @[@"Deep sub-bass rumble only",
+             @"Balanced bass and punchy kick separation (recommended)",
+             @"Full low-end warmth including bass guitars"];
 }
 
 static void strengthRange(NSString *key, NSInteger *minimum, NSInteger *maximum) {
-    BOOL music = [key isEqualToString:SGKeyMusicStrength];
-    *minimum = music ? SGMusicStrengthMin : SGControlStrengthMin;
-    *maximum = music ? SGMusicStrengthMax : SGControlStrengthMax;
+    if ([key isEqualToString:SGKeyMusicStrength]) {
+        *minimum = SGMusicStrengthMin;
+        *maximum = SGMusicStrengthMax;
+    } else if ([key isEqualToString:SGKeyControlStrength]) {
+        *minimum = SGControlStrengthMin;
+        *maximum = SGControlStrengthMax;
+    } else {
+        *minimum = SGMusicElementMin;
+        *maximum = SGMusicElementMax;
+    }
 }
 
 double SGHapticsStrength(NSString *key) {
@@ -31,17 +36,33 @@ double SGHapticsStrength(NSString *key) {
     return MAX(minimum, MIN(maximum, SGInt(key, 100))) / 100.0;
 }
 
+double SGMusicElementStrength(NSString *key, NSInteger fallbackPercent) {
+    NSInteger val = SGInt(key, fallbackPercent);
+    return MAX(SGMusicElementMin, MIN(SGMusicElementMax, val)) / 100.0;
+}
+
+double SGMusicBassCutoffHz(void) {
+    NSInteger idx = SGInt(SGKeyMusicBassCutoff, 1);
+    switch (idx) {
+        case 0: return 80.0;
+        case 2: return 250.0;
+        default: return 120.0;
+    }
+}
+
 SGMusicFollows SGMusicHapticsFollows(void) {
     NSInteger follows = SGInt(SGKeyMusicFollows, SGMusicFollowsEverything);
     return follows >= SGMusicFollowsEverything && follows <= SGMusicFollowsBass ? (SGMusicFollows)follows : SGMusicFollowsEverything;
 }
 
-// A percentage slider over a strength key, telling `changed` each step it stores.
-static SGModRow *strengthRow(NSString *key, void (^changed)(void)) {
-    NSInteger minimum, maximum;
-    strengthRange(key, &minimum, &maximum);
-    return SGSliderRow(@"Strength", nil, minimum, maximum, SGStrengthStep,
-        ^double { return SGHapticsStrength(key) * 100; },
+static SGModRow *percentageSliderRow(NSString *title, NSString *subtitle, NSString *key,
+                                     NSInteger minimum, NSInteger maximum, NSInteger fallback,
+                                     void (^changed)(void)) {
+    return SGSliderRow(title, subtitle, minimum, maximum, SGStrengthStep,
+        ^double {
+            NSInteger val = SGInt(key, fallback);
+            return (double)MAX(minimum, MIN(maximum, val));
+        },
         ^(double value) {
             SGSetInt(key, lround(value));
             if (changed) changed();
@@ -49,27 +70,83 @@ static SGModRow *strengthRow(NSString *key, void (^changed)(void)) {
         ^NSString *(double value) { return [NSString stringWithFormat:@"%ld%%", lround(value)]; });
 }
 
+static NSArray<SGModRow *> *elementControlRows(NSString *title, NSString *subtitle,
+                                               NSString *enableKey, NSString *strengthKey,
+                                               NSInteger fallbackPercent,
+                                               BOOL (^masterOn)(void)) {
+    SGModRow *toggle = SGSwitchRow(title, subtitle, enableKey);
+    toggle.changed = ^(__unused BOOL on) { SGMusicHapticsSettingsChanged(); };
+    toggle.visible = masterOn;
+
+    SGModRow *slider = percentageSliderRow([NSString stringWithFormat:@"%@ Intensity", title], nil,
+                                           strengthKey, SGMusicElementMin, SGMusicElementMax, fallbackPercent, ^{
+        SGMusicHapticsSettingsChanged();
+    });
+    slider.visible = ^BOOL {
+        return masterOn() && SGFlag(enableKey, YES);
+    };
+    return @[toggle, slider];
+}
+
+NSString *SGMusicHapticsSummary(void) {
+    if (!SGFlag(SGKeyMusicHaptics, NO)) return @"Off";
+    NSInteger pct = lround(SGHapticsStrength(SGKeyMusicStrength) * 100.0);
+    return [NSString stringWithFormat:@"On · %ld%%", (long)pct];
+}
+
+UIViewController *SGMusicHapticsSettingsPage(void) {
+    BOOL (^masterOn)(void) = ^BOOL { return SGFlag(SGKeyMusicHaptics, NO); };
+
+    SGModRow *master = SGOptionRow(@"Music Haptics", @"Real-time Taptic Engine feedback synced to audio", SGKeyMusicHaptics);
+    master.info = kMusicHapticsInfo;
+    master.changed = ^(BOOL on) { SGSetMusicHapticsEnabled(on); };
+
+    SGModRow *masterIntensity = percentageSliderRow(@"Master Intensity", nil, SGKeyMusicStrength,
+                                                    SGMusicStrengthMin, SGMusicStrengthMax, 100, ^{
+        SGMusicHapticsSettingsChanged();
+    });
+    masterIntensity.visible = masterOn;
+
+    SGModRow *cutoff = SGChoiceRow(@"Bass Frequency Cutoff", nil, SGKeyMusicBassCutoff, cutoffNames(), 1);
+    cutoff.choiceNotes = cutoffNotes();
+    cutoff.chosen = ^(__unused NSInteger index) { SGMusicHapticsSettingsChanged(); };
+    cutoff.visible = masterOn;
+
+    NSMutableArray<SGModRow *> *elementRows = [NSMutableArray array];
+    [elementRows addObjectsFromArray:elementControlRows(@"Bass", @"Deep continuous low-end rumble",
+                                                        SGKeyMusicBassEnabled, SGKeyMusicBassStrength, 100, masterOn)];
+    [elementRows addObjectsFromArray:elementControlRows(@"Kicks", @"Punchy bass drum hits & drops",
+                                                        SGKeyMusicKicksEnabled, SGKeyMusicKicksStrength, 100, masterOn)];
+    [elementRows addObjectsFromArray:elementControlRows(@"Drums", @"Snare, clap & percussion groove",
+                                                        SGKeyMusicDrumsEnabled, SGKeyMusicDrumsStrength, 80, masterOn)];
+    [elementRows addObjectsFromArray:elementControlRows(@"Melody", @"Synths, piano & harmonic leads",
+                                                        SGKeyMusicMelodyEnabled, SGKeyMusicMelodyStrength, 80, masterOn)];
+    [elementRows addObjectsFromArray:elementControlRows(@"Vocals", @"Expressive vocal formant presence",
+                                                        SGKeyMusicVocalsEnabled, SGKeyMusicVocalsStrength, 80, masterOn)];
+
+    NSArray<SGModSection *> *sections = @[
+        SGSection(@"Music Haptics", @[SGWithSymbol(master, @"waveform"), masterIntensity, cutoff]),
+        SGNotedSection(@"Musical Elements", elementRows,
+                       @"All Music Haptics toggles and intensity sliders apply immediately during playback."),
+    ];
+    return [[SGModPage alloc] initWithTitle:@"Music Haptics" intro:nil sections:sections footer:nil];
+}
+
 NSArray<SGModSection *> *SGVibrationsSections(void) {
-    SGModRow *controls = SGSwitchRow(@"Controls", nil, SGKeyControlHaptics);
-    SGModRow *controlStrength = strengthRow(SGKeyControlStrength, ^{
+    SGModRow *controls = SGSwitchRow(@"Controls", @"Subtle haptic taps on playback, lyrics, queue & tab buttons", SGKeyControlHaptics);
+    SGModRow *controlStrength = percentageSliderRow(@"Strength", nil, SGKeyControlStrength,
+                                                    SGControlStrengthMin, SGControlStrengthMax, 100, ^{
         // Felt as it is set: a tap at the new strength with each step.
         SGPlayFeedback(SGFeedbackAdd);
     });
     controlStrength.visible = ^BOOL { return SGEnabled(SGKeyControlHaptics); };
 
-    SGModRow *music = SGOptionRow(@"Music Haptics", nil, SGKeyMusicHaptics);
-    music.info = kMusicHapticsInfo;
-    music.changed = ^(BOOL on) { SGSetMusicHapticsEnabled(on); };
-    BOOL (^musicOn)(void) = ^BOOL { return SGFlag(SGKeyMusicHaptics, NO); };
-    SGModRow *musicStrength = strengthRow(SGKeyMusicStrength, ^{ SGMusicHapticsSettingsChanged(); });
-    musicStrength.visible = musicOn;
-    SGModRow *follows = SGChoiceRow(@"Follows", nil, SGKeyMusicFollows, followsNames(), SGMusicFollowsEverything);
-    follows.choiceNotes = followsNotes();
-    follows.chosen = ^(NSInteger index) { SGMusicHapticsSettingsChanged(); };
-    follows.visible = musicOn;
+    SGModRow *musicPage = SGWithSymbol(SGPageRow(@"Music Haptics", ^UIViewController *{
+        return SGMusicHapticsSettingsPage();
+    }), @"iphone.radiowaves.left.and.right");
+    musicPage.value = ^NSString *{ return SGMusicHapticsSummary(); };
 
     return @[
-        SGSection(@"Vibrations", @[SGWithSymbol(controls, @"hand.tap"), controlStrength]),
-        SGSection(nil, @[SGWithSymbol(music, @"waveform"), musicStrength, follows]),
+        SGSection(@"Vibrations", @[SGWithSymbol(controls, @"hand.tap"), controlStrength, musicPage]),
     ];
 }

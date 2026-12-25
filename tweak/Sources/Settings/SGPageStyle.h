@@ -24,6 +24,8 @@ UIView *SGNote(NSString *text);
 void SGFitNote(UITableView *table, UIView *wrapper, CGFloat top, CGFloat bottom);
 // The now playing bar and the tab bar float over the content, so a page insets itself under them.
 void SGInsetForBars(UITableView *table);
+// Enables Apple's native iOS 26+ progressive soft top scroll edge blur behind floating nav controls.
+void SGApplyTopScrollEdgeEffect(UIScrollView *scrollView);
 
 extern const CGFloat SGSectionHeaderHeight;
 extern const CGFloat SGSectionGap;   // above a section with no header, so its card does not touch the one before

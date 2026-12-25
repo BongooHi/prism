@@ -79,6 +79,7 @@
 @end
 
 @interface SGSpicyLyricsParser : NSObject
++ (NSInteger)parseClockMs:(NSString *)raw;
 + (SGSpicyLyricDocument *)parseTTML:(NSString *)xml trackURI:(NSString *)trackURI sourceId:(NSString *)sourceId
                          sourceName:(NSString *)sourceName preferredTranslationLang:(NSString *)preferredTranslationLang;
 + (SGSpicyLyricDocument *)parseJSON:(NSData *)data trackURI:(NSString *)trackURI sourceId:(NSString *)sourceId

@@ -139,8 +139,11 @@ void SGLyricsMigrateLegacyKeys(void);
 // Shared HTTP helpers; each calls back on the main queue, with nil when it failed.
 NSURL *SGLyricsURL(NSString *base, NSDictionary<NSString *, NSString *> *query);
 void SGLyricsGetJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, void (^done)(id root));
+void SGLyricsGetJSONForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(id root, NSInteger statusCode));
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text));
+void SGLyricsGetTextForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(NSString *text, NSInteger statusCode));
 void SGLyricsPostJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, id body, void (^done)(id root));
+void SGLyricsRunOffMain(dispatch_block_t block);
 void SGLyricsNoteReply(NSURLResponse *response, NSError *error);
 BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error);
 
@@ -176,7 +179,11 @@ extern SGLyricsAsk SGLocalTTMLAsk;
 extern SGLyricsAsk SGUnisonAsk;
 extern SGLyricsAsk SGAMLLAsk;
 extern SGLyricsAsk SGSpicyLyricsAsk;
+extern SGLyricsAsk SGLrcRedAsk;
+extern SGLyricsAsk SGLyricsPlusAsk;
+extern SGLyricsAsk SGLastWaveAsk;
 extern SGLyricsAsk SGBiniLyricsAsk;
+extern SGLyricsAsk SGBetterLyricsAsk;
 extern SGLyricsAsk SGMusixmatchAsk;
 extern SGLyricsAsk SGQQMusicAsk;
 extern SGLyricsAsk SGKugouAsk;

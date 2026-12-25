@@ -273,6 +273,14 @@ public final class SGSpicyLyricDocument: NSObject, Codable {
             return "Synced by Apple Music"
         case "spicy", "spicy_lyrics":
             return "Synced via Spicy Lyrics"
+        case "lrcred":
+            return "Synced via LRC.RED (lrc.red)"
+        case "lyricsplus":
+            return "Synced via Lyrics+"
+        case "lastwave":
+            return "Synced via LastWave (clashgram.org)"
+        case "betterlyrics":
+            return "Synced via BetterLyrics"
         case "binilyrics":
             return "Synced via BiniLyrics"
         case "musixmatch":

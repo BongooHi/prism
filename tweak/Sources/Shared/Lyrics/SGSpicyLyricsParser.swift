@@ -333,15 +333,19 @@ public final class SGSpicyLyricsParser: NSObject {
 
         guard let dict = root as? [String: Any] else { return nil }
 
-        // Case B: Wrapped TTML or Paxsenix Apple Music response: { "content": "<tt ...>" } or { "content": [ ... ] }
-        if let contentStr = dict["content"] as? String, contentStr.contains("<tt") {
-            return parseTTML(
-                contentStr,
-                trackURI: canonicalURI,
-                sourceId: sourceId,
-                sourceName: sourceName,
-                preferredTranslationLang: preferredTranslationLang
-            )
+        // Case B: Wrapped TTML or Paxsenix Apple Music response: { "content": "<tt ...>" }, { "lyrics": "<tt ...>" }, { "ttml": "<tt ...>" }, or { "content": [ ... ] }
+        for ttmlKey in ["content", "ttml", "lyrics"] {
+            if let ttmlStr = dict[ttmlKey] as? String, ttmlStr.contains("<tt") {
+                if let doc = parseTTML(
+                    ttmlStr,
+                    trackURI: canonicalURI,
+                    sourceId: sourceId,
+                    sourceName: sourceName,
+                    preferredTranslationLang: preferredTranslationLang
+                ) {
+                    return withFallbackMapper(doc, mapper: extractMapperCredit(from: dict))
+                }
+            }
         }
         if let contentArr = dict["content"] as? [[String: Any]] {
             let mapper = extractMapperCredit(from: dict)
@@ -361,6 +365,27 @@ public final class SGSpicyLyricsParser: NSObject {
                 if let doc = parseLRC(lyricsText, trackURI: canonicalURI, sourceId: sourceId, sourceName: sourceName) {
                     return withFallbackMapper(doc, mapper: mapper)
                 }
+            }
+        }
+
+        // Case C2: Lyrics+ / KPOE JSON ({ "type": "Word"|"Line", "lyrics": [{ "time": ms, "duration": ms, "syllabus": [...] }], "metadata": {...} })
+        if let kpoeLines = dict["lyrics"] as? [[String: Any]] {
+            if let doc = parseKPOELyricsDict(dict, linesArray: kpoeLines, trackURI: canonicalURI, sourceId: sourceId, sourceName: sourceName) {
+                return doc
+            }
+        }
+
+        // Case C3: LastWave JSON ({ "syncType": "word"|"line", "lines": [{ "start": ms, "end": ms, "words": [...] }] }) or LRCLIB-style syncedLyrics
+        if let lwLines = dict["lines"] as? [[String: Any]],
+           let firstLine = lwLines.first,
+           (firstLine["words"] != nil || (firstLine["start"] != nil && firstLine["text"] != nil)) {
+            if let doc = parseLastWaveDict(dict, linesArray: lwLines, trackURI: canonicalURI, sourceId: sourceId, sourceName: sourceName) {
+                return doc
+            }
+        }
+        if let syncedLRC = dict["syncedLyrics"] as? String, !syncedLRC.isEmpty {
+            if let doc = parseLRC(syncedLRC, trackURI: canonicalURI, sourceId: sourceId, sourceName: sourceName) {
+                return withFallbackMapper(doc, mapper: extractMapperCredit(from: dict))
             }
         }
 
@@ -1196,6 +1221,279 @@ public final class SGSpicyLyricsParser: NSObject {
         return SGSpicyLyricDocument(trackURI: trackURI, sourceId: sourceId, sourceName: sourceName, syncType: finalSync, lines: lines)
     }
 
+    // Lyrics+ / KPOE JSON schema:
+    // { "type": "Word"|"Line", "metadata": { "title", "artist", "album", "songWriters", "agents" },
+    //   "lyrics": [{ "time": ms, "duration": ms, "text": "...", "element": { "singer": "v1", "isBackground": false },
+    //                "syllabus": [{ "time": ms, "duration": ms, "text": "word ", "isBackground": false }] }] }
+    private static func parseKPOELyricsDict(
+        _ dict: [String: Any],
+        linesArray: [[String: Any]],
+        trackURI: String,
+        sourceId: String,
+        sourceName: String
+    ) -> SGSpicyLyricDocument? {
+        guard !linesArray.isEmpty else { return nil }
+        let meta = dict["metadata"] as? [String: Any]
+        let songwriters = (meta?["songWriters"] as? [String]) ?? (meta?["songwriters"] as? [String]) ?? []
+        let title = (meta?["title"] as? String)?.nilIfEmpty
+        let artist = (meta?["artist"] as? String)?.nilIfEmpty
+        let album = (meta?["album"] as? String)?.nilIfEmpty
+        let declaredAgents: [String] = (meta?["agents"] as? [String: Any]).map { Array($0.keys) } ?? []
+        let mapper = extractMapperCredit(from: dict) ?? (meta.flatMap { extractMapperCredit(from: $0) })
+
+        var drafts: [RawLineDraft] = []
+        drafts.reserveCapacity(linesArray.count)
+        var anySyllable = false
+
+        for (idx, item) in linesArray.enumerated() {
+            let lineStart = parseTimeFlexible(item["time"], assumeSeconds: false) ?? 0
+            let lineDur = parseTimeFlexible(item["duration"], assumeSeconds: false) ?? 0
+            let lineEnd = lineDur > 0 ? (lineStart + lineDur) : lineStart
+            let elem = item["element"] as? [String: Any]
+            let singer = (elem?["singer"] as? String)?.nilIfEmpty
+            let lineIsBg = (elem?["isBackground"] as? Bool) ?? (item["isBackground"] as? Bool) ?? false
+
+            if let rawSyllabus = item["syllabus"] as? [[String: Any]], !rawSyllabus.isEmpty {
+                var leadRaw: [(text: String, start: Int, end: Int, hadTrailingWS: Bool, hadLeadingWS: Bool)] = []
+                var bgRaw: [(text: String, start: Int, end: Int, hadTrailingWS: Bool, hadLeadingWS: Bool)] = []
+
+                for s in rawSyllabus {
+                    guard let rawText = s["text"] as? String else { continue }
+                    let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let sStart = parseTimeFlexible(s["time"], assumeSeconds: false) ?? lineStart
+                    let sDur = parseTimeFlexible(s["duration"], assumeSeconds: false) ?? 0
+                    let sEnd = max(sStart, sDur > 0 ? (sStart + sDur) : sStart)
+                    let leadWS = rawText.first?.isWhitespace == true
+                    let trailWS = rawText.last?.isWhitespace == true
+                    let isBgSyl = (s["isBackground"] as? Bool) ?? false
+                    if isBgSyl && !lineIsBg {
+                        bgRaw.append((trimmed, sStart, sEnd, trailWS, leadWS))
+                    } else {
+                        leadRaw.append((trimmed, sStart, sEnd, trailWS, leadWS))
+                    }
+                }
+
+                func buildSyls(_ items: [(text: String, start: Int, end: Int, hadTrailingWS: Bool, hadLeadingWS: Bool)]) -> [SGSpicySyllable] {
+                    var out: [SGSpicySyllable] = []
+                    out.reserveCapacity(items.count)
+                    for i in 0..<items.count {
+                        let cur = items[i]
+                        let nextJoined = (i + 1 < items.count) && !cur.hadTrailingWS && !items[i + 1].hadLeadingWS
+                        let prevJoined = (i > 0) && !items[i - 1].hadTrailingWS && !cur.hadLeadingWS
+                        out.append(SGSpicySyllable(
+                            text: cur.text,
+                            startTimeMs: cur.start,
+                            endTimeMs: max(cur.start, cur.end),
+                            isPartOfWord: nextJoined,
+                            joinedToPrevious: prevJoined
+                        ))
+                    }
+                    return out
+                }
+
+                let leadSyls = buildSyls(leadRaw)
+                if !leadSyls.isEmpty {
+                    anySyllable = true
+                    let gStart = min(lineStart > 0 ? lineStart : leadSyls.first!.startTimeMs, leadSyls.first!.startTimeMs)
+                    let gEnd = max(lineEnd, leadSyls.last!.endTimeMs)
+                    let leadGroup = SGSpicyVocalGroup(
+                        syllables: leadSyls,
+                        startTimeMs: gStart,
+                        endTimeMs: gEnd,
+                        isBackground: lineIsBg
+                    )
+                    var bgGroups: [SGSpicyVocalGroup] = []
+                    let bgSyls = buildSyls(bgRaw)
+                    if !bgSyls.isEmpty {
+                        bgGroups.append(SGSpicyVocalGroup(
+                            syllables: bgSyls,
+                            startTimeMs: bgSyls.first!.startTimeMs,
+                            endTimeMs: bgSyls.last!.endTimeMs,
+                            isBackground: true
+                        ))
+                    }
+                    drafts.append(RawLineDraft(
+                        startMs: gStart,
+                        endMs: gEnd,
+                        syncType: .syllable,
+                        agent: singer,
+                        explicitOpposite: nil,
+                        isBackgroundLine: lineIsBg,
+                        lead: leadGroup,
+                        backgrounds: bgGroups
+                    ))
+                    continue
+                }
+            }
+
+            let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if isBreakText(text) { continue }
+            let nextStart = (idx + 1 < linesArray.count) ? (parseTimeFlexible(linesArray[idx + 1]["time"], assumeSeconds: false) ?? 0) : 0
+            let est = estimateSyllables(
+                text: text,
+                startMs: lineStart,
+                explicitEndMs: lineEnd > lineStart ? lineEnd : nil,
+                gapToNextMs: max(0, nextStart - lineStart)
+            )
+            guard !est.syllables.isEmpty else { continue }
+            let isBg = lineIsBg || isParenthesizedVocal(text)
+            let group = SGSpicyVocalGroup(syllables: est.syllables, startTimeMs: lineStart, endTimeMs: est.endMs, isBackground: isBg)
+            drafts.append(RawLineDraft(
+                startMs: lineStart,
+                endMs: est.endMs,
+                syncType: .line,
+                agent: singer,
+                explicitOpposite: nil,
+                isBackgroundLine: isBg,
+                lead: group,
+                backgrounds: []
+            ))
+        }
+
+        let lines = buildAlignedLines(from: drafts, declaredAgents: declaredAgents)
+        guard !lines.isEmpty else { return nil }
+        return SGSpicyLyricDocument(
+            trackURI: trackURI,
+            sourceId: sourceId,
+            sourceName: sourceName,
+            syncType: anySyllable ? .syllable : .line,
+            lines: lines,
+            songwriters: songwriters,
+            mapperCredit: mapper,
+            title: title,
+            artist: artist,
+            album: album
+        )
+    }
+
+    // LastWave JSON schema (clashgram.org/v1/lyrics):
+    // { "title", "artist", "album", "durationMs", "syncType": "word"|"line",
+    //   "lines": [{ "start": ms, "end": ms, "text": "...", "isBg": false, "vocalist": "v1",
+    //               "words": [{ "text": "...", "start": ms, "end": ms }] }] }
+    private static func parseLastWaveDict(
+        _ dict: [String: Any],
+        linesArray: [[String: Any]],
+        trackURI: String,
+        sourceId: String,
+        sourceName: String
+    ) -> SGSpicyLyricDocument? {
+        guard !linesArray.isEmpty else { return nil }
+        let title = (dict["title"] as? String)?.nilIfEmpty
+        let artist = (dict["artist"] as? String)?.nilIfEmpty
+        let album = (dict["album"] as? String)?.nilIfEmpty
+        let isrc = (dict["isrc"] as? String)?.nilIfEmpty
+        let mapper = extractMapperCredit(from: dict)
+
+        var drafts: [RawLineDraft] = []
+        drafts.reserveCapacity(linesArray.count)
+        var anyWordSync = false
+
+        for (idx, item) in linesArray.enumerated() {
+            let lineStart = parseTimeFlexible(item["start"], assumeSeconds: false) ?? 0
+            let lineEnd = parseTimeFlexible(item["end"], assumeSeconds: false) ?? lineStart
+            let lineText = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isBg = (item["isBg"] as? Bool) ?? (item["isBackground"] as? Bool) ?? false
+            let vocalist = (item["vocalist"] as? String)?.nilIfEmpty ?? (item["agent"] as? String)?.nilIfEmpty
+
+            if let rawWords = item["words"] as? [[String: Any]], !rawWords.isEmpty {
+                var parsedTokens: [(text: String, start: Int, end: Int, joinedToPrev: Bool)] = []
+                parsedTokens.reserveCapacity(rawWords.count)
+
+                // Reconstruct exact sub-word joins (e.g. "e"+"nough" -> "enough") by walking lineText.
+                var searchIdx = lineText.startIndex
+                for w in rawWords {
+                    guard let rawW = w["text"] as? String else { continue }
+                    let trimmed = rawW.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let wStart = parseTimeFlexible(w["start"], assumeSeconds: false) ?? lineStart
+                    let wEnd = max(wStart, parseTimeFlexible(w["end"], assumeSeconds: false) ?? wStart)
+                    var joinedToPrev = false
+                    if !parsedTokens.isEmpty && !lineText.isEmpty && searchIdx < lineText.endIndex {
+                        if let range = lineText.range(of: trimmed, range: searchIdx..<lineText.endIndex) {
+                            let between = lineText[searchIdx..<range.lowerBound]
+                            joinedToPrev = between.isEmpty || !between.contains(where: { $0.isWhitespace })
+                            searchIdx = range.upperBound
+                        }
+                    } else if parsedTokens.isEmpty && !lineText.isEmpty {
+                        if let range = lineText.range(of: trimmed, range: searchIdx..<lineText.endIndex) {
+                            searchIdx = range.upperBound
+                        }
+                    }
+                    parsedTokens.append((trimmed, wStart, wEnd, joinedToPrev))
+                }
+
+                if !parsedTokens.isEmpty {
+                    anyWordSync = true
+                    var syls: [SGSpicySyllable] = []
+                    syls.reserveCapacity(parsedTokens.count)
+                    for i in 0..<parsedTokens.count {
+                        let tok = parsedTokens[i]
+                        let nextJoined = (i + 1 < parsedTokens.count) ? parsedTokens[i + 1].joinedToPrev : false
+                        syls.append(SGSpicySyllable(
+                            text: tok.text,
+                            startTimeMs: tok.start,
+                            endTimeMs: tok.end,
+                            isPartOfWord: nextJoined,
+                            joinedToPrevious: tok.joinedToPrev
+                        ))
+                    }
+                    let gStart = min(lineStart > 0 ? lineStart : syls.first!.startTimeMs, syls.first!.startTimeMs)
+                    let gEnd = max(lineEnd, syls.last!.endTimeMs)
+                    let group = SGSpicyVocalGroup(syllables: syls, startTimeMs: gStart, endTimeMs: gEnd, isBackground: isBg)
+                    drafts.append(RawLineDraft(
+                        startMs: gStart,
+                        endMs: gEnd,
+                        syncType: .syllable,
+                        agent: vocalist,
+                        explicitOpposite: nil,
+                        isBackgroundLine: isBg,
+                        lead: group,
+                        backgrounds: []
+                    ))
+                    continue
+                }
+            }
+
+            if isBreakText(lineText) { continue }
+            let nextStart = (idx + 1 < linesArray.count) ? (parseTimeFlexible(linesArray[idx + 1]["start"], assumeSeconds: false) ?? 0) : 0
+            let est = estimateSyllables(
+                text: lineText,
+                startMs: lineStart,
+                explicitEndMs: lineEnd > lineStart ? lineEnd : nil,
+                gapToNextMs: max(0, nextStart - lineStart)
+            )
+            guard !est.syllables.isEmpty else { continue }
+            let bgFlag = isBg || isParenthesizedVocal(lineText)
+            let group = SGSpicyVocalGroup(syllables: est.syllables, startTimeMs: lineStart, endTimeMs: est.endMs, isBackground: bgFlag)
+            drafts.append(RawLineDraft(
+                startMs: lineStart,
+                endMs: est.endMs,
+                syncType: .line,
+                agent: vocalist,
+                explicitOpposite: nil,
+                isBackgroundLine: bgFlag,
+                lead: group,
+                backgrounds: []
+            ))
+        }
+
+        let lines = buildAlignedLines(from: drafts, declaredAgents: [])
+        guard !lines.isEmpty else { return nil }
+        return SGSpicyLyricDocument(
+            trackURI: trackURI,
+            sourceId: sourceId,
+            sourceName: sourceName,
+            syncType: anyWordSync ? .syllable : .line,
+            lines: lines,
+            mapperCredit: mapper,
+            isrc: isrc,
+            title: title,
+            artist: artist,
+            album: album
+        )
+    }
+
     // MARK: - Internal TTML XML Delegate
 
     private final class TTMLSpanBucket {
@@ -1317,7 +1615,7 @@ public final class SGSpicyLyricsParser: NSObject {
             let elem = elementName.lowercased()
 
             if elem == "tt" {
-                rootTimingHint = attributeDict["itunes:timing"] ?? attributeDict["timing"]
+                rootTimingHint = attributeDict["itunes:timing"] ?? attributeDict["lrc:timing"] ?? attributeDict["timing"]
                 agentInheritanceStack.append(attributeDict["ttm:agent"] ?? attributeDict["agent"])
                 return
             }
@@ -1329,7 +1627,7 @@ public final class SGSpicyLyricsParser: NSObject {
             }
 
             if elem == "div" {
-                let part = (attributeDict["itunes:songPart"] ?? attributeDict["songPart"] ?? "").lowercased()
+                let part = (attributeDict["itunes:songPart"] ?? attributeDict["lrc:songPart"] ?? attributeDict["songPart"] ?? "").lowercased()
                 skipDiv = (part == "instrumental")
                 let inherited = agentInheritanceStack.last ?? nil
                 agentInheritanceStack.append(attributeDict["ttm:agent"] ?? attributeDict["agent"] ?? inherited)
@@ -1394,7 +1692,7 @@ public final class SGSpicyLyricsParser: NSObject {
                 lineEndMs = SGSpicyLyricsParser.parseClockMs(attributeDict["end"])
                 let inherited = agentInheritanceStack.last ?? nil
                 lineAgent = attributeDict["ttm:agent"] ?? attributeDict["agent"] ?? inherited
-                lineKey = attributeDict["itunes:key"] ?? attributeDict["key"]
+                lineKey = attributeDict["itunes:key"] ?? attributeDict["lrc:key"] ?? attributeDict["key"]
                 let role = (attributeDict["ttm:role"] ?? attributeDict["role"] ?? "").lowercased()
                 lineIsBg = (role == "x-bg")
                 return

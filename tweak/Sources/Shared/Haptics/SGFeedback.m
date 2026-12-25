@@ -30,6 +30,8 @@ static Tap tapFor(SGFeedback feedback) {
         case SGFeedbackDetent: return (Tap){kSelection, 1};
         case SGFeedbackEdge: return (Tap){UIImpactFeedbackStyleRigid, 0.6};
         case SGFeedbackRelease: return (Tap){UIImpactFeedbackStyleSoft, 0.8};
+        case SGFeedbackTab: return (Tap){kSelection, 1};
+        case SGFeedbackSheet: return (Tap){UIImpactFeedbackStyleLight, 0.75};
     }
     return (Tap){kSelection, 1};
 }

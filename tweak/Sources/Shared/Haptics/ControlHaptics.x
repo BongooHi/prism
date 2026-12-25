@@ -44,6 +44,7 @@ typedef NS_ENUM(NSInteger, ControlKind) {
     ControlSkip,
     ControlToggle,
     ControlAdd,
+    ControlSheet,
 };
 
 static ControlKind kindOf(UIControl *control) {
@@ -56,12 +57,34 @@ static ControlKind kindOf(UIControl *control) {
             @"Components.UI.ShuffleButton": @(ControlToggle),
             @"Nowplaying-RepeatButton": @(ControlToggle),
             @"Components.UI.AddToButton": @(ControlAdd),
+            @"QueueButtonNowPlaying": @(ControlSheet),
+            @"Components.ConnectButtonOutputSwitcher": @(ControlSheet),
         };
     }
     NSString *identifier = control.accessibilityIdentifier;
     NSNumber *kind = identifier.length ? kinds[identifier] : nil;
-    // The play button's identifier is on the PlayButtonView around the UIButton that acts.
-    if (!kind && !identifier.length) kind = kinds[control.superview.accessibilityIdentifier ?: @""];
+    // The play/add button's identifier can sit on an enclosing container view around the UIControl.
+    for (UIView *v = control.superview; !kind && v && v != control.superview.superview.superview; v = v.superview) {
+        NSString *vid = v.accessibilityIdentifier;
+        if (vid.length) kind = kinds[vid];
+        if (!kind) {
+            NSString *cls = NSStringFromClass(v.class);
+            if ([cls containsString:@"CurationButtonElementUI"] ||
+                [cls containsString:@"AddButtonElementUI"] ||
+                [cls containsString:@"SkipAddButtonElementUI"]) {
+                kind = @(ControlAdd);
+            }
+        }
+    }
+    if (!kind && identifier.length) {
+        NSString *lower = identifier.lowercaseString;
+        if ([lower containsString:@"curation-button"] || [lower containsString:@"nowplaying-add"] ||
+            [lower containsString:@"add-to-button"]) {
+            kind = @(ControlAdd);
+        } else if ([lower containsString:@"lyrics"] && [lower containsString:@"button"]) {
+            kind = @(ControlSheet);
+        }
+    }
     return (ControlKind)kind.integerValue;
 }
 
@@ -88,6 +111,7 @@ static void controlActed(UIControl *control, ControlKind kind, BOOL wasPaused) {
         case ControlSkip: SGPlayFeedback(SGFeedbackSkip); break;
         case ControlToggle: SGPlayFeedback(SGFeedbackToggle); break;
         case ControlAdd: SGPlayFeedback(SGFeedbackAdd); break;
+        case ControlSheet: SGPlayFeedback(SGFeedbackSheet); break;
     }
     static NSMutableSet<NSNumber *> *logged;
     if (!logged) logged = [NSMutableSet set];

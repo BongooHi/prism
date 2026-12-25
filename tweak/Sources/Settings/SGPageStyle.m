@@ -91,9 +91,22 @@ static CGFloat barsHeight(UIView *view) {
     return window.bounds.size.height - top;
 }
 
+void SGApplyTopScrollEdgeEffect(UIScrollView *scrollView) {
+    if (!scrollView) return;
+    if (@available(iOS 26.0, *)) {
+        UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
+        if (top.hidden) top.hidden = NO;
+        UIScrollEdgeEffectStyle *soft = UIScrollEdgeEffectStyle.softStyle;
+        if (top.style != soft && ![top.style isEqual:soft]) {
+            top.style = soft;
+        }
+    }
+}
+
 // Spotify's SPNavigationBar (54pt Liquid Glass top bar) and the floating Now Playing + Tab bars are not
 // always reflected in UIKit's safeAreaInsets on plain UITableViewController pages, so inset both ends cleanly.
 void SGInsetForBars(UITableView *table) {
+    SGApplyTopScrollEdgeEffect(table);
     CGFloat top = topBarHeight(table);
     CGFloat bottom = MAX(0, barsHeight(table) - table.safeAreaInsets.bottom);
     UIEdgeInsets current = table.contentInset;

@@ -210,11 +210,13 @@
 - (void)spicyLyricsTogglePronunciation {
     BOOL on = SGFlag(SGRKeyLyricsPronunciation, NO);
     SGRSetLyricsTextShown(SGRLyricsTextPronunciation, !on);
+    SGPlayFeedback(SGFeedbackToggle);
 }
 
 - (void)spicyLyricsToggleTranslation {
     BOOL on = SGFlag(SGRKeyLyricsTranslation, NO);
     SGRSetLyricsTextShown(SGRLyricsTextTranslation, !on);
+    SGPlayFeedback(SGFeedbackToggle);
 }
 
 - (NSInteger)spicyLyricsTextDisplayMode {
@@ -237,6 +239,7 @@
     SGRSetLyricsTextShown(SGRLyricsTextPronunciation, showPron);
     SGRSetLyricsTextShown(SGRLyricsTextTranslation, showTrans);
     SGLyricsSetTextDisplayMode(clamped);
+    SGPlayFeedback(SGFeedbackToggle);
 }
 
 - (NSInteger)spicyLyricsTranslationSource {
@@ -252,6 +255,7 @@
         ? (SGLyricsTranslationSource)source : SGLyricsTranslationSourceOff;
     SGSetInt(SGKeyLyricsTranslationSource, clamped);
     SGRSetLyricsTextShown(SGRLyricsTextTranslation, clamped != SGLyricsTranslationSourceOff);
+    SGPlayFeedback(SGFeedbackToggle);
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsChoreographyDidChangeNotification object:nil];
     });

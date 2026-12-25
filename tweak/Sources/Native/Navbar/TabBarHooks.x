@@ -6,13 +6,17 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "Settings/SGPage.h"
+#import "Shared/Haptics/Haptics.h"
 
 @interface SGHomeHold : UILongPressGestureRecognizer
 @end
 
 @implementation SGHomeHold
 + (void)held:(SGHomeHold *)hold {
-    if (hold.state == UIGestureRecognizerStateBegan) SGOpenModSettings(hold.view);
+    if (hold.state == UIGestureRecognizerStateBegan) {
+        SGPlayFeedback(SGFeedbackAdd);
+        SGOpenModSettings(hold.view);
+    }
 }
 @end
 
@@ -64,6 +68,16 @@ static void itemDidLayOut(UIView *item) {
 }
 %end
 
+%hook _TtC23NavigationUI_TabBarImpl19TabBarContainerImpl
+- (void)setSelectedViewController:(UIViewController *)controller {
+    static __weak UIViewController *lastVC;
+    BOOL changed = controller && lastVC && controller != lastVC;
+    lastVC = controller;
+    %orig;
+    if (changed) SGPlayFeedback(SGFeedbackTab);
+}
+%end
+
 %ctor {
     if (!SGNativeUI()) return;
     %init;
@@ -71,5 +85,6 @@ static void itemDidLayOut(UIView *item) {
         @"_TtC23NavigationUI_TabBarImpl10TabBarView",
         @"_TtC23NavigationUI_TabBarImpl21TabBarItemElementView",
         @"_TtC25CreateMenu_TabBarItemImpl24CreateMenuTabBarItemView",
+        @"_TtC23NavigationUI_TabBarImpl19TabBarContainerImpl",
     ]);
 }
