@@ -92,12 +92,16 @@ static void applyRow(UIView *cell) {
     UIView *cell = (UIView *)self;
     if (!SGRPlaylistHeaderOf(cell)) return;
     SGRClearCellPaint(cell);
-    SGRPlaylistTakeCuration(cell);
+    // Track rows never hold the curation toolbar; skip the subtree scan on ordinary rows.
+    if (![cell.accessibilityIdentifier hasPrefix:@"Playlist.Item"]) {
+        SGRPlaylistTakeCuration(cell);
+    }
     applyRow(cell);
 }
 
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewLayoutAttributes *result = %orig;
+    if ([((UIView *)self).accessibilityIdentifier hasPrefix:@"Playlist.Item"]) return result;
     if (!SGRFindByIdentifier((UIView *)self, SGRPlaylistCurationIdentifier, &kToolbarKey)) return result;
     result.size = CGSizeMake(result.size.width, 0);
     ((UIView *)self).clipsToBounds = YES;

@@ -33,9 +33,9 @@ static void applyHairline(UIView *row) {
     if (!line) {
         line = [CALayer layer];
         line.zPosition = 1;
+        line.backgroundColor = SGRHairline().CGColor;
         objc_setAssociatedObject(row, &kLineKey, line, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    line.backgroundColor = SGRHairline().CGColor;
     if (line.superlayer != row.layer) [row.layer addSublayer:line];
     CGRect bounds = row.bounds;
     CGRect frame = CGRectMake(SGRSideMargin, bounds.size.height - kHairline,
@@ -43,6 +43,7 @@ static void applyHairline(UIView *row) {
     if (CGRectEqualToRect(line.frame, frame)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    line.backgroundColor = SGRHairline().CGColor;
     line.frame = frame;
     [CATransaction commit];
 }

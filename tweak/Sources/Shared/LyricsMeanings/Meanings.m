@@ -296,9 +296,16 @@ void SGLyricsMeaningsFor(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
                          void (^done)(NSDictionary<NSNumber *, NSArray<SGLyricsMeaning *> *> *byLine)) {
     SGLyricsMeaningsLevel level = SGLyricsMeaningsShown();
     if (level == SGLyricsMeaningsOff || !trackID.length || !lines.count) return;
+    NSArray<SGKaraokeLine *> *linesCopy = [lines copy];
     meaningsOf(trackID, ^(NSArray<SGLyricsMeaning *> *meanings) {
-        NSDictionary *byLine = meanings.count ? matched(meanings, lines, level) : @{};
-        if (meanings.count) SGLog(@"meanings: %lu of %lu lines of %@ explained", (unsigned long)byLine.count, (unsigned long)lines.count, trackID);
-        done(byLine);
+        if (!meanings.count) {
+            done(@{});
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSDictionary *byLine = matched(meanings, linesCopy, level);
+            SGLog(@"meanings: %lu of %lu lines of %@ explained", (unsigned long)byLine.count, (unsigned long)linesCopy.count, trackID);
+            dispatch_async(dispatch_get_main_queue(), ^{ done(byLine); });
+        });
     });
 }

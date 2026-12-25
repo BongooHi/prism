@@ -100,7 +100,10 @@ void SGWatchForUpdates(void) {
                                                                                     object:nil
                                                                                      queue:NSOperationQueue.mainQueue
                                                                                 usingBlock:^(NSNotification *n) {
-                    [NSNotificationCenter.defaultCenter removeObserver:landed];
+                    if (landed) {
+                        [NSNotificationCenter.defaultCenter removeObserver:landed];
+                        landed = nil;
+                    }
                     offerWhenClear(kTries);
                 }];
             }

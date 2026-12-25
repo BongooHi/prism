@@ -83,8 +83,9 @@ static void applyBackdrop(UIView *page) {
     if (backdrop.superview != header) [header insertSubview:backdrop atIndex:1];
 
     UIImageView *sample = SGBackdropImageView(backdrop);
-    if (objc_getAssociatedObject(sample, &kSourceKey) == image) return;
-    objc_setAssociatedObject(sample, &kSourceKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSValue *ptr = [NSValue valueWithPointer:(__bridge const void *)image];
+    if ([ptr isEqualToValue:objc_getAssociatedObject(sample, &kSourceKey)]) return;
+    objc_setAssociatedObject(sample, &kSourceKey, ptr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     sample.image = SGBackdropSample(image);
 }
 
@@ -100,7 +101,10 @@ static void applyBackdrop(UIView *page) {
 %hook UIImageView
 - (void)setImage:(UIImage *)image {
     %orig;
-    if (!image || self.bounds.size.width < 200 || !SGFlag(SGKeyAlbumBackdrop, NO)) return;
+    static BOOL backdropEnabled;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ backdropEnabled = SGFlag(SGKeyAlbumBackdrop, NO); });
+    if (!backdropEnabled || !image || self.bounds.size.width < 200) return;
     UIView *page = albumPageOf(self);
     if (page) applyBackdrop(page);
 }

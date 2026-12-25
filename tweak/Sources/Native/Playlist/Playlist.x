@@ -168,8 +168,9 @@ static void applyBackdrop(UIView *layout) {
     if (backdrop.superview != header) [header insertSubview:backdrop atIndex:1];
 
     UIImageView *sample = SGBackdropImageView(backdrop);
-    if (objc_getAssociatedObject(sample, &kSourceKey) == image) return;
-    objc_setAssociatedObject(sample, &kSourceKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSValue *ptr = [NSValue valueWithPointer:(__bridge const void *)image];
+    if ([ptr isEqualToValue:objc_getAssociatedObject(sample, &kSourceKey)]) return;
+    objc_setAssociatedObject(sample, &kSourceKey, ptr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     sample.image = SGBackdropSample(image);
 }
 

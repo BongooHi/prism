@@ -101,6 +101,7 @@ static CAShapeLayer *newStroke(CGFloat width) {
     _knob.layer.shadowOpacity = 0.3;
     _knob.layer.shadowRadius = 3;
     _knob.layer.shadowOffset = CGSizeMake(0, 1);
+    _knob.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, kKnobSize, kKnobSize)].CGPath;
     [self addSubview:_knob];
 
     _haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];

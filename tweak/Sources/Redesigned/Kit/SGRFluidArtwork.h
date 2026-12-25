@@ -60,11 +60,21 @@ NSString *SGRFluidSummary(void);
 // When YES, seeds from SGRNowPlayingArtwork and updates automatically on track/artwork changes.
 @property (nonatomic) BOOL tracksNowPlayingArtwork;
 
-// Preferred FPS while active and unthrottled (default 30).
+// Preferred FPS while active and unthrottled (default 24, capped at 30).
 @property (nonatomic) NSInteger activePreferredFPS;
 
 // When YES, ignores power/thermal throttling so Settings preview cards and the Fine-tune banner stay live.
 @property (nonatomic) BOOL ignoresPowerThrottle;
+
+// When YES, renders even if SGRKeyPlayerMotion is OFF (used by Settings preview cards).
+@property (nonatomic) BOOL ignoresMotionToggle;
+
+// When YES (e.g., Fullscreen Lyrics or Fine-tune sheet), pauses all non-overlay SGRFluidArtworkView
+// instances underneath while this view is visible in a window so two Metal shaders never run together.
+@property (nonatomic) BOOL isFullscreenOverlay;
+
+// Releases Metal drawable IOSurfaces while hidden or backgrounded.
+- (void)releaseDrawableResources;
 
 // When YES (inline or full-screen lyrics active), smoothly fades in a dark translucent scrim
 // (black 0.36 alpha) and caps peak luminance on bright album palettes while keeping dark covers rich.

@@ -791,7 +791,8 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         ? MIN(w - 96.0, MAX(224.0, round(w * 0.59)))
         : MIN(w - 92.0, leftCount * 82.0 + 72.0);
     CGRect leftBarBounds = CGRectMake(0, 0, targetBarW, h);
-    if (!CGRectEqualToRect(_leftTabBar.bounds, leftBarBounds)) {
+    BOOL leftBoundsChanged = !CGRectEqualToRect(_leftTabBar.bounds, leftBarBounds);
+    if (leftBoundsChanged) {
         _leftTabBar.bounds = leftBarBounds;
     }
     CGPoint leftBarCenter = CGPointMake(targetBarW / 2.0, h / 2.0);
@@ -800,13 +801,14 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     }
     BOOL animating = _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
     if (!collapsed && !animating) {
-        _leftTabBar.hidden = NO;
-        _leftTabBar.transform = CGAffineTransformIdentity;
-        _leftTabBar.alpha = 1.0;
-        _leftTabBar.userInteractionEnabled = YES;
-        [_leftTabBar setNeedsLayout];
-        [_leftTabBar layoutIfNeeded];
-        restoreTabBarPlatterVisibility(_leftTabBar);
+        if (_leftTabBar.hidden) _leftTabBar.hidden = NO;
+        if (!CGAffineTransformIsIdentity(_leftTabBar.transform)) _leftTabBar.transform = CGAffineTransformIdentity;
+        if (fabs(_leftTabBar.alpha - 1.0) > 0.001) _leftTabBar.alpha = 1.0;
+        if (!_leftTabBar.userInteractionEnabled) _leftTabBar.userInteractionEnabled = YES;
+        if (leftBoundsChanged) {
+            [_leftTabBar setNeedsLayout];
+            [_leftTabBar layoutIfNeeded];
+        }
     }
 
     CGRect platter = [self resolvedPlatterRect];
@@ -859,12 +861,15 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     CGFloat rightSide = collapsed ? kAppleCompactH : expSide;
     CGFloat rightMargin = collapsed ? kAppleCompactMargin : expMargin;
     CGFloat rightY = collapsed ? cmpY : expY;
-    _rightCircle.frame = CGRectMake(w - rightMargin - rightSide, rightY, rightSide, rightSide);
-    _rightGlass.frame = _rightCircle.bounds;
+    CGRect rightFrame = CGRectMake(w - rightMargin - rightSide, rightY, rightSide, rightSide);
+    if (!CGRectEqualToRect(_rightCircle.frame, rightFrame)) _rightCircle.frame = rightFrame;
+    if (!CGRectEqualToRect(_rightGlass.frame, _rightCircle.bounds)) _rightGlass.frame = _rightCircle.bounds;
     SGShapeGlass(_rightGlass, rightSide / 2.0, YES);
     CGFloat iconSide = collapsed ? 22.0 : 25.0;
-    _rightIcon.bounds = CGRectMake(0, 0, iconSide, iconSide);
-    _rightIcon.center = CGPointMake(rightSide / 2.0, rightSide / 2.0);
+    CGRect iconBounds = CGRectMake(0, 0, iconSide, iconSide);
+    if (!CGRectEqualToRect(_rightIcon.bounds, iconBounds)) _rightIcon.bounds = iconBounds;
+    CGPoint iconCenter = CGPointMake(rightSide / 2.0, rightSide / 2.0);
+    if (!CGPointEqualToPoint(_rightIcon.center, iconCenter)) _rightIcon.center = iconCenter;
 }
 
 - (void)layoutSubviews {
@@ -1151,9 +1156,12 @@ static UIView *tabBarOf(UIView *item) {
     return nil;
 }
 
+static BOOL sg_inTabBarLayout;
+
 %hook _TtC23NavigationUI_TabBarImpl10TabBarView
 - (void)layoutSubviews {
     %orig;
+    sg_inTabBarLayout = YES;
     SGRComposeTabBar((UIView *)self);
     for (UIView *sub in ((UIView *)self).subviews) {
         if (![sub isKindOfClass:SGRTabBarHost.class]) [sub layoutIfNeeded];
@@ -1161,6 +1169,7 @@ static UIView *tabBarOf(UIView *item) {
     holdHome((UIView *)self);
     syncBar((UIView *)self);
     SGRLogTabBarRow((UIView *)self);
+    sg_inTabBarLayout = NO;
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
@@ -1182,6 +1191,7 @@ static UIView *tabBarOf(UIView *item) {
 
 // The bar's own pass runs before Spotify has filled the row; the items lay out as they arrive.
 static void itemDidLayOut(UIView *item) {
+    if (sg_inTabBarLayout) return;
     UIView *bar = tabBarOf(item);
     if (!bar) return;
     SGRComposeTabBar(bar);
@@ -1223,6 +1233,14 @@ static void itemDidLayOut(UIView *item) {
 
 // Matched spring scroll-collapse: when dragging vertically down a full-screen feed, morph the split
 // Liquid Glass tab bar into sleek 48pt left/right circles flanking the centered miniplayer pill.
+@interface SGRScrollAnchorBox : NSObject {
+@public
+    CGFloat y;
+}
+@end
+@implementation SGRScrollAnchorBox
+@end
+
 static char kLastOffsetKey;
 static CFTimeInterval sg_lastScrollFlipTime;
 %hook UIScrollView
@@ -1237,41 +1255,42 @@ static CFTimeInterval sg_lastScrollFlipTime;
     CGFloat maxY = MAX(minY, self.contentSize.height + self.adjustedContentInset.bottom - self.bounds.size.height);
     if (offset.y < minY - 1.0 || offset.y > maxY + 1.0) return;
 
-    NSNumber *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
+    SGRScrollAnchorBox *anchor = objc_getAssociatedObject(self, &kLastOffsetKey);
     if (!anchor) {
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor = [SGRScrollAnchorBox new];
+        anchor->y = offset.y;
+        objc_setAssociatedObject(self, &kLastOffsetKey, anchor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
     CFTimeInterval now = CACurrentMediaTime();
     if (now - sg_lastScrollFlipTime < 0.20) {
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
         return;
     }
 
-    CGFloat anchorY = anchor.doubleValue;
+    CGFloat anchorY = anchor->y;
     CGFloat delta = offset.y - anchorY;
     if (offset.y <= minY + 16.0) {
         if (apple.scrollCollapsed) {
             sg_lastScrollFlipTime = now;
             [apple setScrollCollapsed:NO animated:YES];
         }
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
     } else if (delta >= 20.0) {
         if (!apple.scrollCollapsed) {
             sg_lastScrollFlipTime = now;
             [apple setScrollCollapsed:YES animated:YES];
         }
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
     } else if (delta <= -20.0) {
         if (apple.scrollCollapsed) {
             sg_lastScrollFlipTime = now;
             [apple setScrollCollapsed:NO animated:YES];
         }
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
     } else if ((apple.scrollCollapsed && offset.y > anchorY) || (!apple.scrollCollapsed && offset.y < anchorY)) {
-        // Advance the anchor while continuing in the same direction so a subsequent reversal triggers after 20pt.
-        objc_setAssociatedObject(self, &kLastOffsetKey, @(offset.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        anchor->y = offset.y;
     }
 }
 %end

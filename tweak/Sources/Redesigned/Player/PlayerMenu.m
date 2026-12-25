@@ -117,6 +117,7 @@ static __weak SGRGlassMenuOverlay *sg_activeMenu;
     UIVisualEffectView *_glass;
     NSArray<SGRGlassMenuRow *> *_rows;
     CGRect _anchorFrame;
+    BOOL _dismissing;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame anchor:(CGRect)anchor items:(NSArray<SGRGlassMenuItem *> *)items {
@@ -146,6 +147,7 @@ static __weak SGRGlassMenuOverlay *sg_activeMenu;
     _panel.layer.shadowOpacity = 0.42f;
     _panel.layer.shadowRadius = 24;
     _panel.layer.shadowOffset = CGSizeMake(0, 12);
+    _panel.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_panel.bounds cornerRadius:22].CGPath;
 
     _glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
     _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -192,6 +194,8 @@ static __weak SGRGlassMenuOverlay *sg_activeMenu;
 }
 
 - (void)dismissWithCompletion:(void (^)(void))done {
+    if (_dismissing) return;
+    _dismissing = YES;
     if (SGRReduceMotion()) {
         [self removeFromSuperview];
         if (done) done();

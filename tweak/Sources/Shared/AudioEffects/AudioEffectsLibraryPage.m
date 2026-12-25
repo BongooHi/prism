@@ -109,7 +109,16 @@ static UITableViewCell *tiledCell(UITableView *table, NSString *title, NSString 
     [_ticker invalidate];
     _ticker = nil;
     if (SGAppIsBackgrounded()) return;
-    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(showError) userInfo:nil repeats:YES];
+    __weak SGDSPErrorPage *weakSelf = self;
+    _ticker = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        SGDSPErrorPage *strongSelf = weakSelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf showError];
+    }];
+    _ticker.tolerance = 0.2;
 }
 
 - (void)startTickerIfVisible {

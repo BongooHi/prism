@@ -136,7 +136,10 @@ BOOL SGUpdateIsNewer(NSString *version) {
 }
 
 NSString *SGUpdateVersion(void) {
-    NSString *newest = SGUpdateNewestRelease().version;
+    // Read newest stored version directly without regex-parsing 20 markdown changelogs on every status poll.
+    NSArray *stored = [NSUserDefaults.standardUserDefaults arrayForKey:kReleases];
+    NSDictionary *first = [stored.firstObject isKindOfClass:NSDictionary.class] ? stored.firstObject : nil;
+    NSString *newest = [first[@"version"] isKindOfClass:NSString.class] ? first[@"version"] : nil;
     return SGUpdateIsNewer(newest) ? newest : nil;
 }
 
@@ -179,9 +182,18 @@ static NSArray<NSDictionary *> *releasesFrom(NSData *data) {
     return entries.count ? entries : nil;
 }
 
+static NSURLSession *updateSession(void) {
+    static NSURLSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        configuration.timeoutIntervalForRequest = 10;
+        session = [NSURLSession sessionWithConfiguration:configuration];
+    });
+    return session;
+}
+
 static void ask(NSString *url, NSData *body, void (^done)(NSArray<NSDictionary *> *releases, NSInteger status, NSError *error)) {
-    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    configuration.timeoutIntervalForRequest = 10;
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:10];
@@ -191,7 +203,7 @@ static void ask(NSString *url, NSData *body, void (^done)(NSArray<NSDictionary *
         request.HTTPBody = body;
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     }
-    NSURLSessionDataTask *task = [[NSURLSession sessionWithConfiguration:configuration]
+    NSURLSessionDataTask *task = [updateSession()
         dataTaskWithRequest:request
           completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;

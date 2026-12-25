@@ -199,39 +199,65 @@ static BOOL setText(UILabel *label, NSString *text) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat width = self.bounds.size.width, text = MAX(0, width - 2 * kSide);
-    CGFloat y = round(self.bounds.size.height - SGRHeaderInfoBottom - [self contentHeightForWidth:width]);
-
-    UIView *previous = nil;
     CGFloat logoH = [self logoHeightForWidth:width];
+    UILabel *labels[3] = {_title, _creator, _length};
+    CGFloat heights[3] = {0, 0, 0};
+    CGFloat totalH = 0;
+    BOOL hasPrev = NO;
+    if (logoH > 0) {
+        totalH += logoH;
+        hasPrev = YES;
+    }
+    for (int i = 0; i < 3; i++) {
+        if (labels[i].hidden) continue;
+        if (hasPrev) totalH += 4;
+        heights[i] = ceil([labels[i] sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height);
+        totalH += heights[i];
+        hasPrev = YES;
+    }
+    if (hasPrev) totalH += kRowAbove;
+    totalH += SGRActionHeight;
+    CGFloat aboutH = 0;
+    if (!_about.hidden) {
+        aboutH = ceil([_about sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height);
+        totalH += kAboutAbove + aboutH;
+    }
+
+    CGFloat y = round(self.bounds.size.height - SGRHeaderInfoBottom - totalH);
+    BOOL placedPrev = NO;
     if (logoH > 0) {
         CGFloat maxW = MAX(80, width - 80);
-        _titleLogo.frame = CGRectMake(round((width - maxW) / 2.0), y, maxW, logoH);
+        CGRect logoFrame = CGRectMake(round((width - maxW) / 2.0), y, maxW, logoH);
+        if (!CGRectEqualToRect(_titleLogo.frame, logoFrame)) _titleLogo.frame = logoFrame;
         y += logoH;
-        previous = _titleLogo;
+        placedPrev = YES;
     }
-    for (UILabel *label in @[_title, _creator, _length]) {
-        if (label.hidden) continue;
-        if (previous) y += 4;
-        CGFloat height = ceil([label sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height);
-        label.frame = CGRectMake(kSide, y, text, height);
-        y += height;
-        previous = label;
+    for (int i = 0; i < 3; i++) {
+        if (labels[i].hidden) continue;
+        if (placedPrev) y += 4;
+        CGRect f = CGRectMake(kSide, y, text, heights[i]);
+        if (!CGRectEqualToRect(labels[i].frame, f)) labels[i].frame = f;
+        y += heights[i];
+        placedPrev = YES;
     }
-    if (previous) y += kRowAbove;
+    if (placedPrev) y += kRowAbove;
 
     // Play on the middle of the page, the other two hung off its sides, so it holds its place whether both
     // are there or not.
     CGFloat side = SGRActionHeight;
     CGFloat playWidth = MAX(kPlayWidth, [_play sgr_width]);
     CGRect play = CGRectMake(round((width - playWidth) / 2), y, playWidth, side);
-    _play.frame = play;
-    _shuffle.frame = CGRectMake(CGRectGetMinX(play) - kRowSpacing - side, y, side, side);
-    _trailing.frame = CGRectMake(CGRectGetMaxX(play) + kRowSpacing, y, side, side);
+    if (!CGRectEqualToRect(_play.frame, play)) _play.frame = play;
+    CGRect shuffle = CGRectMake(CGRectGetMinX(play) - kRowSpacing - side, y, side, side);
+    if (!CGRectEqualToRect(_shuffle.frame, shuffle)) _shuffle.frame = shuffle;
+    CGRect trailing = CGRectMake(CGRectGetMaxX(play) + kRowSpacing, y, side, side);
+    if (!CGRectEqualToRect(_trailing.frame, trailing)) _trailing.frame = trailing;
     y += side;
 
     if (!_about.hidden) {
         y += kAboutAbove;
-        _about.frame = CGRectMake(kSide, y, text, ceil([_about sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height));
+        CGRect aboutFrame = CGRectMake(kSide, y, text, aboutH);
+        if (!CGRectEqualToRect(_about.frame, aboutFrame)) _about.frame = aboutFrame;
     }
 }
 

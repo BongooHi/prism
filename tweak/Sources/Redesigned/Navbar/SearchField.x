@@ -102,18 +102,30 @@ static void styleSearchField(UIView *button) {
     if (sg_searchField != button) sg_searchField = button;
 
     button.layer.backgroundColor = NULL;
-    button.layer.cornerRadius = size.height / 2;
-    button.layer.cornerCurve = kCACornerCurveContinuous;
+    if (fabs(button.layer.cornerRadius - size.height / 2) > 0.01) button.layer.cornerRadius = size.height / 2;
+    if (button.layer.cornerCurve != kCACornerCurveContinuous) button.layer.cornerCurve = kCACornerCurveContinuous;
 
     UIVisualEffectView *glass = SGGlassAt(button, 0);
     // Dark like every glass of the redesign's, rather than by grace of the navigation stack Spotify hosts
     // the page in (TabBar.x).
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    glass.frame = button.bounds;
+    if (!CGRectEqualToRect(glass.frame, button.bounds)) glass.frame = button.bounds;
     SGShapeGlass(glass, size.height / 2, YES);
 
     SGForEachView(button, ^(UIView *v) { whiten(v); });
     traceField(button, @"styled");
+}
+
+static BOOL isInsideSearchFieldFast(UIView *view) {
+    UIView *field = sg_searchField;
+    if (!field) return NO;
+    // Search field labels/icons sit within 4 levels of sg_searchField; avoid walking to UIWindow app-wide.
+    UIView *v = view;
+    for (int depth = 0; v && depth < 5; depth++, v = v.superview) {
+        if ([v isKindOfClass:UIVisualEffectView.class]) return NO;
+        if (v == field) return YES;
+    }
+    return NO;
 }
 
 %hook _TtCCE16Encore_ButtonKitO16EncoreFoundation6Encore6Button8Tertiary
@@ -140,13 +152,13 @@ static void styleSearchField(UIView *button) {
 
 %hook UILabel
 - (void)setTextColor:(UIColor *)color {
-    %orig(SGIsInside((UIView *)self, sg_searchField) ? UIColor.whiteColor : color);
+    %orig(isInsideSearchFieldFast((UIView *)self) ? UIColor.whiteColor : color);
 }
 %end
 
 %hook SPTEncoreIconView
 - (void)setForegroundColor:(UIColor *)color {
-    %orig(SGIsInside((UIView *)self, sg_searchField) ? UIColor.whiteColor : color);
+    %orig(isInsideSearchFieldFast((UIView *)self) ? UIColor.whiteColor : color);
 }
 %end
 

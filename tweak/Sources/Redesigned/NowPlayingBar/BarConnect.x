@@ -12,15 +12,24 @@ static BOOL insideClass(UIView *view, NSString *marker) {
     return NO;
 }
 
+static char kConnectHiddenKey;
+
 static void hideConnectButton(UIView *bar) {
+    if (!bar || SGRUsesAppleMusicBars()) return;
+    if (objc_getAssociatedObject(bar, &kConnectHiddenKey)) return;
+    __block BOOL found = NO;
     SGForEachView(bar, ^(UIView *v) {
         NSString *name = NSStringFromClass(v.class);
         if (![name containsString:@"ConnectButtonView"] && ![name containsString:@"ConnectStateView"]) return;
         if (insideClass(v, @"InformationContainer")) return;
         UIView *item = v;
         while (item.superview && ![item.superview isKindOfClass:UIStackView.class]) item = item.superview;
-        if (item.superview && !item.hidden) item.hidden = YES;
+        if (item.superview) {
+            if (!item.hidden) item.hidden = YES;
+            found = YES;
+        }
     });
+    if (found) objc_setAssociatedObject(bar, &kConnectHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 %hook _TtC18NowPlaying_BarImpl27NowPlayingBarViewController

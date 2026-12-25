@@ -57,11 +57,22 @@ UIColor *SGRElevated(UIColor *field) {
 }
 
 UIFont *SGRFont(UIFontTextStyle style, UIFontWeight weight, UIContentSizeCategory largest) {
+    static NSCache<NSString *, UIFont *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 64;
+    });
     UIContentSizeCategory current = UIApplication.sharedApplication.preferredContentSizeCategory;
     if (largest && UIContentSizeCategoryCompareToCategory(current, largest) == NSOrderedDescending) current = largest;
+    NSString *key = [NSString stringWithFormat:@"%@|%.3f|%@", style, (double)weight, current];
+    UIFont *hit = [cache objectForKey:key];
+    if (hit) return hit;
     UITraitCollection *traits = [UITraitCollection traitCollectionWithPreferredContentSizeCategory:current];
     CGFloat size = [UIFont preferredFontForTextStyle:style compatibleWithTraitCollection:traits].pointSize;
-    return [UIFont systemFontOfSize:size weight:weight];
+    UIFont *font = [UIFont systemFontOfSize:size weight:weight];
+    if (font) [cache setObject:font forKey:key];
+    return font;
 }
 
 UIFont *SGRMonospacedDigitsFont(UIFont *font) {

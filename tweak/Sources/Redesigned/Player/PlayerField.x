@@ -161,6 +161,7 @@ static void publishCover(void) {
 
 @implementation SGRPlayerCoverWatcher {
     NSString *_track;
+    NSUInteger _generation;
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
@@ -168,8 +169,13 @@ static void publishCover(void) {
     NSString *track = SGURIString(state.track.URI);
     if (!track || [track isEqualToString:_track]) return;
     _track = track;
+    NSUInteger gen = ++_generation;
+    if (SGAppIsBackgrounded()) return;
     for (NSNumber *delay in @[@0.3, @1, @2.5]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ publishCover(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gen != self->_generation || SGAppIsBackgrounded() || !sg_coverList.window) return;
+            publishCover();
+        });
     }
 }
 
@@ -205,7 +211,10 @@ static SGRPlayerCoverWatcher *sg_coverWatcher;
     sg_coverWatcher = [SGRPlayerCoverWatcher new];
     SGAddPlayerStateObserver(sg_coverWatcher);
     [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-        showArtwork(sg_field, YES);
+        SGRArtworkField *field = sg_field;
+        if (field && field.window && !field.hidden && !SGAppIsBackgrounded()) {
+            showArtwork(field, YES);
+        }
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:SGRFluidArtworkSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         sg_field.flows = SGEnabled(SGRKeyPlayerMotion);

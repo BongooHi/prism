@@ -22,6 +22,8 @@ static NSString *sg_wantedURI, *sg_wantedKey;
 // these while another picture is wanted is showing the last track's.
 static NSMapTable<UIImage *, NSString *> *sg_published;
 static NSURLSessionDataTask *sg_fetch;
+static NSURL *sg_deferredURL;
+static NSString *sg_deferredKey;
 
 // Retries of a fetch that failed, and how long before each.
 static const NSTimeInterval kFetchRetry = 2;
@@ -139,7 +141,16 @@ static void followPlayer(void) {
     [sg_fetch cancel];
     sg_fetch = nil;
     if ([key isEqualToString:sg_artworkKey] && sg_artworkQuality == SGRArtworkQualityExact) return;
-    if (url) fetchPicture(key, url, 0);
+    sg_deferredURL = nil;
+    sg_deferredKey = nil;
+    if (url) {
+        if (SGAppIsBackgrounded()) {
+            sg_deferredURL = url;
+            sg_deferredKey = key;
+        } else {
+            fetchPicture(key, url, 0);
+        }
+    }
 }
 
 void SGRSetNowPlayingArtwork(UIImage *image, NSString *trackURI, SGRArtworkQuality quality) {
@@ -186,6 +197,10 @@ static char kBarCardKey, kBarImageKey;
 static __weak UIView *sg_barView;
 
 static void publishBarArtwork(void) {
+    if (SGAppIsBackgrounded()) return;
+    NSString *uri = SGURIString(SGPlayerState().track.URI);
+    if (!uri) return;
+    if ([uri isEqualToString:sg_artworkURI] && sg_artworkQuality == SGRArtworkQualityExact) return;
     UIView *card = SGRFindByIdentifier(sg_barView, @"SPTNowPlayingBar", &kBarCardKey);
     UIView *holder = SGRFindByIdentifier(card, @"Encore.ImageView", &kBarImageKey);
     UIImageView *cover = nil;
@@ -193,8 +208,7 @@ static void publishBarArtwork(void) {
         if ([sub isKindOfClass:UIImageView.class]) cover = (UIImageView *)sub;
     }
     UIImage *image = cover.image;
-    NSString *uri = SGURIString(SGPlayerState().track.URI);
-    if (!image || !uri) return;
+    if (!image) return;
     SGRSetNowPlayingArtwork(image, uri, SGRArtworkQualityLow);
 }
 
@@ -205,14 +219,20 @@ static void publishBarArtwork(void) {
 
 @implementation SGRBarArtworkWatcher {
     NSString *_track;
+    NSUInteger _generation;
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     NSString *track = SGURIString(state.track.URI);
     if (!track || [track isEqualToString:_track]) return;
     _track = track;
+    NSUInteger gen = ++_generation;
+    if (SGAppIsBackgrounded()) return;
     for (NSNumber *delay in @[@0, @0.3, @1, @2.5]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ publishBarArtwork(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gen != self->_generation || SGAppIsBackgrounded()) return;
+            publishBarArtwork();
+        });
     }
 }
 
@@ -285,6 +305,20 @@ void SGRObservePlayerTransition(id owner, void (^began)(id owner), void (^ended)
     SGAddPlayerStateObserver(sg_follower);
     sg_barWatcher = [SGRBarArtworkWatcher new];
     SGAddPlayerStateObserver(sg_barWatcher);
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        if (sg_deferredURL && sg_deferredKey && [sg_deferredKey isEqualToString:sg_wantedKey]) {
+            NSURL *url = sg_deferredURL;
+            NSString *key = sg_deferredKey;
+            sg_deferredURL = nil;
+            sg_deferredKey = nil;
+            if (!([key isEqualToString:sg_artworkKey] && sg_artworkQuality == SGRArtworkQualityExact)) {
+                fetchPicture(key, url, 0);
+            }
+        }
+    }];
     %init(SGRBarArtworkHooks);
     SGRequireClasses(@[@"_TtC18NowPlaying_BarImpl27NowPlayingBarViewController"]);
 }

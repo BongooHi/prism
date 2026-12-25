@@ -88,13 +88,15 @@ static void style(UIView *cell) {
     %orig;
     UIView *cell = (UIView *)self;
     CALayer *line = objc_getAssociatedObject(cell, &kLineKey);
-    if (line) {
-        [line removeFromSuperlayer];
-        objc_setAssociatedObject(cell, &kLineKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (line && !line.hidden) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        line.hidden = YES;
+        [CATransaction commit];
     }
     objc_setAssociatedObject(cell, &kThumbKey, nil, OBJC_ASSOCIATION_ASSIGN);
     objc_setAssociatedObject(cell, &kCoverKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    cell.backgroundColor = UIColor.blackColor;
+    if (![cell.backgroundColor isEqual:UIColor.blackColor]) cell.backgroundColor = UIColor.blackColor;
 }
 
 - (void)layoutSubviews {

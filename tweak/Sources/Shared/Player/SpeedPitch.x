@@ -347,6 +347,7 @@ static SGTimePitch *unitForFormat(void) {
     pthread_mutex_lock(&sg_buildLock);
     SGTimePitch *unit = atomic_load(slot);
     if (!unit || SGTimePitchSampleRate(unit) != rate || SGTimePitchChannels(unit) != channels) {
+        SGTimePitch *oldUnit = unit;
         BOOL wasEngaged = atomic_load(&sg_engaged);
         disengage();
         unit = SGTimePitchCreate(rate, channels, pull ? pullForUnit : NULL, NULL);
@@ -355,6 +356,8 @@ static SGTimePitch *unitForFormat(void) {
             SGTimePitchSetSemitones(unit, sg_semitones);
         }
         atomic_store(slot, unit);
+        // Safe to free oldUnit now that disengage() waited for sg_busy == false and slot was swapped.
+        if (oldUnit && !atomic_load(&sg_busy)) SGTimePitchFree(oldUnit);
         SGLog(@"redesign speed: %@ %@ for %.0f Hz, %u channels", unit ? @"a unit" : @"no unit", pull ? @"in the chain" : @"in place", rate, (unsigned)channels);
         if (unit && wasEngaged) atomic_store(&sg_engaged, true);
     }

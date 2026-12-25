@@ -9,18 +9,24 @@ __weak UIView *sg_npvBackdropRoot = nil;
 
 %hook CALayer
 - (void)setBackgroundColor:(CGColorRef)color {
-    if (color && (sg_lyricsCardRoot || sg_lyricsPageRoot || sg_homeRoot || sg_npvBackdropRoot)) {
-        UIView *view = (UIView *)self.delegate;
-        if ([view isKindOfClass:UIView.class] && view.layer == self && !SGKeepsColor(view)) {
-            if (SGIsInside(view, sg_lyricsCardRoot) || SGIsInside(view, sg_lyricsPageRoot)) {
-                color = NULL;
-            } else if (SGIsInside(view, sg_npvBackdropRoot)) {
-                // The album colour arrives on the plane per track, outside any layout pass.
-                color = NULL;
-            } else if (SGIsBaseSurface(color) && SGIsInside(view, sg_homeRoot)) {
-                // Home keeps its cards and its placeholders; only the base surface the gradient
-                // of Native/Home/HomeGradient.x sits behind goes.
-                color = NULL;
+    if (color && NSThread.isMainThread) {
+        UIView *lc = sg_lyricsCardRoot;
+        UIView *lp = sg_lyricsPageRoot;
+        UIView *np = sg_npvBackdropRoot;
+        UIView *hm = sg_homeRoot;
+        if (lc || lp || np || hm) {
+            UIView *view = (UIView *)self.delegate;
+            if ([view isKindOfClass:UIView.class] && view.layer == self && !SGKeepsColor(view)) {
+                BOOL base = hm && SGIsBaseSurface(color);
+                if (lc || lp || np || base) {
+                    for (UIView *v = view; v; v = v.superview) {
+                        if ([v isKindOfClass:UIVisualEffectView.class]) break;
+                        if (v == lc || v == lp || v == np || (base && v == hm)) {
+                            color = NULL;
+                            break;
+                        }
+                    }
+                }
             }
         }
     }

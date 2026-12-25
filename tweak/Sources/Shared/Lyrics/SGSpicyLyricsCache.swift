@@ -10,6 +10,7 @@
 // Lightweight LRU eviction keeps Documents/PrismCache within budget.
 
 import Foundation
+import UIKit
 import SQLite3
 import os
 
@@ -49,6 +50,7 @@ public final class SGSpicyLyricsCache: NSObject {
     private let memoryCache: NSCache<NSString, SGSpicyLyricDocument> = {
         let c = NSCache<NSString, SGSpicyLyricDocument>()
         c.countLimit = 128
+        c.totalCostLimit = 10 * 1024 * 1024
         return c
     }()
 
@@ -58,9 +60,16 @@ public final class SGSpicyLyricsCache: NSObject {
 
     private override init() {
         super.init()
-        ioQueue.sync {
-            openDatabaseLocked()
-            ensurePrismCacheRootLocked()
+        ioQueue.async { [weak self] in
+            self?.openDatabaseLocked()
+            self?.ensurePrismCacheRootLocked()
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.memoryCache.removeAllObjects()
         }
     }
 
@@ -466,8 +475,86 @@ public final class SGSpicyLyricsCache: NSObject {
         guard let doc = try? JSONDecoder().decode(SGSpicyLyricDocument.self, from: payload) else {
             return nil
         }
-        memoryCache.setObject(doc, forKey: mKey)
+        memoryCache.setObject(doc, forKey: mKey, cost: payload.count)
         return doc
+    }
+
+    /// Non-blocking async cache lookup (checks RAM synchronously, runs disk/SQLite/JSONDecoder on ioQueue).
+    @objc(loadAsyncWithTrackURI:sourceId:expectedTag:completion:)
+    public func loadAsync(
+        trackURI rawTrack: String,
+        sourceId: String,
+        expectedTag: String?,
+        completion: @escaping (SGSpicyLyricDocument?) -> Void
+    ) {
+        let trackURI = Self.canonicalTrackURI(rawTrack)
+        let trackId = Self.canonicalTrackID(rawTrack)
+        guard !trackURI.isEmpty, !trackId.isEmpty, !sourceId.isEmpty else {
+            completion(nil)
+            return
+        }
+        let tag = expectedTag ?? ""
+        let mKey = Self.memoryKey(trackURI: trackURI, sourceId: sourceId, sourceTag: tag)
+        if let hit = memoryCache.object(forKey: mKey) {
+            completion(hit)
+            return
+        }
+        guard Self.isDiskCacheEnabled() else {
+            completion(nil)
+            return
+        }
+
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        ioQueue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            var blobData: Data?
+            if let manifestBlob = self.loadFromTrackManifestLocked(
+                trackId: trackId,
+                cacheSourceId: sourceId,
+                expectedTag: expectedTag,
+                nowSec: nowSec
+            ) {
+                blobData = manifestBlob
+            } else {
+                self.openDatabaseLocked()
+                if let handle = self.db {
+                    let sql = "SELECT payload, updated_at, source_tag FROM lyric_cache WHERE track_uri = ?1 AND source_id = ?2 LIMIT 1;"
+                    var stmt: OpaquePointer?
+                    if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+                        defer { sqlite3_finalize(stmt) }
+                        _ = trackURI.withCString { ptr in sqlite3_bind_text(stmt, 1, ptr, -1, sgSQLiteTransient) }
+                        _ = sourceId.withCString { ptr in sqlite3_bind_text(stmt, 2, ptr, -1, sgSQLiteTransient) }
+                        if sqlite3_step(stmt) == SQLITE_ROW {
+                            let updatedAt = sqlite3_column_int64(stmt, 1)
+                            if nowSec - updatedAt <= Self.defaultTTLSeconds {
+                                let storedTag: String = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
+                                if expectedTag == nil || storedTag == tag {
+                                    let byteCount = Int(sqlite3_column_bytes(stmt, 0))
+                                    if byteCount > 0, let bytes = sqlite3_column_blob(stmt, 0) {
+                                        blobData = Data(bytes: bytes, count: byteCount)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let decoded: SGSpicyLyricDocument?
+            if let payload = blobData,
+               let doc = try? JSONDecoder().decode(SGSpicyLyricDocument.self, from: payload) {
+                self.memoryCache.setObject(doc, forKey: mKey, cost: payload.count)
+                decoded = doc
+            } else {
+                decoded = nil
+            }
+            DispatchQueue.main.async {
+                completion(decoded)
+            }
+        }
     }
 
     @objc(save:sourceTag:)
@@ -485,16 +572,16 @@ public final class SGSpicyLyricsCache: NSObject {
 
         let tag = sourceTag ?? ""
         let mKey = Self.memoryKey(trackURI: trackURI, sourceId: slotKey, sourceTag: tag)
-        memoryCache.setObject(document, forKey: mKey)
+        memoryCache.setObject(document, forKey: mKey, cost: max(2048, document.lines.count * 256))
 
         guard Self.isDiskCacheEnabled() else { return }
-        guard let payload = try? JSONEncoder().encode(document) else { return }
         let syncTypeRaw = Int32(document.syncType.rawValue)
         let mapper = document.mapperCredit
         let nowSec = Int64(Date().timeIntervalSince1970)
 
         ioQueue.async { [weak self] in
             guard let self else { return }
+            guard let payload = try? JSONEncoder().encode(document) else { return }
             self.saveToTrackManifestLocked(
                 trackId: trackId,
                 document: document,

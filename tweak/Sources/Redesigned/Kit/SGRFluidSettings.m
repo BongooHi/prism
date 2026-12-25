@@ -67,9 +67,8 @@ static void refreshEnclosingModPage(UIView *view) {
     _fluid = [[SGRFluidArtworkView alloc] initWithFrame:CGRectZero];
     _fluid.usesStoredParams = NO;
     _fluid.params = SGRFluidPresetParams(preset);
-    _fluid.tracksNowPlayingArtwork = YES;
-    _fluid.ignoresPowerThrottle = YES;
-    _fluid.activePreferredFPS = 30;
+    _fluid.ignoresMotionToggle = YES;
+    _fluid.activePreferredFPS = 20;
     [_previewBox addSubview:_fluid];
 
     // Miniature Now Playing card silhouette over the live fluid shader.
@@ -157,24 +156,29 @@ static void refreshEnclosingModPage(UIView *view) {
     CGFloat labelH = 18;
     CGFloat boxH = MAX(40, h - labelH - 6);
 
-    _previewBox.frame = CGRectMake(0, 0, w, boxH);
-    _fluid.frame = _previewBox.bounds;
-    [_fluid setNeedsLayout];
+    CGRect boxFrame = CGRectMake(0, 0, w, boxH);
+    if (!CGRectEqualToRect(_previewBox.frame, boxFrame)) _previewBox.frame = boxFrame;
+    if (!CGRectEqualToRect(_fluid.frame, _previewBox.bounds)) _fluid.frame = _previewBox.bounds;
 
     CGFloat coverSide = round(MIN(w * 0.48, boxH * 0.36));
     CGFloat coverY = round(boxH * 0.24);
-    _miniCover.frame = CGRectMake(round((w - coverSide) / 2.0), coverY, coverSide, coverSide);
-    _miniPlaceholder.frame = _miniCover.bounds;
+    CGRect coverFrame = CGRectMake(round((w - coverSide) / 2.0), coverY, coverSide, coverSide);
+    if (!CGRectEqualToRect(_miniCover.frame, coverFrame)) _miniCover.frame = coverFrame;
+    if (!CGRectEqualToRect(_miniPlaceholder.frame, _miniCover.bounds)) _miniPlaceholder.frame = _miniCover.bounds;
 
     CGFloat barW = round(w * 0.56);
-    _titleBar.frame = CGRectMake(round((w - barW) / 2.0), CGRectGetMaxY(_miniCover.frame) + 9, barW, 3);
+    CGRect titleFrame = CGRectMake(round((w - barW) / 2.0), CGRectGetMaxY(_miniCover.frame) + 9, barW, 3);
+    if (!CGRectEqualToRect(_titleBar.frame, titleFrame)) _titleBar.frame = titleFrame;
     CGFloat subW = round(w * 0.36);
-    _artistBar.frame = CGRectMake(round((w - subW) / 2.0), CGRectGetMaxY(_titleBar.frame) + 4, subW, 3);
+    CGRect artistFrame = CGRectMake(round((w - subW) / 2.0), CGRectGetMaxY(_titleBar.frame) + 4, subW, 3);
+    if (!CGRectEqualToRect(_artistBar.frame, artistFrame)) _artistBar.frame = artistFrame;
 
-    _badge.frame = CGRectMake(w - 24, 6, 18, 18);
-    _badgeCheck.frame = _badge.bounds;
+    CGRect badgeFrame = CGRectMake(w - 24, 6, 18, 18);
+    if (!CGRectEqualToRect(_badge.frame, badgeFrame)) _badge.frame = badgeFrame;
+    if (!CGRectEqualToRect(_badgeCheck.frame, _badge.bounds)) _badgeCheck.frame = _badge.bounds;
 
-    _nameLabel.frame = CGRectMake(0, boxH + 6, w, labelH);
+    CGRect nameFrame = CGRectMake(0, boxH + 6, w, labelH);
+    if (!CGRectEqualToRect(_nameLabel.frame, nameFrame)) _nameLabel.frame = nameFrame;
 }
 
 @end
@@ -228,7 +232,13 @@ static void refreshEnclosingModPage(UIView *view) {
     }
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self artworkChanged];
+}
+
 - (void)artworkChanged {
+    if (!self.window || SGAppIsBackgrounded()) return;
     NSString *identity = nil;
     UIImage *art = SGRNowPlayingArtwork(NULL, &identity);
     for (SGRFluidPresetCard *card in _cards) {
@@ -431,8 +441,9 @@ static void refreshEnclosingModPage(UIView *view) {
     _previewFluid = [[SGRFluidArtworkView alloc] initWithFrame:CGRectZero];
     _previewFluid.usesStoredParams = YES;
     _previewFluid.tracksNowPlayingArtwork = YES;
-    _previewFluid.ignoresPowerThrottle = YES;
-    _previewFluid.activePreferredFPS = 30;
+    _previewFluid.ignoresMotionToggle = YES;
+    _previewFluid.isFullscreenOverlay = YES;
+    _previewFluid.activePreferredFPS = 24;
     [_previewWrap addSubview:_previewFluid];
 
     NSString *identity = nil;

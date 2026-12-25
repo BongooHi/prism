@@ -219,6 +219,10 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 }
 
 - (void)refreshRoute {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self refreshRoute]; });
+        return;
+    }
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionPortDescription *outPort = session.currentRoute.outputs.firstObject;
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
@@ -283,6 +287,9 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 @implementation SGRAudioQualityPill {
     UIImageView *_glyph;
     UILabel *_label;
+    NSString *_lastSymbol;
+    NSString *_lastText;
+    CGSize _cachedSize;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -314,30 +321,58 @@ void SGRPlayerPresentAudioRoutePopover(void) {
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window && !self.hidden && !SGAppIsBackgrounded()) [self refresh];
+}
+
 - (void)playerStateDidChange:(SPTPlayerState *)state {
-    if (!SGAppIsBackgrounded()) [self refresh];
+    if (self.window && !self.hidden && !SGAppIsBackgrounded()) [self refresh];
 }
 
 - (void)refresh {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self refresh]; });
+        return;
+    }
+    if (self.hidden || SGAppIsBackgrounded()) return;
     AVAudioSessionPortDescription *outPort = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIImageSymbolWeightBold];
-    _glyph.image = [UIImage systemImageNamed:symbolForPortType(outPort.portType) withConfiguration:cfg];
-    _label.text = activeQualityString();
-    [_label sizeToFit];
-    self.accessibilityLabel = [NSString stringWithFormat:@"Audio quality: %@. Tap for output route.", _label.text];
-    [self setNeedsLayout];
+    NSString *sym = symbolForPortType(outPort.portType);
+    NSString *text = activeQualityString();
+    BOOL changed = NO;
+    if (![_lastSymbol isEqualToString:sym]) {
+        _lastSymbol = [sym copy];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIImageSymbolWeightBold];
+        _glyph.image = [UIImage systemImageNamed:sym withConfiguration:cfg];
+        changed = YES;
+    }
+    if (![_lastText isEqualToString:text]) {
+        _lastText = [text copy];
+        _label.text = text;
+        CGSize textSize = [_label sizeThatFits:CGSizeMake(240, 19)];
+        _cachedSize = CGSizeMake(8 + 11 + 4 + ceil(textSize.width) + 8, 19);
+        self.accessibilityLabel = [NSString stringWithFormat:@"Audio quality: %@. Tap for output route.", text];
+        changed = YES;
+    }
+    if (changed) [self setNeedsLayout];
 }
 
 - (CGSize)intrinsicPillSize {
-    [_label sizeToFit];
-    return CGSizeMake(8 + 11 + 4 + ceil(_label.bounds.size.width) + 8, 19);
+    if (_cachedSize.width < 1) {
+        CGSize textSize = [_label sizeThatFits:CGSizeMake(240, 19)];
+        _cachedSize = CGSizeMake(8 + 11 + 4 + ceil(textSize.width) + 8, 19);
+    }
+    return _cachedSize;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _glyph.frame = CGRectMake(8, round((self.bounds.size.height - 11) / 2.0), 11, 11);
-    _label.frame = CGRectMake(23, round((self.bounds.size.height - _label.bounds.size.height) / 2.0),
-                              MAX(0, self.bounds.size.width - 31), _label.bounds.size.height);
+    CGRect glyphFrame = CGRectMake(8, round((self.bounds.size.height - 11) / 2.0), 11, 11);
+    if (!CGRectEqualToRect(_glyph.frame, glyphFrame)) _glyph.frame = glyphFrame;
+    CGFloat lh = ceil(_label.font.lineHeight);
+    CGRect labelFrame = CGRectMake(23, round((self.bounds.size.height - lh) / 2.0),
+                                   MAX(0, self.bounds.size.width - 31), lh);
+    if (!CGRectEqualToRect(_label.frame, labelFrame)) _label.frame = labelFrame;
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -352,36 +387,40 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 
 @end
 
-static char kQualityPillKey;
+static char kQualityPillKey, kWatchedBottomStackKey;
 static __weak UIView *sg_durationUnitView;
 static __weak UIView *sg_playerHostView;
 
 static void placeQualityPill(UIView *host, BOOL relayoutStack) {
+    (void)relayoutStack;
     if (!host) return;
     SGRAudioQualityPill *pill = objc_getAssociatedObject(host, &kQualityPillKey);
     BOOL enabled = SGFlag(SGRKeyAudioQualityPill, YES);
     if (!enabled) {
-        if (pill) pill.hidden = YES;
+        if (pill && !pill.hidden) pill.hidden = YES;
         return;
     }
 
     UIView *duration = sg_durationUnitView;
     if (!duration || !duration.window || ![duration isDescendantOfView:host]) return;
 
-    // Ensure the enclosing vertical stack (npv.bottomStackView) has laid out DurationElementUnit
-    // before reading its frame; otherwise initial open reads duration at y=0 above the scrubber.
-    if (relayoutStack) {
-        for (UIView *v = duration.superview; v && v != host; v = v.superview) {
-            if ([v isKindOfClass:UIStackView.class]) {
-                [v layoutIfNeeded];
-                break;
+    // Watch only the specific enclosing UIStackView once instead of hooking UIStackView globally.
+    for (UIView *v = duration.superview; v && v != host; v = v.superview) {
+        if ([v isKindOfClass:UIStackView.class]) {
+            if (!objc_getAssociatedObject(v, &kWatchedBottomStackKey)) {
+                objc_setAssociatedObject(v, &kWatchedBottomStackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                SGRObserveLayout(v, ^(__unused UIView *laid) {
+                    UIView *h = sg_playerHostView;
+                    if (h) placeQualityPill(h, NO);
+                });
             }
+            break;
         }
     }
 
     CGRect scrubRect = [duration convertRect:duration.bounds toView:host];
     if (CGRectIsEmpty(scrubRect) || duration.bounds.size.height < 20.0 || CGRectGetMinY(scrubRect) < host.bounds.size.height * 0.35) {
-        if (pill) pill.hidden = YES;
+        if (pill && !pill.hidden) pill.hidden = YES;
         return;
     }
 
@@ -390,21 +429,22 @@ static void placeQualityPill(UIView *host, BOOL relayoutStack) {
         objc_setAssociatedObject(host, &kQualityPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (pill.superview != host) [host addSubview:pill];
-    pill.hidden = NO;
+    if (pill.hidden) {
+        pill.hidden = NO;
+        [pill refresh];
+    }
 
     CGSize sz = [pill intrinsicPillSize];
     CGFloat x = round((host.bounds.size.width - sz.width) / 2.0);
-    // Dedicated vertical breathing room well below the scrub bar timestamps (0:12 / -5:46),
-    // cleanly separated from both the scrub line and the lowered transport controls below.
     CGFloat y = round(CGRectGetMaxY(scrubRect) + 6.0);
     CGRect frame = CGRectMake(x, y, sz.width, sz.height);
     if (!CGRectEqualToRect(pill.frame, frame)) pill.frame = frame;
 }
 
 static void scheduleQualityPillRelayout(void) {
-    if (sg_playerHostView) placeQualityPill(sg_playerHostView, YES);
+    if (sg_playerHostView) placeQualityPill(sg_playerHostView, NO);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_playerHostView) placeQualityPill(sg_playerHostView, YES);
+        if (sg_playerHostView) placeQualityPill(sg_playerHostView, NO);
     });
 }
 
@@ -424,7 +464,7 @@ static void scheduleQualityPillRelayout(void) {
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_durationUnitView = ((UIViewController *)self).viewIfLoaded;
-    if (sg_playerHostView) placeQualityPill(sg_playerHostView, YES);
+    if (sg_playerHostView) placeQualityPill(sg_playerHostView, NO);
 }
 %end
 
@@ -452,17 +492,6 @@ static void scheduleQualityPillRelayout(void) {
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (host && host.bounds.size.height > 200) {
         sg_playerHostView = host;
-        placeQualityPill(host, YES);
-    }
-}
-%end
-
-%hook UIStackView
-- (void)layoutSubviews {
-    %orig;
-    UIView *host = sg_playerHostView;
-    UIView *duration = sg_durationUnitView;
-    if (host && duration && (UIView *)self != duration && [duration isDescendantOfView:(UIView *)self]) {
         placeQualityPill(host, NO);
     }
 }

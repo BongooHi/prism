@@ -189,14 +189,21 @@ static void playGlyph(UIView *host) {
 @interface SGRPlayerControlsWatcher : NSObject <SGPlayerStateObserver>
 @end
 
-@implementation SGRPlayerControlsWatcher
+@implementation SGRPlayerControlsWatcher {
+    NSUInteger _generation;
+}
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (SGAppIsBackgrounded()) return;
     // The first state can land after the controls laid out, which left the disc for want of one.
     if (!sg_playGlyph) [sg_controlsHost setNeedsLayout];
     refreshPlayGlyph(YES);
     // Spotify raises its spinner a moment after a state says loading, and drops it a moment after.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ refreshPlayGlyph(YES); });
+    NSUInteger gen = ++_generation;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen != self->_generation || SGAppIsBackgrounded() || !sg_playGlyph.window) return;
+        refreshPlayGlyph(YES);
+    });
 }
 
 @end

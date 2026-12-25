@@ -82,9 +82,20 @@ static NSString *overridePathFor(NSString *artistName) {
 }
 
 UIImage *SGCustomArtistHeaderFor(NSString *artistName) {
+    NSString *key = sanitizedArtistKey(artistName);
+    if (key.length) {
+        UIImage *cached = SGCacheReadObject(@"artist.headers", key);
+        if ([cached isKindOfClass:UIImage.class]) return cached;
+    }
     NSString *path = overridePathFor(artistName);
     if (!path || ![NSFileManager.defaultManager fileExistsAtPath:path]) return nil;
-    return [UIImage imageWithContentsOfFile:path];
+    UIImage *img = [UIImage imageWithContentsOfFile:path];
+    if (img && key.length) {
+        CGImageRef cg = img.CGImage;
+        NSUInteger cost = cg ? (NSUInteger)(CGImageGetBytesPerRow(cg) * CGImageGetHeight(cg)) : 1024;
+        SGCacheWriteObject(@"artist.headers", key, img, cost);
+    }
+    return img;
 }
 
 BOOL SGHasCustomArtistHeaderFor(NSString *artistName) {

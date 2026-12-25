@@ -589,7 +589,12 @@ private final class SpicyRippleScroll {
             return false
         }
 
-        if abs(to - scroll) >= 0.05 {
+        let scrollDelta = abs(to - scroll)
+        if !isActive && scrollDelta < 0.05 {
+            return false
+        }
+
+        if scrollDelta >= 0.05 {
             var delay: Double = 0.0
             var step: Double = 0.042 * min(1.35, max(0.45, staggerScale))
             let changed = (targetIndex != target)
@@ -621,6 +626,7 @@ private final class SpicyRippleScroll {
         var anyMoving = false
         let w = CGFloat(2.0 * .pi * 2.1)
         let dtCG = CGFloat(elapsed)
+        let q = exp(-w * dtCG)
 
         for i in 0..<count {
             if rows[i].wait > 0.0 {
@@ -629,7 +635,6 @@ private final class SpicyRippleScroll {
                     rows[i].goal = rows[i].next
                 }
             }
-            let q = exp(-w * dtCG)
             let o = rows[i].p - rows[i].goal
             let k = rows[i].v + w * o
             rows[i].p = (o + k * dtCG) * q + rows[i].goal
@@ -1401,6 +1406,18 @@ private final class SpicyGlyphFragmentView: UIView {
             glowContainerView.isHidden = false
         }
 
+        // Fully swept words need no offscreen CAGradientLayer mask pass.
+        if percent >= 99.95 {
+            if litLabel.layer.mask != nil {
+                litLabel.layer.mask = nil
+            }
+            lastStopLocalX = isRTL ? -12.0 : (bounds.width + 12.0)
+            return
+        }
+        if litLabel.layer.mask == nil {
+            litLabel.layer.mask = maskGradient
+        }
+
         let span = max(2.0, fullWordSpan)
         let bandW = max(2.0, span * 0.20)   // Exact 20% gradient transition band (stop2 - stop1 = 0.20)
         configureMaskFeather(bandW)
@@ -1408,17 +1425,13 @@ private final class SpicyGlyphFragmentView: UIView {
         let w = bounds.width
         let h = bounds.height
         let stop1Local: CGFloat
-        if percent >= 99.95 {
-            stop1Local = isRTL ? -12.0 : (w + 12.0)
+        let stop1Dist = span * CGFloat(percent / 100.0)
+        if isRTL {
+            let rawLocal = (wordOriginGroupX - stop1Dist) - baseFrame.origin.x
+            stop1Local = max(-12.0, min(w + configuredFeather + 12.0, rawLocal))
         } else {
-            let stop1Dist = span * CGFloat(percent / 100.0)
-            if isRTL {
-                let rawLocal = (wordOriginGroupX - stop1Dist) - baseFrame.origin.x
-                stop1Local = max(-12.0, min(w + configuredFeather + 12.0, rawLocal))
-            } else {
-                let rawLocal = (wordOriginGroupX + stop1Dist) - baseFrame.origin.x
-                stop1Local = max(-configuredFeather - 12.0, min(w + 12.0, rawLocal))
-            }
+            let rawLocal = (wordOriginGroupX + stop1Dist) - baseFrame.origin.x
+            stop1Local = max(-configuredFeather - 12.0, min(w + 12.0, rawLocal))
         }
 
         guard abs(stop1Local - lastStopLocalX) > 0.05 || lastStopLocalX.isNaN else { return }
@@ -2468,6 +2481,7 @@ private final class SpicyBreakDotsView: UIView {
 
         var layers: [CALayer] = []
         var quads: [DotSpringQuad] = []
+        let dotShadowPath = UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).cgPath
         for i in 0..<3 {
             let dot = CALayer()
             dot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
@@ -2479,6 +2493,7 @@ private final class SpicyBreakDotsView: UIView {
             dot.shadowOffset = .zero
             dot.shadowOpacity = 0
             dot.shadowRadius = 4
+            dot.shadowPath = dotShadowPath
             groupLayer.addSublayer(dot)
             layers.append(dot)
 
@@ -2786,6 +2801,25 @@ private final class SpicyLoadingIndicatorView: UIView {
     }
 }
 
+// MARK: - Weak CADisplayLink Proxy (prevents retain cycle on dismissed views)
+
+private final class SpicyDisplayLinkProxy: NSObject {
+    weak var target: SGRSpicyLyricsView?
+
+    init(target: SGRSpicyLyricsView) {
+        self.target = target
+        super.init()
+    }
+
+    @objc func onTick(_ link: CADisplayLink) {
+        guard let target else {
+            link.invalidate()
+            return
+        }
+        target.tick(link)
+    }
+}
+
 // MARK: - Main View: SGRSpicyLyricsView
 
 @objc(SGRSpicyLyricsView)
@@ -2804,6 +2838,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private static let autoResumeDelay: TimeInterval = 2.5
 
     private var displayLink: CADisplayLink?
+    private var displayLinkDelayWorkItem: DispatchWorkItem?
+    private var pausedSettleUntil: CFTimeInterval = 0
+    private var wasPausedLastTick = false
     private var currentTrackID: String?
     private var currentDocument: SGSpicyLyricDocument?
     private var docLayout: SpicyDocumentLayout?
@@ -2818,6 +2855,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var layoutGeneration = 0
     private var lastBuiltSize: CGSize = .zero
     private var lastKnownThrottled = false
+    private var lastKnownReduceMotion = UIAccessibility.isReduceMotionEnabled
 
     // Strictly virtualized visible line views (~5–7 mounted in viewport)
     private var mountedLines: [Int: SpicyLineView] = [:]
@@ -2915,6 +2953,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     deinit {
         autoResumeWorkItem?.cancel()
+        displayLinkDelayWorkItem?.cancel()
         displayLink?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
@@ -2935,6 +2974,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             UIApplication.willResignActiveNotification,
             UIApplication.didEnterBackgroundNotification,
             UIApplication.willEnterForegroundNotification,
+            UIAccessibility.reduceMotionStatusDidChangeNotification,
             Notification.Name("spotifyglass.power.throttleDidChange"),
             Notification.Name("spotifyglass.playerTransition"),
             Notification.Name("spotifyglass.playerTransitionEnded"),
@@ -2942,6 +2982,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         for name in lifecycleNames {
             nc.addObserver(self, selector: #selector(handleLifecycleNotification(_:)), name: name, object: nil)
         }
+        nc.addObserver(
+            self,
+            selector: #selector(handlePlayerStateChanged),
+            name: Notification.Name("spotifyglass.spicy.playerStateDidChange"),
+            object: nil
+        )
         nc.addObserver(
             self,
             selector: #selector(handleLyricsStatusChanged),
@@ -2964,11 +3010,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     // MARK: - Effective Standard (Word-by-Word) Check (Manual Setting OR Power Throttling)
 
-    private func isEffectiveStandardMode(throttled: Bool? = nil) -> Bool {
+    private func isEffectiveStandardMode(throttled: Bool? = nil, reduceMotion: Bool? = nil) -> Bool {
         if activeConfig.rendererMode == .standard { return true }
-        let pwr = throttled ?? (hostDelegate?.spicyLyricsIsPowerThrottled() ?? false)
+        let pwr = throttled ?? lastKnownThrottled
         if pwr { return true }
-        if hostDelegate?.spicyLyricsIsReduceMotionEnabled() == true { return true }
+        if reduceMotion ?? lastKnownReduceMotion { return true }
         return false
     }
 
@@ -2977,7 +3023,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     @objc public func syncSiblings() {
         guard isShowingLyrics, let parent = superview else { return }
         for sibling in parent.subviews where sibling !== self {
-            sibling.alpha = 0
+            if sibling.alpha != 0 {
+                sibling.alpha = 0
+            }
         }
     }
 
@@ -3040,7 +3088,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             if fetching {
                 loadingIndicator.isHidden = false
                 setNeedsLayout()
-                loadingIndicator.startAnimating()
+                syncLoadingIndicatorMotion()
                 UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
                     self.loadingIndicator.alpha = 1
                 }
@@ -3101,41 +3149,56 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             loadingIndicator.stopAnimating()
         } else {
             refreshLyricsIfNeeded()
-            if isShowingLoading { loadingIndicator.startAnimating() }
+            syncLoadingIndicatorMotion()
         }
         scheduleDisplayLink()
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        edgeFadeMask.frame = maskContainerView.bounds
-        CATransaction.commit()
+        if !edgeFadeMask.frame.equalTo(maskContainerView.bounds) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            edgeFadeMask.frame = maskContainerView.bounds
+            CATransaction.commit()
+        }
 
-        let loadingBottomInset: CGFloat = bounds.height < 430 ? 10.0 : (max(safeAreaInsets.bottom, 12.0) + 12.0)
-        let loadingMaxW = max(120, bounds.width - 36.0)
-        let loadingFit = loadingIndicator.sizeThatFits(CGSize(width: loadingMaxW, height: 28))
-        let loadingH = ceil(loadingFit.height)
-        loadingIndicator.frame = CGRect(
-            x: 18.0,
-            y: max(8.0, bounds.height - loadingBottomInset - loadingH),
-            width: min(loadingMaxW, ceil(loadingFit.width)),
-            height: loadingH
-        )
+        if !loadingIndicator.isHidden {
+            let loadingBottomInset: CGFloat = bounds.height < 430 ? 10.0 : (max(safeAreaInsets.bottom, 12.0) + 12.0)
+            let loadingMaxW = max(120, bounds.width - 36.0)
+            let loadingFit = loadingIndicator.sizeThatFits(CGSize(width: loadingMaxW, height: 28))
+            let loadingH = ceil(loadingFit.height)
+            let target = CGRect(
+                x: 18.0,
+                y: max(8.0, bounds.height - loadingBottomInset - loadingH),
+                width: min(loadingMaxW, ceil(loadingFit.width)),
+                height: loadingH
+            )
+            if !loadingIndicator.frame.equalTo(target) {
+                loadingIndicator.frame = target
+            }
+        }
 
-        let emptyMaxW = max(140, bounds.width - currentMargin * 2)
-        let emptyFit = emptyStateLabel.sizeThatFits(CGSize(width: emptyMaxW, height: max(40, bounds.height - 40)))
-        let emptyH = ceil(emptyFit.height)
-        emptyStateLabel.frame = CGRect(
-            x: currentMargin,
-            y: round((bounds.height - emptyH) * 0.5),
-            width: emptyMaxW,
-            height: emptyH
-        )
+        if !emptyStateLabel.isHidden {
+            let emptyMaxW = max(140, bounds.width - currentMargin * 2)
+            let emptyFit = emptyStateLabel.sizeThatFits(CGSize(width: emptyMaxW, height: max(40, bounds.height - 40)))
+            let emptyH = ceil(emptyFit.height)
+            let target = CGRect(
+                x: currentMargin,
+                y: round((bounds.height - emptyH) * 0.5),
+                width: emptyMaxW,
+                height: emptyH
+            )
+            if !emptyStateLabel.frame.equalTo(target) {
+                emptyStateLabel.frame = target
+            }
+        }
 
         if let extras = extrasButton, !extras.isHidden {
-            extras.frame = CGRect(x: currentMargin, y: bounds.height - 54, width: 42, height: 42)
+            let target = CGRect(x: currentMargin, y: bounds.height - 54, width: 42, height: 42)
+            if !extras.frame.equalTo(target) {
+                extras.frame = target
+            }
         }
 
         if currentDocument != nil && abs(bounds.width - lastBuiltSize.width) > 1.0 && bounds.width > 80 {
@@ -3151,9 +3214,84 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         return UIApplication.shared.applicationState == .active
     }
 
+    private func shouldTickDisplayLink() -> Bool {
+        guard canRunDisplayLink() else { return false }
+        guard let doc = currentDocument, doc.syncType != .none, docLayout != nil else { return false }
+        let paused = hostDelegate?.spicyLyricsIsPaused() ?? false
+        if !paused { return true }
+        if isAutoScrollAnimating || rippleScroll.isActive || isUserScrolling { return true }
+        if CACurrentMediaTime() < pausedSettleUntil { return true }
+        for lv in mountedLines.values where lv.needsSungSettle {
+            return true
+        }
+        return false
+    }
+
+    private func wakeDisplayLinkIfNeeded() {
+        guard canRunDisplayLink() else {
+            stopDisplayLink()
+            return
+        }
+        if displayLink == nil && shouldTickDisplayLink() {
+            scheduleDisplayLink()
+        }
+    }
+
+    private func stopDisplayLink() {
+        displayLinkDelayWorkItem?.cancel()
+        displayLinkDelayWorkItem = nil
+        displayLink?.invalidate()
+        displayLink = nil
+        lastClockTimestamp = 0
+    }
+
+    private func syncLoadingIndicatorMotion() {
+        let front = window != nil && !(hostDelegate?.spicyLyricsIsAppBackgrounded() ?? false)
+            && UIApplication.shared.applicationState == .active
+        if isShowingLoading && front && !lastKnownThrottled && !lastKnownReduceMotion {
+            loadingIndicator.startAnimating()
+        } else {
+            loadingIndicator.stopAnimating()
+        }
+    }
+
+    @objc private func handlePlayerStateChanged() {
+        guard window != nil, !(hostDelegate?.spicyLyricsIsAppBackgrounded() ?? false) else { return }
+        let paused = hostDelegate?.spicyLyricsIsPaused() ?? false
+        if paused {
+            pausedSettleUntil = CACurrentMediaTime() + 1.1
+        }
+        refreshLyricsIfNeeded()
+        if let doc = currentDocument, doc.syncType != .none, docLayout != nil {
+            if paused {
+                // Snap immediately on seek-while-paused even if the display link was asleep.
+                let rawMs = hostDelegate?.spicyLyricsCurrentPositionMs() ?? -1
+                if rawMs >= 0 && abs(Double(rawMs) - predictedClockMs) > 250.0 {
+                    predictedClockMs = Double(rawMs)
+                    lastReportedRawMs = rawMs
+                    lastClockTimestamp = 0
+                    pausedSettleUntil = CACurrentMediaTime() + 1.1
+                    let standard = isEffectiveStandardMode()
+                    updateBreakProgress(nowMs: predictedClockMs, dt: 1.0 / 60.0, standardMode: standard)
+                    evaluateActiveLines(nowMs: predictedClockMs, initialSnap: false, standardMode: standard)
+                }
+            } else {
+                lastClockTimestamp = 0
+            }
+        }
+        wakeDisplayLinkIfNeeded()
+    }
+
     @objc private func handleLifecycleNotification(_ note: Notification) {
+        lastKnownReduceMotion = hostDelegate?.spicyLyricsIsReduceMotionEnabled() ?? UIAccessibility.isReduceMotionEnabled
         if note.name == UIApplication.didBecomeActiveNotification || note.name == UIApplication.willEnterForegroundNotification {
+            lastKnownThrottled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
+            lastClockTimestamp = 0
             refreshLyricsIfNeeded()
+        } else if note.name == UIApplication.didEnterBackgroundNotification || note.name == UIApplication.willResignActiveNotification {
+            stopDisplayLink()
+            loadingIndicator.stopAnimating()
+            return
         }
         if note.name.rawValue == "spotifyglass.power.throttleDidChange" {
             let nowThrottled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
@@ -3168,6 +3306,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 }
             }
         }
+        syncLoadingIndicatorMotion()
         scheduleDisplayLink()
     }
 
@@ -3186,6 +3325,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             }
         }
         updateStatusOverlay(trackID: tid)
+        wakeDisplayLinkIfNeeded()
     }
 
     @objc private func handleChoreographySettingsChanged() {
@@ -3198,25 +3338,30 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private func scheduleDisplayLink() {
-        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(startDisplayLinkNow), object: nil)
-        displayLink?.invalidate()
-        displayLink = nil
-        guard canRunDisplayLink() else { return }
+        stopDisplayLink()
+        guard shouldTickDisplayLink() else { return }
 
         let transitionEnd = hostDelegate?.spicyLyricsTransitionEndTime() ?? 0
         let wait = transitionEnd - CACurrentMediaTime()
         if wait <= 0 {
             startDisplayLinkNow()
         } else {
-            perform(#selector(startDisplayLinkNow), with: nil, afterDelay: wait + 0.05, inModes: [.common])
+            let item = DispatchWorkItem { [weak self] in
+                self?.startDisplayLinkNow()
+            }
+            displayLinkDelayWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait + 0.05, execute: item)
         }
     }
 
-    @objc private func startDisplayLinkNow() {
-        guard canRunDisplayLink(), displayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+    private func startDisplayLinkNow() {
+        guard shouldTickDisplayLink(), displayLink == nil else { return }
+        lastClockTimestamp = 0
+        let proxy = SpicyDisplayLinkProxy(target: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(SpicyDisplayLinkProxy.onTick(_:)))
         let throttled = hostDelegate?.spicyLyricsIsPowerThrottled() ?? false
         lastKnownThrottled = throttled
+        lastKnownReduceMotion = hostDelegate?.spicyLyricsIsReduceMotionEnabled() ?? UIAccessibility.isReduceMotionEnabled
         link.preferredFrameRateRange = throttled
             ? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
             : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -3343,6 +3488,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                     effectStrength: activeConfig.effectStrength
                 )
             }
+            pausedSettleUntil = CACurrentMediaTime() + 1.1
+            wakeDisplayLinkIfNeeded()
         } else {
             scrollView.contentOffset = .zero
             currentAutoScrollY = 0
@@ -3350,6 +3497,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             scrollSpring.setGoal(0.0, replacePosition: true)
             rippleScroll.clear(at: 0, lineCount: built.lines.count)
             virtualizeVisibleLines(animatedStyle: false, standardMode: true)
+            stopDisplayLink()
         }
     }
 
@@ -3588,12 +3736,15 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
         if let dots = breakDotsView {
             dots.alignRight = slot.alignRight
-            dots.frame = CGRect(
+            let targetFrame = CGRect(
                 x: slot.slotX,
                 y: slot.baseY,
                 width: slot.slotWidth,
                 height: max(1.0, slot.rowHeight)
             )
+            if !dots.frame.equalTo(targetFrame) {
+                dots.frame = targetFrame
+            }
             if dots.superview !== scrollView {
                 scrollView.addSubview(dots)
             }
@@ -3671,8 +3822,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
     }
 
-    @objc private func tick(_ link: CADisplayLink) {
-        guard let delegate = hostDelegate else { return }
+    fileprivate func tick(_ link: CADisplayLink) {
+        guard let delegate = hostDelegate else {
+            stopDisplayLink()
+            return
+        }
 
         let trackID = delegate.spicyLyricsCurrentTrackID()
         if trackID != currentTrackID {
@@ -3681,9 +3835,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             resetDocumentViews()
         }
 
-        if let tid = trackID {
-            let latestDoc = delegate.spicyLyricsDocument(forTrackID: tid)
-            if let latestDoc, latestDoc !== currentDocument {
+        if currentDocument == nil, let tid = trackID {
+            if let latestDoc = delegate.spicyLyricsDocument(forTrackID: tid) {
                 currentDocument = latestDoc
                 if bounds.width > 80 {
                     rebuildDocumentLayout()
@@ -3691,7 +3844,12 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             }
         }
 
-        updateStatusOverlay(trackID: trackID)
+        if currentDocument == nil {
+            updateStatusOverlay(trackID: trackID)
+            stopDisplayLink()
+            return
+        }
+
         guard let doc = currentDocument, let layout = docLayout else { return }
 
         if attributionLabel.isHidden, delegate.spicyLyricsShouldShowAttribution() {
@@ -3702,19 +3860,30 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
         if doc.syncType == .none {
             virtualizeVisibleLines(animatedStyle: false, standardMode: true)
+            stopDisplayLink()
             return
         }
+
+        let paused = delegate.spicyLyricsIsPaused()
+        if paused && !wasPausedLastTick {
+            pausedSettleUntil = CACurrentMediaTime() + 1.1
+        }
+        wasPausedLastTick = paused
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
 
         let nowMs = advanceSmoothedClock(link: link)
         let frameTs = link.targetTimestamp
         let dt = max(1.0 / 240.0, min(1.0 / 20.0, frameTs - link.timestamp))
-        let reduceMotion = delegate.spicyLyricsIsReduceMotionEnabled()
-        let throttled = delegate.spicyLyricsIsPowerThrottled()
-        let standardMode = isEffectiveStandardMode(throttled: throttled)
+        let reduceMotion = lastKnownReduceMotion
+        let throttled = lastKnownThrottled
+        let standardMode = isEffectiveStandardMode(throttled: throttled, reduceMotion: reduceMotion)
 
         let prevScrollY = scrollView.contentOffset.y
         updateBreakProgress(nowMs: nowMs, dt: dt, standardMode: standardMode)
-        evaluateActiveLines(nowMs: nowMs, initialSnap: false, standardMode: standardMode)
+        evaluateActiveLines(nowMs: nowMs, initialSnap: false, standardMode: standardMode, virtualize: false)
         stepAutoScroll(dt: dt, reduceMotion: reduceMotion)
 
         // Step RippleScroll per-row cascade stagger (zero in Standard / Low Power / Reduce Motion / Effect Off)
@@ -3754,22 +3923,38 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 )
             }
         }
+
+        // Suspend the 120 Hz display link cleanly once playback is paused and animations have settled;
+        // wakes immediately via handlePlayerStateChanged / scroll / tap-to-seek.
+        if paused && !shouldTickDisplayLink() {
+            stopDisplayLink()
+        }
     }
 
-    private func evaluateActiveLines(nowMs: Double, initialSnap: Bool, standardMode: Bool) {
+    private func evaluateActiveLines(nowMs: Double, initialSnap: Bool, standardMode: Bool, virtualize: Bool = true) {
         guard let doc = currentDocument, let layout = docLayout, !doc.lines.isEmpty else { return }
         let nowInt = Int(floor(nowMs))
         let openBreak = activeBreakIndex
         let preHidden = activeBreakPreHidden
 
+        // Binary search for the last line with startTimeMs <= nowInt.
+        var lo = 0
+        var hi = doc.lines.count - 1
         var lastStarted = -1
-        while lastStarted + 1 < doc.lines.count && doc.lines[lastStarted + 1].startTimeMs <= nowInt {
-            lastStarted += 1
+        while lo <= hi {
+            let mid = (lo + hi) >> 1
+            if doc.lines[mid].startTimeMs <= nowInt {
+                lastStarted = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
         }
 
         var newlySung: [Int] = []
         if lastStarted >= 0 {
-            for i in 0...lastStarted {
+            let scanStart = max(0, lastStarted - 16)
+            for i in scanStart...lastStarted {
                 let sungEnd = doc.lines[i].sungEndTimeMs
                 if sungEnd > nowInt || (i == lastStarted && openBreak < 0) {
                     newlySung.append(i)
@@ -3855,7 +4040,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             }
         }
 
-        virtualizeVisibleLines(animatedStyle: !bigJump, standardMode: standardMode)
+        if virtualize {
+            virtualizeVisibleLines(animatedStyle: !bigJump, standardMode: standardMode)
+        }
     }
 
     // MARK: - Manual Scroll Yield & Automatic Idle Re-Sync
@@ -3876,7 +4063,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             rippleScroll.clear(at: currentAutoScrollY, lineCount: layout.lines.count)
         }
         isAutoScrollAnimating = true
+        pausedSettleUntil = CACurrentMediaTime() + 1.1
         virtualizeVisibleLines(animatedStyle: true, standardMode: isEffectiveStandardMode())
+        wakeDisplayLinkIfNeeded()
     }
 
     private func scheduleIdleAutoSync() {
@@ -3965,6 +4154,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
                 updateBreakProgress(nowMs: Double(targetMs), dt: 1.0 / 60.0, standardMode: standard)
                 evaluateActiveLines(nowMs: Double(targetMs), initialSnap: false, standardMode: standard)
                 isAutoScrollAnimating = true
+                pausedSettleUntil = CACurrentMediaTime() + 1.1
+                wakeDisplayLinkIfNeeded()
                 return
             }
         }

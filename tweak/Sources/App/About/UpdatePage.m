@@ -219,7 +219,16 @@ static NSArray<SGUpdateRelease *> *releasesToShow(void) {
     [_ticker invalidate];
     _ticker = nil;
     if (SGAppIsBackgrounded()) return;
-    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(readStatus) userInfo:nil repeats:YES];
+    __weak SGUpdatePageController *weakSelf = self;
+    _ticker = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        SGUpdatePageController *strongSelf = weakSelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf readStatus];
+    }];
+    _ticker.tolerance = 0.2;
 }
 
 - (void)startTickerIfVisible {
@@ -233,10 +242,14 @@ static NSArray<SGUpdateRelease *> *releasesToShow(void) {
 
 - (void)readStatus {
     for (UITableViewCell *cell in self.tableView.visibleCells) {
-        SGUpdateRow *row = [self rowAt:[self.tableView indexPathForCell:cell]];
+        NSIndexPath *path = [self.tableView indexPathForCell:cell];
+        if (!path) continue;
+        SGUpdateRow *row = [self rowAt:path];
         UILabel *label = (UILabel *)cell.accessoryView;
         if (!row.value || ![label isKindOfClass:UILabel.class]) continue;
-        label.text = row.value();
+        NSString *next = row.value() ?: @"";
+        if ([label.text ?: @"" isEqualToString:next]) continue;
+        label.text = next;
         [label sizeToFit];
         [cell setNeedsLayout];
     }

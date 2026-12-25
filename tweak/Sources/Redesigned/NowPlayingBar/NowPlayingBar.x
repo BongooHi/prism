@@ -21,7 +21,9 @@ static __weak UIView *sg_appleMiniBar;
 static UIViewPropertyAnimator *sg_barCollapseAnim;
 static BOOL sg_barCollapsed;
 
-BOOL SGRUsesAppleMusicBars(void) {
+static int sg_cachedAppleBars = -1;
+
+static BOOL readAppleMusicBarsFromDefaults(void) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     if ([ud objectForKey:SGRKeyAppleMusicStyle] != nil) {
         return [ud boolForKey:SGRKeyAppleMusicStyle];
@@ -29,9 +31,17 @@ BOOL SGRUsesAppleMusicBars(void) {
     return SGInt(SGRKeyBarStyle, 0) == 0;
 }
 
+BOOL SGRUsesAppleMusicBars(void) {
+    if (sg_cachedAppleBars < 0) {
+        sg_cachedAppleBars = readAppleMusicBarsFromDefaults() ? 1 : 0;
+    }
+    return sg_cachedAppleBars == 1;
+}
+
 static NSURL *highResArtURLForTrack(SPTPlayerTrack *track) {
     NSDictionary *meta = [track respondsToSelector:@selector(metadata)] ? track.metadata : nil;
-    NSString *raw = meta[@"image_large_url"] ?: meta[@"image_url"] ?: meta[@"image_xlarge_url"];
+    // 300px image_url is crisp for a 32-38pt mini bar circle without decoding 640-1000px bitmaps.
+    NSString *raw = meta[@"image_url"] ?: meta[@"image_large_url"] ?: meta[@"image_xlarge_url"];
     if (![raw isKindOfClass:NSString.class] || !raw.length) return nil;
     if ([raw hasPrefix:@"spotify:image:"]) {
         NSString *hash = [raw substringFromIndex:@"spotify:image:".length];
@@ -86,6 +96,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
     UITapGestureRecognizer *_openTap;
     UIPanGestureRecognizer *_swipePan;
     NSString *_lastTrackURI;
+    NSInteger _lastPausedState;
+    NSInteger _lastCompactState;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -209,17 +221,27 @@ static void triggerSpotifyBarOpen(UIView *root) {
     else dispatch_async(dispatch_get_main_queue(), run);
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window && !SGAppIsBackgrounded()) {
+        [self syncFromState:SGPlayerState()];
+    }
+}
+
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (SGAppIsBackgrounded()) return;
     if (NSThread.isMainThread) [self syncFromState:state];
     else dispatch_async(dispatch_get_main_queue(), ^{ [self syncFromState:state]; });
 }
 
 - (void)syncFromState:(SPTPlayerState *)state {
+    if (SGAppIsBackgrounded()) return;
     SPTPlayerTrack *track = state.track;
     NSString *title = track.trackTitle;
     if (title.length) {
-        _titleLabel.text = title;
-        _artistLabel.text = track.artistName ?: @"";
+        if (![_titleLabel.text isEqualToString:title]) _titleLabel.text = title;
+        NSString *artist = track.artistName ?: @"";
+        if (![_artistLabel.text isEqualToString:artist]) _artistLabel.text = artist;
     } else if (!_titleLabel.text.length && self.spotifyBarView) {
         NSMutableArray<NSString *> *texts = [NSMutableArray array];
         SGForEachView(self.spotifyBarView, ^(UIView *v) {
@@ -231,29 +253,38 @@ static void triggerSpotifyBarOpen(UIView *root) {
         if (texts.count > 0) _titleLabel.text = texts[0];
         if (texts.count > 1) _artistLabel.text = texts[1];
     }
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:_compact ? 16 : 18 weight:UIImageSymbolWeightBold];
-    [_playButton setImage:[UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg]
-                 forState:UIControlStateNormal];
-    [_nextButton setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:cfg]
-                 forState:UIControlStateNormal];
+    NSInteger pausedState = state.isPaused ? 1 : 0;
+    NSInteger compactState = _compact ? 1 : 0;
+    if (_lastPausedState != pausedState + 1 || _lastCompactState != compactState + 1) {
+        _lastPausedState = pausedState + 1;
+        _lastCompactState = compactState + 1;
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:_compact ? 16 : 18 weight:UIImageSymbolWeightBold];
+        [_playButton setImage:[UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg]
+                     forState:UIControlStateNormal];
+        [_nextButton setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:cfg]
+                     forState:UIControlStateNormal];
+    }
 
-    // Always prefer high-resolution artwork (never Spotify's blurry 40px bar thumbnail).
-    UIImage *hd = SGRNowPlayingArtwork(NULL, NULL);
-    if (hd) {
+    // Reuse SGRNowPlayingArtwork (already fetched by SGRBridges) to avoid duplicate full-res downloads.
+    NSString *artURI = nil;
+    UIImage *hd = SGRNowPlayingArtwork(&artURI, NULL);
+    if (hd && _artworkView.image != hd) {
         _artworkView.image = hd;
     }
     NSString *uri = SGURIString(track.URI);
     if (uri.length && ![uri isEqualToString:_lastTrackURI]) {
         _lastTrackURI = [uri copy];
-        NSURL *url = highResArtURLForTrack(track);
-        if (url && !SGAppIsBackgrounded()) {
-            __weak typeof(self) weakSelf = self;
-            SGCacheFetchArtwork(url, ^(UIImage *img) {
-                __strong typeof(self) strong = weakSelf;
-                if (strong && img && [strong->_lastTrackURI isEqualToString:uri]) {
-                    strong->_artworkView.image = img;
-                }
-            });
+        if (!(hd && [artURI isEqualToString:uri])) {
+            NSURL *url = highResArtURLForTrack(track);
+            if (url && !SGAppIsBackgrounded()) {
+                __weak typeof(self) weakSelf = self;
+                SGCacheFetchArtwork(url, ^(UIImage *img) {
+                    __strong typeof(self) strong = weakSelf;
+                    if (strong && img && [strong->_lastTrackURI isEqualToString:uri]) {
+                        strong->_artworkView.image = img;
+                    }
+                });
+            }
         }
     }
 }
@@ -677,6 +708,19 @@ UIView *SGRNowPlayingBarHitTest(UIView *fromView, CGPoint point, UIEvent *event)
 
 %ctor {
     if (!SGRedesignedUI()) return;
+    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
+                                                    object:nil
+                                                     queue:nil
+                                                usingBlock:^(__unused NSNotification *note) {
+        sg_cachedAppleBars = readAppleMusicBarsFromDefaults() ? 1 : 0;
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        SGRAppleMiniBar *mini = (SGRAppleMiniBar *)sg_appleMiniBar;
+        if (mini && mini.window) [mini syncFromState:SGPlayerState()];
+    }];
     %init;
     SGRequireClasses(@[
         @"_TtC18NowPlaying_BarImpl36NowPlayingBarContainerViewController",

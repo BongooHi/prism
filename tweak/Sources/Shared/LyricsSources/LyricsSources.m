@@ -71,30 +71,41 @@ static NSString *cacheKeyForRequest(NSURLRequest *request) {
     return lang.length ? [NSString stringWithFormat:@"%@|lang=%@", urlString, lang] : urlString;
 }
 
-static void send(NSURLRequest *request, void (^done)(NSData *body)) {
+static dispatch_queue_t lyricsParseQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.prism.lyrics.parse", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_UTILITY, 0));
+    });
+    return q;
+}
+
+static void sendOffMain(NSURLRequest *request, void (^doneOffMain)(NSData *body)) {
     if (!request) {
-        dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
+        dispatch_async(lyricsParseQueue(), ^{ doneOffMain(nil); });
         return;
     }
     NSString *cacheKey = cacheKeyForRequest(request);
-    if (cacheKey) {
-        NSData *cached = SGCacheReadData(@"lyrics-http", cacheKey, kLyricsDiskCacheTTL);
-        if (cached.length) {
-            dispatch_async(dispatch_get_main_queue(), ^{ done(cached); });
-            return;
+    dispatch_async(lyricsParseQueue(), ^{
+        if (cacheKey) {
+            NSData *cached = SGCacheReadData(@"lyrics-http", cacheKey, kLyricsDiskCacheTTL);
+            if (cached.length) {
+                doneOffMain(cached);
+                return;
+            }
         }
-    }
-    NSURL *url = request.URL;
-    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-        SGLyricsNoteReply(response, error);
-        if (error || status >= 400) {
-            SGLog(@"lyrics: %@ answered %ld, error %@", url.host, (long)status, error);
-        } else if (cacheKey && data.length) {
-            SGCacheWriteData(@"lyrics-http", cacheKey, data);
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(status >= 400 ? nil : data); });
-    }] resume];
+        NSURL *url = request.URL;
+        [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+            SGLyricsNoteReply(response, error);
+            if (error || status >= 400) {
+                SGLog(@"lyrics: %@ answered %ld, error %@", url.host, (long)status, error);
+            } else if (cacheKey && data.length) {
+                SGCacheWriteData(@"lyrics-http", cacheKey, data);
+            }
+            doneOffMain(status >= 400 ? nil : data);
+        }] resume];
+    });
 }
 
 static id sanitizeJSON(id obj) {
@@ -151,15 +162,17 @@ static id jsonIn(NSData *body) {
 }
 
 void SGLyricsGetJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, void (^done)(id root)) {
-    send(requestFor(url, headers), ^(NSData *body) {
-        done(jsonIn(body));
+    sendOffMain(requestFor(url, headers), ^(NSData *body) {
+        id parsed = jsonIn(body);
+        dispatch_async(dispatch_get_main_queue(), ^{ done(parsed); });
     });
 }
 
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text)) {
     NSDictionary *headers = @{@"User-Agent": @"Prism " @SG_VERSION @" (https://github.com/BongooHi/prism)"};
-    send(requestFor(url, headers), ^(NSData *body) {
-        done(body.length ? [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] : nil);
+    sendOffMain(requestFor(url, headers), ^(NSData *body) {
+        NSString *text = body.length ? [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ done(text); });
     });
 }
 
@@ -170,8 +183,9 @@ void SGLyricsPostJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers,
     request.HTTPMethod = @"POST";
     request.HTTPBody = written;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    send(request, ^(NSData *answer) {
-        done(jsonIn(answer));
+    sendOffMain(request, ^(NSData *answer) {
+        id parsed = jsonIn(answer);
+        dispatch_async(dispatch_get_main_queue(), ^{ done(parsed); });
     });
 }
 
@@ -461,9 +475,15 @@ static void finish(SGLyricsWalk *walk) {
     if (lyrics || (everyoneAsked && !failed) || merged.instrumental) {
         [sg_kept setObject:(lyrics ?: NSNull.null) forKey:trackID];
         if (!lyrics) {
-            @synchronized (sg_missing) { [sg_missing addObject:trackID]; }
+            @synchronized (sg_missing) {
+                if (sg_missing.count > 300) [sg_missing removeAllObjects];
+                [sg_missing addObject:trackID];
+            }
             if (walk.order.count > 0 || merged.instrumental) {
-                @synchronized (sg_exhausted) { [sg_exhausted addObject:trackID]; }
+                @synchronized (sg_exhausted) {
+                    if (sg_exhausted.count > 300) [sg_exhausted removeAllObjects];
+                    [sg_exhausted addObject:trackID];
+                }
             }
         } else {
             @synchronized (sg_exhausted) { [sg_exhausted removeObject:trackID]; }
@@ -568,43 +588,51 @@ static void step(SGLyricsWalk *walk) {
         return;
     }
 
-    // 1. Check SQLite cache keyed by (spotify:track:<id>, sourceId)
+    void (^askProvider)(void) = ^{
+        provider.ask(query, ^(SGLyricsResult *fresh) {
+            if (fresh) {
+                ensureSpicyDocument(fresh, query.trackID, provider);
+                if (fresh.spicyDocument) {
+                    NSString *writeTag = [provider.key isEqualToString:@"local"]
+                        ? SGLocalLyricsCacheTagFor(query)
+                        : (SGLyricsTranslationLanguage() ?: @"");
+                    if (![provider.key isEqualToString:@"local"] || writeTag.length > 0) {
+                        [SGSpicyLyricsCache.shared save:fresh.spicyDocument cacheSourceId:provider.key sourceTag:writeTag];
+                    }
+                }
+            }
+            acceptProviderAnswer(walk, provider, fresh, hasNameNow);
+            if (!walk.merged.instrumental) step(walk);
+        });
+    };
+
+    // 1. Check SQLite cache asynchronously so main thread never blocks on disk/SQLite I/O.
     NSString *cacheTag = [provider.key isEqualToString:@"local"]
         ? SGLocalLyricsCacheTagFor(query)
         : (SGLyricsTranslationLanguage() ?: @"");
     BOOL canUseSQLite = ![provider.key isEqualToString:@"local"] || cacheTag.length > 0;
     if (canUseSQLite && query.trackID.length) {
-        SGSpicyLyricDocument *cachedDoc = [SGSpicyLyricsCache.shared loadWithTrackURI:query.trackID
-                                                                             sourceId:provider.key
-                                                                          expectedTag:cacheTag];
-        if (cachedDoc) {
-            SGLyricsResult *cachedRes = SGLyricsResultFromSpicyDocument(cachedDoc);
-            if (cachedRes) {
-                SGLog(@"lyrics: SQLite cache hit for %@ [%@] (%lu lines)",
-                      query.trackID, provider.key, (unsigned long)cachedDoc.lines.count);
-                acceptProviderAnswer(walk, provider, cachedRes, hasNameNow);
-                if (!walk.merged.instrumental) step(walk);
-                return;
+        [SGSpicyLyricsCache.shared loadAsyncWithTrackURI:query.trackID
+                                                sourceId:provider.key
+                                             expectedTag:cacheTag
+                                              completion:^(SGSpicyLyricDocument *cachedDoc) {
+            if (cachedDoc) {
+                SGLyricsResult *cachedRes = SGLyricsResultFromSpicyDocument(cachedDoc);
+                if (cachedRes) {
+                    SGLog(@"lyrics: SQLite cache hit for %@ [%@] (%lu lines)",
+                          query.trackID, provider.key, (unsigned long)cachedDoc.lines.count);
+                    acceptProviderAnswer(walk, provider, cachedRes, hasNameNow);
+                    if (!walk.merged.instrumental) step(walk);
+                    return;
+                }
             }
-        }
+            askProvider();
+        }];
+        return;
     }
 
     // 2. Ask provider & persist parsed syllable timings to SQLite on hit
-    provider.ask(query, ^(SGLyricsResult *fresh) {
-        if (fresh) {
-            ensureSpicyDocument(fresh, query.trackID, provider);
-            if (fresh.spicyDocument) {
-                NSString *writeTag = [provider.key isEqualToString:@"local"]
-                    ? SGLocalLyricsCacheTagFor(query)
-                    : (SGLyricsTranslationLanguage() ?: @"");
-                if (![provider.key isEqualToString:@"local"] || writeTag.length > 0) {
-                    [SGSpicyLyricsCache.shared save:fresh.spicyDocument cacheSourceId:provider.key sourceTag:writeTag];
-                }
-            }
-        }
-        acceptProviderAnswer(walk, provider, fresh, hasNameNow);
-        if (!walk.merged.instrumental) step(walk);
-    });
+    askProvider();
 }
 
 static void startWalk(NSString *trackID, SGLyricsQuery *query) {

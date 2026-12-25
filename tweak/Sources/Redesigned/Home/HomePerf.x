@@ -47,6 +47,18 @@ void SGRHomeProbeEnd(SGRHomeProbe probe, CFTimeInterval began) {
 
 @interface SGRHomeScrollMeter : NSObject
 - (void)watch:(UIScrollView *)list;
+- (void)tick:(CADisplayLink *)link;
+@end
+
+@interface SGRHomePerfLinkProxy : NSObject
+@property (nonatomic, weak) SGRHomeScrollMeter *target;
+@end
+@implementation SGRHomePerfLinkProxy
+- (void)tick:(CADisplayLink *)link {
+    SGRHomeScrollMeter *t = self.target;
+    if (!t) { [link invalidate]; return; }
+    [t tick:link];
+}
 @end
 
 @implementation SGRHomeScrollMeter {
@@ -85,7 +97,9 @@ void SGRHomeProbeEnd(SGRHomeProbe probe, CFTimeInterval began) {
     SGHangSamplerStart(@"home scroll", 0);
     memcpy(_calls, sg_calls, sizeof(_calls));
     memcpy(_time, sg_time, sizeof(_time));
-    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    SGRHomePerfLinkProxy *proxy = [SGRHomePerfLinkProxy new];
+    proxy.target = self;
+    _link = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
     // A link left at its default rate holds the whole app to 60 Hz while it runs (CLAUDE.md).
     if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];

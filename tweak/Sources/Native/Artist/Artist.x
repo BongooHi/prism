@@ -109,13 +109,32 @@ static void closeUpTitle(UIView *header) {
 // the same clip, so the picture ends in a straight line well above the buttons. With the switch on,
 // the photo's lower part dissolves into a blurred copy of itself that reaches the header's bottom
 // and fades out there.
+// Downsample artist photo to <= 96px before Gaussian blur so layoutSubviews never runs a
+// full-resolution GPU/CPU blur on 1000-2000px artwork on the main thread.
 static UIImage *blurred(UIImage *image) {
+    CGImageRef src = image.CGImage;
+    if (!src) return nil;
+    CGFloat w = CGImageGetWidth(src), h = CGImageGetHeight(src);
+    if (w < 1 || h < 1) return nil;
+    CGFloat scale = MIN(1.0, 96.0 / MAX(w, h));
+    CGSize smallSize = CGSizeMake(MAX(1, round(w * scale)), MAX(1, round(h * scale)));
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.scale = 1.0;
+    fmt.opaque = YES;
+    UIImage *thumb = [[[UIGraphicsImageRenderer alloc] initWithSize:smallSize format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+        [image drawInRect:CGRectMake(0, 0, smallSize.width, smallSize.height)];
+    }];
+    if (!thumb.CGImage) return nil;
     static CIContext *context;
-    if (!context) context = [CIContext contextWithOptions:nil];
-    CIImage *input = [CIImage imageWithCGImage:image.CGImage];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+    });
+    CIImage *input = [CIImage imageWithCGImage:thumb.CGImage];
     if (!input) return nil;
-    CIImage *output = [[input imageByClampingToExtent] imageByApplyingGaussianBlurWithSigma:MAX(input.extent.size.width / 18, 6)];
+    CIImage *output = [[input imageByClampingToExtent] imageByApplyingGaussianBlurWithSigma:5.5];
     CGImageRef cg = [context createCGImage:[output imageByCroppingToRect:input.extent] fromRect:input.extent];
+    if (!cg) return nil;
     UIImage *result = [UIImage imageWithCGImage:cg];
     CGImageRelease(cg);
     return result;
@@ -126,10 +145,10 @@ static CAGradientLayer *fadeMask(CALayer *host, NSArray<NSNumber *> *locations) 
     if (!mask) {
         mask = [CAGradientLayer layer];
         mask.colors = @[(id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
+        mask.locations = locations;
         host.mask = mask;
     }
-    mask.locations = locations;
-    mask.frame = host.bounds;
+    if (!CGRectEqualToRect(mask.frame, host.bounds)) mask.frame = host.bounds;
     return mask;
 }
 
@@ -157,10 +176,12 @@ static void applyPhotoFade(UIView *header) {
         objc_setAssociatedObject(header, &backdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (header.subviews.firstObject != backdrop) [header insertSubview:backdrop atIndex:0];
-    if (source.image && objc_getAssociatedObject(header, &sourceKey) != source.image) {
+    // Store pointer identity via NSValue rather than strongly retaining the full-res UIImage forever.
+    NSValue *sourcePtr = source.image ? [NSValue valueWithPointer:(__bridge const void *)source.image] : nil;
+    if (sourcePtr && ![sourcePtr isEqualToValue:objc_getAssociatedObject(header, &sourceKey)]) {
         UIImage *soft = blurred(source.image);
         if (soft) {
-            objc_setAssociatedObject(header, &sourceKey, source.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(header, &sourceKey, sourcePtr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             backdrop.image = soft;
         }
     }
@@ -169,9 +190,12 @@ static void applyPhotoFade(UIView *header) {
     [CATransaction setDisableActions:YES];
     CGRect photo = [artwork convertRect:artwork.bounds toView:header];
     CGFloat side = MAX(CGRectGetWidth(photo), CGRectGetHeight(header.bounds));
-    backdrop.frame = CGRectMake(CGRectGetMidX(photo) - side / 2, 0, side, CGRectGetHeight(header.bounds));
-    backdrop.subviews.firstObject.frame = backdrop.bounds;
-    backdrop.alpha = MIN(1, MAX(0, artwork.alpha));
+    CGRect backdropFrame = CGRectMake(CGRectGetMidX(photo) - side / 2, 0, side, CGRectGetHeight(header.bounds));
+    if (!CGRectEqualToRect(backdrop.frame, backdropFrame)) backdrop.frame = backdropFrame;
+    UIView *shade = backdrop.subviews.firstObject;
+    if (!CGRectEqualToRect(shade.frame, backdrop.bounds)) shade.frame = backdrop.bounds;
+    CGFloat targetAlpha = MIN(1, MAX(0, artwork.alpha));
+    if (fabs(backdrop.alpha - targetAlpha) > 0.005) backdrop.alpha = targetAlpha;
     fadeMask(backdrop.layer, @[@0, @0.7, @1]);
     fadeMask(clip.layer, @[@0, @0.55, @1]);
     [CATransaction commit];
@@ -191,8 +215,11 @@ static void applyPhotoFade(UIView *header) {
 %hook UIStackView
 - (void)layoutSubviews {
     %orig;
+    static Class headerClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ headerClass = NSClassFromString(@"_TtC35CreativeWorkPlatform_ImageHeaderKit15ImageHeaderView"); });
     UIView *header = self.superview;
-    if (![NSStringFromClass(header.class) containsString:@"ImageHeaderKit"]) return;
+    if (!headerClass || ![header isKindOfClass:headerClass]) return;
     applyHeader(header);
     closeUpTitle(header);
 }

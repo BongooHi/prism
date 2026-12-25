@@ -63,16 +63,31 @@ static CGFloat topBarHeight(UITableView *table) {
     return MAX(0, ceil(barMaxY - tableMinY - table.safeAreaInsets.top));
 }
 
+static __weak UIView *sg_cachedTabBar;
+static __weak UIView *sg_cachedNPBar;
+static __weak UIWindow *sg_cachedBarsWindow;
+
 static CGFloat barsHeight(UIView *view) {
     UIWindow *window = view.window;
     if (!window) return 0;
-    __block CGFloat top = window.bounds.size.height;
-    SGForEachView(window, ^(UIView *v) {
-        NSString *name = NSStringFromClass(v.class);
-        BOOL bar = [name containsString:@"NowPlaying_BarPageImpl"] || [name isEqualToString:@"_TtC23NavigationUI_TabBarImpl10TabBarView"];
-        if (!bar || v.hidden || v.alpha == 0 || v.bounds.size.height == 0) return;
+    if (sg_cachedBarsWindow != window || (!sg_cachedTabBar && !sg_cachedNPBar)) {
+        sg_cachedBarsWindow = window;
+        sg_cachedTabBar = nil;
+        sg_cachedNPBar = nil;
+        SGForEachView(window, ^(UIView *v) {
+            NSString *name = NSStringFromClass(v.class);
+            if (!sg_cachedTabBar && [name isEqualToString:@"_TtC23NavigationUI_TabBarImpl10TabBarView"]) {
+                sg_cachedTabBar = v;
+            } else if (!sg_cachedNPBar && [name containsString:@"NowPlaying_BarPageImpl"]) {
+                sg_cachedNPBar = v;
+            }
+        });
+    }
+    CGFloat top = window.bounds.size.height;
+    for (UIView *v in @[sg_cachedTabBar ?: NSNull.null, sg_cachedNPBar ?: NSNull.null]) {
+        if (![v isKindOfClass:UIView.class] || !v.window || v.hidden || v.alpha == 0 || v.bounds.size.height == 0) continue;
         top = MIN(top, SGFrameIn(v, window).origin.y);
-    });
+    }
     return window.bounds.size.height - top;
 }
 

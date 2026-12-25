@@ -244,6 +244,7 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 @implementation SGRQueuePillButton {
     UIImageView *_iconView;
     UILabel *_badgeLabel;
+    NSString *_symbolName;
 }
 
 - (instancetype)initWithSymbol:(NSString *)symbol label:(NSString *)a11y {
@@ -270,22 +271,27 @@ static UIColor *vibrantAccentFromColor(UIColor *color) {
 }
 
 - (void)setSymbol:(NSString *)symbol {
+    if ([_symbolName isEqualToString:symbol]) return;
+    _symbolName = [symbol copy];
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
     _iconView.image = [UIImage systemImageNamed:symbol withConfiguration:cfg];
 }
 
 - (void)setBadgeText:(NSString *)text {
+    if ([_badgeLabel.text ?: @"" isEqualToString:text ?: @""] && _badgeLabel.hidden == (text.length == 0)) return;
     _badgeLabel.text = text;
     _badgeLabel.hidden = text.length == 0;
     [self setNeedsLayout];
 }
 
 - (void)setPillActive:(BOOL)pillActive {
+    if (_pillActive == pillActive) return;
     _pillActive = pillActive;
     [self refreshStyle];
 }
 
 - (void)setActiveTint:(UIColor *)activeTint {
+    if (_activeTint == activeTint || [_activeTint isEqual:activeTint]) return;
     _activeTint = activeTint;
     [self refreshStyle];
 }
@@ -408,7 +414,11 @@ static BOOL ingestFullQueueState(id rawState, BOOL notify, BOOL allowPull) {
 
 static void pullExpandedQueueFromPlayers(void) {
     static BOOL sg_isPulling = NO;
-    if (sg_isPulling) return;
+    static CFTimeInterval sg_lastPullAt = 0;
+    if (sg_isPulling || SGAppIsBackgrounded()) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - sg_lastPullAt < 0.35) return;
+    sg_lastPullAt = now;
     sg_isPulling = YES;
 
     NSMutableArray *players = [NSMutableArray array];
@@ -680,12 +690,19 @@ static SGRQueueObserver *sg_queueObserver;
 
     SGAddPlayerStateObserver(self);
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-    [nc addObserver:self selector:@selector(refreshPills) name:kSleepChangedNotification object:nil];
+    [nc addObserver:self selector:@selector(handleSleepChanged) name:kSleepChangedNotification object:nil];
     [nc addObserver:self selector:@selector(handleFullQueueUpdated) name:kFullQueueUpdatedNotification object:nil];
     [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationWillResignActiveNotification object:nil];
     [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc addObserver:self selector:@selector(updateSleepTicker) name:UIApplicationDidBecomeActiveNotification object:nil];
     [self refreshNow];
     return self;
+}
+
+- (void)handleSleepChanged {
+    [self refreshPills];
+    [self updateSleepTicker];
 }
 
 - (void)dealloc {
@@ -704,13 +721,26 @@ static SGRQueueObserver *sg_queueObserver;
 }
 
 - (void)updateSleepTicker {
-    [_sleepTick invalidate];
-    _sleepTick = nil;
-    if (!self.window || SGAppIsBackgrounded() || !SGRSleepTimerActive()) return;
+    BOOL shouldRun = self.window != nil && !SGAppIsBackgrounded()
+        && UIApplication.sharedApplication.applicationState == UIApplicationStateActive
+        && SGRSleepTimerActive() && !sg_sleepEndOfTrack;
+    if (!shouldRun) {
+        [_sleepTick invalidate];
+        _sleepTick = nil;
+        return;
+    }
+    if (_sleepTick.valid) return;
     __weak typeof(self) weakSelf = self;
     _sleepTick = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *t) {
-        [weakSelf refreshPills];
+        __strong typeof(self) strong = weakSelf;
+        if (!strong || !strong.window || SGAppIsBackgrounded() || !SGRSleepTimerActive()) {
+            [t invalidate];
+            if (strong) strong->_sleepTick = nil;
+            return;
+        }
+        [strong refreshPills];
     }];
+    _sleepTick.tolerance = 0.2;
 }
 
 - (void)layoutSubviews {
@@ -746,7 +776,9 @@ static SGRQueueObserver *sg_queueObserver;
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (SGAppIsBackgrounded()) return;
     dispatch_block_t run = ^{
+        if (!self.window || SGAppIsBackgrounded()) return;
         ingestFullQueueState(state, NO, YES);
         [self syncFromState:state];
     };
@@ -755,10 +787,12 @@ static SGRQueueObserver *sg_queueObserver;
 }
 
 - (void)handleFullQueueUpdated {
+    if (SGAppIsBackgrounded()) return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self handleFullQueueUpdated]; });
         return;
     }
+    if (!self.window) return;
     [self syncFromState:SGPlayerState()];
 }
 
@@ -767,32 +801,35 @@ static SGRQueueObserver *sg_queueObserver;
         dispatch_async(dispatch_get_main_queue(), ^{ [self refreshNow]; });
         return;
     }
+    if (!self.window || SGAppIsBackgrounded()) return;
     pullExpandedQueueFromPlayers();
     [self syncFromState:SGPlayerState()];
 }
 
 - (void)syncFromState:(SPTPlayerState *)state {
-    if (!state) return;
-    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+    if (!state || !self.window || SGAppIsBackgrounded()) return;
     NSString *curURI = state.track ? SGURIString(state.track.URI) : nil;
-    if (art) {
-        NSUInteger gen = ++_paletteGen;
-        __weak typeof(self) weakSelf = self;
-        SGRPaletteRequest req = {0};
-        req.flow = YES;
-        [SGRPalette paletteForImage:art identity:curURI request:req completion:^(SGRPalette *palette) {
-            __strong typeof(self) strong = weakSelf;
-            if (!strong || !palette || strong->_paletteGen != gen) return;
-            strong->_accentColor = vibrantAccentFromColor(palette.flowColors.lastObject ?: palette.edgeColor);
-            [strong refreshPills];
-        }];
-    }
-    _queueSubtitle.text = contextSubtitleForState(state);
-
     BOOL trackChanged = curURI.length && ![curURI isEqualToString:_activeTrackURI];
     if (trackChanged) {
         _activeTrackURI = [curURI copy];
     }
+    if (trackChanged || !_accentColor) {
+        UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+        if (art) {
+            NSUInteger gen = ++_paletteGen;
+            __weak typeof(self) weakSelf = self;
+            SGRPaletteRequest req = {0};
+            req.flow = YES;
+            [SGRPalette paletteForImage:art identity:curURI request:req completion:^(SGRPalette *palette) {
+                __strong typeof(self) strong = weakSelf;
+                if (!strong || !palette || strong->_paletteGen != gen) return;
+                strong->_accentColor = vibrantAccentFromColor(palette.flowColors.lastObject ?: palette.edgeColor);
+                [strong refreshPills];
+            }];
+        }
+    }
+    NSString *subtitle = contextSubtitleForState(state);
+    if (![_queueSubtitle.text ?: @"" isEqualToString:subtitle ?: @""]) _queueSubtitle.text = subtitle;
 
     NSArray<SPTPlayerTrack *> *stateFuture = extractTracksFromCollection([state respondsToSelector:@selector(future)] ? state.future : nil);
     BOOL haveExpanded = curURI.length && [curURI isEqualToString:sg_bestFutureTrackURI] && sg_bestFutureTracks != nil;
@@ -804,8 +841,10 @@ static SGRQueueObserver *sg_queueObserver;
         return;
     }
 
-    _tracks = [source mutableCopy];
-    [_table reloadData];
+    if (!sameTrackList(source, _tracks)) {
+        _tracks = [source mutableCopy];
+        [_table reloadData];
+    }
     [self refreshPills];
 }
 
@@ -825,7 +864,6 @@ static SGRQueueObserver *sg_queueObserver;
     _repeatPill.pillActive = repCtx || repTrk;
     _sleepPill.pillActive = SGRSleepTimerActive();
     [_sleepPill setBadgeText:SGRSleepTimerActive() ? (sg_sleepEndOfTrack ? @"End" : SGRSleepTimerSummary()) : nil];
-    [self updateSleepTicker];
 }
 
 - (void)tapShuffle {
@@ -900,19 +938,18 @@ static SGRQueueObserver *sg_queueObserver;
     cell.durationLabel.text = durationForTrack(track);
 
     NSURL *url = imageURLForTrack(track);
-    NSString *cacheKey = url ? [@"queue.art:" stringByAppendingString:url.absoluteString] : nil;
+    NSString *cacheKey = url.absoluteString;
     cell.representedKey = cacheKey;
     cell.artView.image = nil;
 
-    if (cacheKey && url) {
-        UIImage *cached = SGCacheReadObject(@"queue.art", cacheKey);
+    if (cacheKey.length && url) {
+        UIImage *cached = SGCacheReadObject(@"artwork-img", cacheKey);
         if ([cached isKindOfClass:UIImage.class]) {
             cell.artView.image = cached;
         } else if (!SGAppIsBackgrounded()) {
             __weak SGRQueueTrackCell *weakCell = cell;
             SGCacheFetchArtwork(url, ^(UIImage *img) {
                 if (!img) return;
-                SGCacheWriteObject(@"queue.art", cacheKey, img, 1);
                 if ([weakCell.representedKey isEqualToString:cacheKey]) weakCell.artView.image = img;
             });
         }

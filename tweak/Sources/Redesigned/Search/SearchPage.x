@@ -115,8 +115,8 @@ static void layoutHeader(UIStackView *row) {
     if (row.semanticContentAttribute != UISemanticContentAttributeForceRightToLeft) {
         row.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
         [row setNeedsLayout];
+        [row layoutIfNeeded];
     }
-    [row layoutIfNeeded];
 
     UILabel *title = titleIn(row);
     if (![title.text isEqualToString:text]) {

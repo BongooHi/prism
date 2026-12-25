@@ -103,6 +103,19 @@ SGTimePitch *SGTimePitchCreate(double sampleRate, UInt32 channels, SGTimePitchSo
     return unit;
 }
 
+void SGTimePitchFree(SGTimePitch *unit) {
+    if (!unit) return;
+    if (unit->unit) {
+        AudioUnitUninitialize(unit->unit);
+        AudioComponentInstanceDispose(unit->unit);
+    }
+    for (UInt32 c = 0; c < kSGTimePitchMaxChannels; c++) {
+        free(unit->fifo[c]);
+        free(unit->outputData[c]);
+    }
+    free(unit);
+}
+
 double SGTimePitchSampleRate(const SGTimePitch *unit) {
     return unit->sampleRate;
 }
