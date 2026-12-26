@@ -48,6 +48,13 @@ enum {
     SGMusicStrengthMin = 10, SGMusicStrengthMax = 200,
     SGMusicElementMin = 0, SGMusicElementMax = 200,
     SGStrengthStep = 10,
+    // Subtle, refined out-of-the-box defaults (users can crank up to 200% for heavy rumble).
+    SGMusicMasterDefault = 60,
+    SGMusicBassDefault = 70,
+    SGMusicKicksDefault = 75,
+    SGMusicDrumsDefault = 60,
+    SGMusicMelodyDefault = 50,
+    SGMusicVocalsDefault = 50,
 };
 
 typedef NS_ENUM(NSInteger, SGMusicFollows) {
@@ -92,10 +99,11 @@ void SGMusicHapticsObserveAudio(AudioUnit unit,
                                 const AudioStreamBasicDescription *format,
                                 const char *sourceTag);
 
-// Live Music Haptics diagnostics readout & on-demand CoreHaptics hardware test pulse.
+// Live Music Haptics diagnostics readout, dedicated pushable Diagnostics subpage, & test pulse.
 void SGMusicHapticsSetDiagnosticsVisible(BOOL visible);
 NSString *SGMusicHapticsDiagnosticsText(void);
 BOOL SGMusicHapticsFireTestPulse(NSString * __autoreleasing *errorOut);
+UIViewController *SGMusicHapticsDiagnosticsPage(void);
 
 // A strength key's percentage as a factor, 1 for 100%, kept within its range.
 double SGHapticsStrength(NSString *key);

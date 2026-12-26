@@ -48,6 +48,12 @@ static BOOL sg_pagesConform;
 
 @end
 
+void SGRegisterPageClass(Class cls) {
+    if (!cls) return;
+    Protocol *page = objc_getProtocol("_TtP19Tome_PageAttributes17SPTPageController_") ?: objc_getProtocol("SPTPageController");
+    if (page) class_addProtocol(cls, page);
+}
+
 void SGRegisterPages(void) {
     // Swift's own name for the protocol, which is what the runtime registers it under.
     Protocol *page = objc_getProtocol("_TtP19Tome_PageAttributes17SPTPageController_") ?: objc_getProtocol("SPTPageController");

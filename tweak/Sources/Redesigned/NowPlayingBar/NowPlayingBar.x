@@ -400,9 +400,11 @@ static void triggerSpotifyBarOpen(UIView *root) {
     CGRect b = self.bounds;
     if (b.size.width < 60 || b.size.height < 30) return;
 
-    // Keep the initial UIGlassEffect + capsule UICornerConfiguration untouched across layout passes
-    // so the glass blur never snaps or tears down mid-animation.
-    if (!CGRectEqualToRect(_glassView.frame, b)) _glassView.frame = b;
+    // Keep the initial UIGlassEffect + capsule UICornerConfiguration untouched across layout passes;
+    // _glassView resizes via autoresizingMask during animations to avoid conflicting bounds writes.
+    if (UIView.inheritedAnimationDuration <= 0.0 && !CGRectEqualToRect(_glassView.frame, b)) {
+        _glassView.frame = b;
+    }
 
     CGFloat artSide = _compact ? 32.0 : 38.0;
     CGFloat artX = _compact ? 8.0 : 7.0;
@@ -502,8 +504,8 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
         return;
     }
     [sg_barCollapseAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.42 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.95 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.64 timingParameters:timing];
     [anim addAnimations:^{
         if (!CGAffineTransformIsIdentity(mini.transform)) mini.transform = CGAffineTransformIdentity;
         mini.compact = collapsed;

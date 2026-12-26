@@ -157,6 +157,8 @@ NSString *SGLyricsString(id value);
 
 // Fetch lifecycle status & cache management for UI overlays and Mod Settings.
 extern NSString *const SGLyricsStatusDidChangeNotification;
+extern NSString *const SGLyricsISRCDidLearnNotification;
+NSString *SGLyricsISRCForTrack(NSString *trackID);
 BOOL SGLyricsIsFetchingForTrack(NSString *trackID);
 BOOL SGLyricsDidExhaustForTrack(NSString *trackID);
 void SGLyricsCancelFetchForTrack(NSString *trackID);

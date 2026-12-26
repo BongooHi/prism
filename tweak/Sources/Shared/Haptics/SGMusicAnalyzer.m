@@ -1,14 +1,15 @@
 // Real-time 5-band Accelerate vDSP music analyzer ported from ytkace's YTKACEMultiBandDSP.
-// Zero allocations, zero Obj-C messaging, zero locks; safe on Core Audio's render thread.
+// Zero allocations, zero Obj-C messaging, zero locks; skips disabled bands via `bandMask`
+// and emits continuous updates at ~24 Hz (immediate on transient onsets) to reduce CPU/XPC thermals.
 #import <Accelerate/Accelerate.h>
 #import <math.h>
 #import <string.h>
 #import "SGMusicAnalyzer.h"
 
 static const double kButterworthQ = 0.70710678118654752440;
-static const double kKickCooldownSec = 0.105;   // ~9.5 Hz max kick transient rate
-static const double kDrumCooldownSec = 0.085;   // ~11.7 Hz max snare/percussion rate
-static const double kEmitIntervalSec = 0.020;   // ~50 Hz continuous update cadence
+static const double kKickCooldownSec = 0.115;   // ~8.7 Hz max kick transient rate
+static const double kDrumCooldownSec = 0.095;   // ~10.5 Hz max snare/percussion rate
+static const double kEmitIntervalSec = 0.042;   // ~24 Hz continuous update cadence (cuts XPC overhead >50%)
 
 typedef enum {
     SGBiquadLowPass = 0,
@@ -54,7 +55,6 @@ static void biquadConfigure(SGMusicBiquad *f, SGBiquadType type, double sr, doub
             f->coeffs[2] = ((1.0 - cosW) * 0.5) / a0;
             break;
         case SGBiquadBandPass:
-            // Constant 0 dB peak gain at center frequency fc.
             f->coeffs[0] = alpha / a0;
             f->coeffs[1] = 0.0;
             f->coeffs[2] = -alpha / a0;
@@ -101,12 +101,9 @@ void SGMusicAnalyzerReset(SGMusicAnalyzer *a, double sampleRate, double bassCuto
     a->ticksPerSecond = ticksPerSecond > 0.0 ? ticksPerSecond : 1e9;
 
     biquadConfigure(&a->bassLPF, SGBiquadLowPass, sampleRate, bassCutoffHz, kButterworthQ);
-    // Vocals: primary human & Vocaloid formant region (~550 Hz - 2.2 kHz).
     biquadConfigure(&a->vocalBPF, SGBiquadBandPass, sampleRate, 1150.0, 0.85);
-    // Melody: warm chord body (~200-560 Hz) + bright synth/piano/bell leads (~1.8-5.0 kHz).
     biquadConfigure(&a->melodyLowBPF, SGBiquadBandPass, sampleRate, 360.0, 0.90);
     biquadConfigure(&a->melodyHighBPF, SGBiquadBandPass, sampleRate, 3200.0, 0.90);
-    // Drums & percussion: snares, claps, rimshots, hi-hats (> 2.2 kHz).
     biquadConfigure(&a->drumHPF, SGBiquadHighPass, sampleRate, 2200.0, kButterworthQ);
 }
 
@@ -119,8 +116,14 @@ void SGMusicAnalyzerSetBassCutoff(SGMusicAnalyzer *a, double bassCutoffHz) {
 }
 
 void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t frames, uint64_t hostTime,
-                            SGMusicEmitFrame emit, void *context) {
-    if (!a || !mono || frames == 0 || a->sampleRate <= 0.0) return;
+                            uint32_t bandMask, SGMusicEmitFrame emit, void *context) {
+    if (!a || !mono || frames == 0 || a->sampleRate <= 0.0 || bandMask == 0) return;
+
+    BOOL needBass   = (bandMask & (SGMusicBandBass | SGMusicBandKicks)) != 0;
+    BOOL needKicks  = (bandMask & SGMusicBandKicks) != 0;
+    BOOL needVocals = (bandMask & SGMusicBandVocals) != 0;
+    BOOL needMelody = (bandMask & SGMusicBandMelody) != 0;
+    BOOL needDrums  = (bandMask & SGMusicBandDrums) != 0;
 
     float cleanChunk[SGMusicDSPChunkFrames];
     double monoDouble[SGMusicDSPChunkFrames];
@@ -144,11 +147,13 @@ void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t fram
         }
         vDSP_vspdp(cleanChunk, 1, monoDouble, 1, n);
 
-        bassSumSq += biquadProcessSumSq(&a->bassLPF, monoDouble, n, inScratch, outScratch);
-        vocalSumSq += biquadProcessSumSq(&a->vocalBPF, monoDouble, n, inScratch, outScratch);
-        melodyLowSumSq += biquadProcessSumSq(&a->melodyLowBPF, monoDouble, n, inScratch, outScratch);
-        melodyHighSumSq += biquadProcessSumSq(&a->melodyHighBPF, monoDouble, n, inScratch, outScratch);
-        drumSumSq += biquadProcessSumSq(&a->drumHPF, monoDouble, n, inScratch, outScratch);
+        if (needBass)   bassSumSq += biquadProcessSumSq(&a->bassLPF, monoDouble, n, inScratch, outScratch);
+        if (needVocals) vocalSumSq += biquadProcessSumSq(&a->vocalBPF, monoDouble, n, inScratch, outScratch);
+        if (needMelody) {
+            melodyLowSumSq += biquadProcessSumSq(&a->melodyLowBPF, monoDouble, n, inScratch, outScratch);
+            melodyHighSumSq += biquadProcessSumSq(&a->melodyHighBPF, monoDouble, n, inScratch, outScratch);
+        }
+        if (needDrums)  drumSumSq += biquadProcessSumSq(&a->drumHPF, monoDouble, n, inScratch, outScratch);
 
         processed += n;
     }
@@ -156,82 +161,99 @@ void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t fram
     double invFrames = 1.0 / (double)processed;
     float dt = (float)((double)processed / a->sampleRate);
 
-    float bassRMS = sqrtf((float)(bassSumSq * invFrames));
-    float vocalRMS = sqrtf((float)(vocalSumSq * invFrames));
-    float melodyRMS = sqrtf((float)((melodyLowSumSq * 0.55 + melodyHighSumSq * 1.45) * invFrames));
-    float drumRMS = sqrtf((float)(drumSumSq * invFrames));
+    // 1. Bass & 2. Kicks
+    if (needBass) {
+        float bassRMS = sqrtf((float)(bassSumSq * invFrames));
+        if (bandMask & SGMusicBandBass) {
+            float bassTarget = 0.0f;
+            if (bassRMS > 0.008f) {
+                float norm = clampf((bassRMS - 0.008f) / 0.25f, 0.0f, 1.0f);
+                bassTarget = powf(norm, 0.80f);
+            }
+            float bassAlpha = 1.0f - expf(-dt / (bassTarget > a->bassEnv ? 0.016f : 0.115f));
+            a->bassEnv += bassAlpha * (bassTarget - a->bassEnv);
+            if (a->bassEnv < 0.003f) a->bassEnv = 0.0f;
+        } else {
+            a->bassEnv = 0.0f;
+        }
 
-    // 1. Bass continuous envelope (14 ms attack / 110 ms release).
-    float bassTarget = 0.0f;
-    if (bassRMS > 0.006f) {
-        float norm = clampf((bassRMS - 0.006f) / 0.22f, 0.0f, 1.0f);
-        bassTarget = powf(norm, 0.68f);
-    }
-    float bassAlpha = 1.0f - expf(-dt / (bassTarget > a->bassEnv ? 0.014f : 0.110f));
-    a->bassEnv += bassAlpha * (bassTarget - a->bassEnv);
-    if (a->bassEnv < 0.002f) a->bassEnv = 0.0f;
-
-    // 2. Kicks transient onset detector on bass band.
-    float prevBassBase = a->slowBassBaseline;
-    a->slowBassBaseline += (1.0f - expf(-dt / 0.180f)) * (bassRMS - a->slowBassBaseline);
-    float bassDelta = bassRMS - prevBassBase;
-    float bassRatio = bassRMS / (prevBassBase + 0.010f);
-    uint64_t kickCooldownTicks = (uint64_t)(kKickCooldownSec * a->ticksPerSecond);
-    BOOL kickReady = (a->lastKickTicks == 0) ||
-                     (hostTime >= a->lastKickTicks && (hostTime - a->lastKickTicks) >= kickCooldownTicks);
-    float kickHit = 0.0f;
-    if (bassRMS > 0.028f && bassDelta > 0.022f && bassRatio > 1.42f && kickReady) {
-        a->lastKickTicks = hostTime;
-        kickHit = clampf(0.30f + bassDelta * 4.5f, 0.25f, 1.0f);
-        if (kickHit > a->pendingKick) a->pendingKick = kickHit;
-    }
-
-    // 3. Vocals expressive envelope (24 ms attack / 140 ms release).
-    float vocalTarget = 0.0f;
-    if (vocalRMS > 0.0045f) {
-        float norm = clampf((vocalRMS - 0.0045f) / 0.13f, 0.0f, 1.0f);
-        vocalTarget = powf(norm, 0.65f);
-    }
-    float vocalAlpha = 1.0f - expf(-dt / (vocalTarget > a->vocalEnv ? 0.024f : 0.140f));
-    a->vocalEnv += vocalAlpha * (vocalTarget - a->vocalEnv);
-    if (a->vocalEnv < 0.002f) a->vocalEnv = 0.0f;
-
-    // 4. Melody note-tracking envelope (12 ms attack / 125 ms release).
-    float melodyTarget = 0.0f;
-    if (melodyRMS > 0.004f) {
-        float norm = clampf((melodyRMS - 0.004f) / 0.12f, 0.0f, 1.0f);
-        melodyTarget = powf(norm, 0.65f);
-    }
-    float melodyAlpha = 1.0f - expf(-dt / (melodyTarget > a->melodyEnv ? 0.012f : 0.125f));
-    a->melodyEnv += melodyAlpha * (melodyTarget - a->melodyEnv);
-    if (a->melodyEnv < 0.002f) a->melodyEnv = 0.0f;
-
-    // 5. Drums & Percussion (snare/clap/hi-hat percussive onset + short groove body).
-    float prevDrumBase = a->slowDrumBaseline;
-    a->slowDrumBaseline += (1.0f - expf(-dt / 0.140f)) * (drumRMS - a->slowDrumBaseline);
-    float drumDelta = drumRMS - prevDrumBase;
-    float drumRatio = drumRMS / (prevDrumBase + 0.006f);
-
-    float drumBodyTarget = 0.0f;
-    if (drumDelta > 0.003f) {
-        float norm = clampf((drumDelta - 0.003f) / 0.055f, 0.0f, 1.0f);
-        drumBodyTarget = powf(norm, 0.72f);
-    }
-    float drumBodyAlpha = 1.0f - expf(-dt / (drumBodyTarget > a->drumBodyEnv ? 0.008f : 0.055f));
-    a->drumBodyEnv += drumBodyAlpha * (drumBodyTarget - a->drumBodyEnv);
-    if (a->drumBodyEnv < 0.002f) a->drumBodyEnv = 0.0f;
-
-    uint64_t drumCooldownTicks = (uint64_t)(kDrumCooldownSec * a->ticksPerSecond);
-    BOOL drumReady = (a->lastDrumTicks == 0) ||
-                     (hostTime >= a->lastDrumTicks && (hostTime - a->lastDrumTicks) >= drumCooldownTicks);
-    float drumHit = 0.0f;
-    if (drumRMS > 0.012f && drumDelta > 0.008f && drumRatio > 1.45f && drumReady) {
-        a->lastDrumTicks = hostTime;
-        drumHit = clampf(0.24f + drumDelta * 8.5f, 0.22f, 1.0f);
-        if (drumHit > a->pendingDrum) a->pendingDrum = drumHit;
+        if (needKicks) {
+            float prevBassBase = a->slowBassBaseline;
+            a->slowBassBaseline += (1.0f - expf(-dt / 0.180f)) * (bassRMS - a->slowBassBaseline);
+            float bassDelta = bassRMS - prevBassBase;
+            float bassRatio = bassRMS / (prevBassBase + 0.012f);
+            uint64_t kickCooldownTicks = (uint64_t)(kKickCooldownSec * a->ticksPerSecond);
+            BOOL kickReady = (a->lastKickTicks == 0) ||
+                             (hostTime >= a->lastKickTicks && (hostTime - a->lastKickTicks) >= kickCooldownTicks);
+            if (bassRMS > 0.032f && bassDelta > 0.025f && bassRatio > 1.45f && kickReady) {
+                a->lastKickTicks = hostTime;
+                float kickHit = clampf(0.20f + bassDelta * 3.8f, 0.15f, 1.0f);
+                if (kickHit > a->pendingKick) a->pendingKick = kickHit;
+            }
+        }
+    } else {
+        a->bassEnv = 0.0f;
     }
 
-    // Emit at ~50 Hz or immediately on any transient onset so kicks/drums never lag.
+    // 3. Vocals
+    if (needVocals) {
+        float vocalRMS = sqrtf((float)(vocalSumSq * invFrames));
+        float vocalTarget = 0.0f;
+        if (vocalRMS > 0.006f) {
+            float norm = clampf((vocalRMS - 0.006f) / 0.15f, 0.0f, 1.0f);
+            vocalTarget = powf(norm, 0.78f);
+        }
+        float vocalAlpha = 1.0f - expf(-dt / (vocalTarget > a->vocalEnv ? 0.026f : 0.140f));
+        a->vocalEnv += vocalAlpha * (vocalTarget - a->vocalEnv);
+        if (a->vocalEnv < 0.003f) a->vocalEnv = 0.0f;
+    } else {
+        a->vocalEnv = 0.0f;
+    }
+
+    // 4. Melody
+    if (needMelody) {
+        float melodyRMS = sqrtf((float)((melodyLowSumSq * 0.55 + melodyHighSumSq * 1.45) * invFrames));
+        float melodyTarget = 0.0f;
+        if (melodyRMS > 0.0055f) {
+            float norm = clampf((melodyRMS - 0.0055f) / 0.14f, 0.0f, 1.0f);
+            melodyTarget = powf(norm, 0.78f);
+        }
+        float melodyAlpha = 1.0f - expf(-dt / (melodyTarget > a->melodyEnv ? 0.015f : 0.125f));
+        a->melodyEnv += melodyAlpha * (melodyTarget - a->melodyEnv);
+        if (a->melodyEnv < 0.003f) a->melodyEnv = 0.0f;
+    } else {
+        a->melodyEnv = 0.0f;
+    }
+
+    // 5. Drums & Percussion
+    if (needDrums) {
+        float drumRMS = sqrtf((float)(drumSumSq * invFrames));
+        float prevDrumBase = a->slowDrumBaseline;
+        a->slowDrumBaseline += (1.0f - expf(-dt / 0.140f)) * (drumRMS - a->slowDrumBaseline);
+        float drumDelta = drumRMS - prevDrumBase;
+        float drumRatio = drumRMS / (prevDrumBase + 0.007f);
+
+        float drumBodyTarget = 0.0f;
+        if (drumDelta > 0.004f) {
+            float norm = clampf((drumDelta - 0.004f) / 0.065f, 0.0f, 1.0f);
+            drumBodyTarget = powf(norm, 0.80f);
+        }
+        float drumBodyAlpha = 1.0f - expf(-dt / (drumBodyTarget > a->drumBodyEnv ? 0.010f : 0.060f));
+        a->drumBodyEnv += drumBodyAlpha * (drumBodyTarget - a->drumBodyEnv);
+        if (a->drumBodyEnv < 0.003f) a->drumBodyEnv = 0.0f;
+
+        uint64_t drumCooldownTicks = (uint64_t)(kDrumCooldownSec * a->ticksPerSecond);
+        BOOL drumReady = (a->lastDrumTicks == 0) ||
+                         (hostTime >= a->lastDrumTicks && (hostTime - a->lastDrumTicks) >= drumCooldownTicks);
+        if (drumRMS > 0.015f && drumDelta > 0.010f && drumRatio > 1.48f && drumReady) {
+            a->lastDrumTicks = hostTime;
+            float drumHit = clampf(0.18f + drumDelta * 6.8f, 0.14f, 1.0f);
+            if (drumHit > a->pendingDrum) a->pendingDrum = drumHit;
+        }
+    } else {
+        a->drumBodyEnv = 0.0f;
+    }
+
     uint64_t emitIntervalTicks = (uint64_t)(kEmitIntervalSec * a->ticksPerSecond);
     BOOL hasTransient = (a->pendingKick > 0.0f || a->pendingDrum > 0.0f);
     BOOL intervalDue = (a->lastEmitTicks == 0) ||

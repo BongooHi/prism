@@ -38,6 +38,7 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 - (void)syncWithSources:(NSArray<UIView *> *)sources items:(NSArray<UITabBarItem *> *)items selectedIndex:(NSUInteger)selectedIndex;
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated;
 - (void)updateBottomBackdropForCollapsed:(BOOL)collapsed;
+- (BOOL)isMorphAnimating;
 - (CGRect)compactCenterSlot;
 - (CGFloat)expandedHorizontalInset;
 @end
@@ -347,7 +348,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     if (backdropCls && [layer isKindOfClass:backdropCls] && [filterCls respondsToSelector:filterSel]) {
         id blur = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, filterSel, @"gaussianBlur");
         if (blur) {
-            [blur setValue:@32.0 forKey:@"inputRadius"];
+            [blur setValue:@20.0 forKey:@"inputRadius"];
             [blur setValue:@YES forKey:@"inputNormalizeEdges"];
             layer.filters = @[blur];
         }
@@ -638,12 +639,13 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     }
 
     [self refreshCircleIcons];
-    if (structureChanged || CGRectIsNull(_cachedPlatterRect)) {
+    BOOL animating = _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
+    if (!animating && (structureChanged || CGRectIsNull(_cachedPlatterRect))) {
         [self applyLayoutForCollapsed:_scrollCollapsed];
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strong = weakSelf;
-            if (strong && (!strong->_morphAnim || strong->_morphAnim.state != UIViewAnimatingStateActive)) {
+            if (strong && !strong->_inMorphAnim && (!strong->_morphAnim || strong->_morphAnim.state != UIViewAnimatingStateActive)) {
                 [strong applyLayoutForCollapsed:strong->_scrollCollapsed];
             }
         });
@@ -758,43 +760,56 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
 
 #pragma mark - Layout & scroll collapse
 
+- (BOOL)isMorphAnimating {
+    return _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
+}
+
 - (void)updateBottomBackdropForCollapsed:(BOOL)collapsed {
     CGRect b = self.bounds;
     if (b.size.width < 1 || b.size.height < 1) return;
 
-    // Extend the clear color-neutral progressive blur generously upward (~168pt from the bottom)
-    // so scrolling artwork and text begin softening well above the expanded mini player.
+    // Keep _bottomBlur at ONE constant resting height so its CABackdropLayer bounds and
+    // _bottomBlurMask NEVER resize or flash mid-transition; collapse/expand glides via transform.
     static const CGFloat kMinBackdropH = 168.0;
     static const CGFloat kMiniFeatherTop = 52.0;
 
     CGFloat minTop = floor(b.size.height - kMinBackdropH);
-    CGRect miniRect = SGRNowPlayingCardFrameIn(self, NULL);
-    BOOL hasMini = !CGRectIsNull(miniRect) && miniRect.size.height > 10.0;
-    if (!collapsed && hasMini && miniRect.origin.y < 0.0) {
-        _restingBackdropTop = MIN(minTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
-    } else if (!hasMini) {
-        _restingBackdropTop = minTop;
-    } else {
-        _restingBackdropTop = MIN(_restingBackdropTop, minTop);
-    }
+    BOOL animating = [self isMorphAnimating];
+    if (!animating) {
+        CGRect miniRect = SGRNowPlayingCardFrameIn(self, NULL);
+        BOOL hasMini = !CGRectIsNull(miniRect) && miniRect.size.height > 10.0;
+        if (!collapsed && hasMini && miniRect.origin.y < 0.0) {
+            _restingBackdropTop = MIN(minTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
+        } else if (!hasMini) {
+            _restingBackdropTop = minTop;
+        } else {
+            _restingBackdropTop = MIN(_restingBackdropTop, minTop);
+        }
 
-    CGFloat topY = collapsed ? floor(b.size.height - 132.0) : MIN(minTop, _restingBackdropTop);
-    CGFloat blurH = MAX(1.0, b.size.height - topY);
+        CGFloat restTopY = MIN(minTop, _restingBackdropTop);
+        CGFloat restH = MAX(1.0, b.size.height - restTopY);
+        CGRect restBounds = CGRectMake(0, 0, b.size.width, restH);
+        CGPoint restCenter = CGPointMake(b.size.width / 2.0, restTopY + restH / 2.0);
+        if (!CGRectEqualToRect(_bottomBlur.bounds, restBounds)) _bottomBlur.bounds = restBounds;
+        if (!CGPointEqualToPoint(_bottomBlur.center, restCenter)) _bottomBlur.center = restCenter;
 
-    CGRect blurFrame = CGRectMake(0, topY, b.size.width, blurH);
-    _bottomBlur.hidden = NO;
-    _bottomBlur.alpha = 1.0;
-    if (!CGRectEqualToRect(_bottomBlur.frame, blurFrame)) _bottomBlur.frame = blurFrame;
-
-    CGRect blurBounds = _bottomBlur.bounds;
-    if (blurBounds.size.width >= 1 && blurBounds.size.height >= 1) {
         if (_bottomBlur.layer.mask != _bottomBlurMask) _bottomBlur.layer.mask = _bottomBlurMask;
-        if (!CGRectEqualToRect(_bottomBlurMask.frame, blurBounds)) {
+        if (!CGRectEqualToRect(_bottomBlurMask.frame, restBounds)) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
-            _bottomBlurMask.frame = blurBounds;
+            _bottomBlurMask.frame = restBounds;
             [CATransaction commit];
         }
+    }
+
+    _bottomBlur.hidden = NO;
+    _bottomBlur.alpha = 1.0;
+    CGFloat restTopY = MIN(minTop, _restingBackdropTop);
+    CGFloat collapsedTopY = floor(b.size.height - 132.0);
+    CGFloat shiftY = MAX(0.0, collapsedTopY - restTopY);
+    CGAffineTransform targetTx = collapsed ? CGAffineTransformMakeTranslation(0.0, shiftY) : CGAffineTransformIdentity;
+    if (!CGAffineTransformEqualToTransform(_bottomBlur.transform, targetTx)) {
+        _bottomBlur.transform = targetTx;
     }
 }
 
@@ -805,6 +820,23 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
             if (v.alpha < 1.0) v.alpha = 1.0;
         }
     });
+}
+
+- (CGRect)expandedLeftPillRect {
+    CGRect platter = [self resolvedPlatterRect];
+    CGFloat w = self.bounds.size.width;
+    CGFloat expSide = platter.size.height;
+    CGFloat expY = platter.origin.y;
+    CGFloat expMargin = (platter.origin.x >= 10.0 && platter.origin.x <= 34.0) ? round(platter.origin.x) : kAppleFallbackMargin;
+    CGFloat pillW = platter.size.width;
+    if (pillW < 100.0 || pillW > w - 80.0) {
+        NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
+        CGFloat targetBarW = (leftCount <= 2)
+            ? MIN(w - 96.0, MAX(224.0, round(w * 0.59)))
+            : MIN(w - 92.0, leftCount * 82.0 + 72.0);
+        pillW = MAX(140.0, targetBarW - expMargin * 2.0);
+    }
+    return CGRectMake(expMargin, expY, pillW, expSide);
 }
 
 - (void)applyGeometryForCollapsed:(BOOL)collapsed {
@@ -825,45 +857,49 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         _leftTabBar.bounds = leftBarBounds;
     }
 
-    CGRect platter = [self resolvedPlatterRect];
-    CGFloat expSide = platter.size.height;
-    CGFloat expY = platter.origin.y;
-    CGFloat expMargin = (platter.origin.x >= 10.0 && platter.origin.x <= 34.0) ? round(platter.origin.x) : kAppleFallbackMargin;
+    CGRect expandedPill = [self expandedLeftPillRect];
+    CGFloat expSide = expandedPill.size.height;
+    CGFloat expY = expandedPill.origin.y;
+    CGFloat expMargin = expandedPill.origin.x;
     CGFloat cmpY = round(expY + (expSide - kAppleCompactH) / 2.0);
 
-    // Keep _leftTabBar resting cleanly at its expanded center without shifting its system UIGlassEffect
-    // platter mid-morph (avoids WindowServer backdrop re-sampling overhead on every 120Hz frame).
     CGPoint leftBarCenter = CGPointMake(targetBarW / 2.0, h / 2.0);
     if (!CGPointEqualToPoint(_leftTabBar.center, leftBarCenter)) {
         _leftTabBar.center = leftBarCenter;
     }
 
-    BOOL animating = _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
+    BOOL animating = [self isMorphAnimating];
     if (!collapsed && !animating && leftBoundsChanged) {
         [_leftTabBar setNeedsLayout];
         [_leftTabBar layoutIfNeeded];
     }
 
-    // 2) Compact left interactive native iOS 26 Liquid Glass circle.
-    // Never call SGShapeGlass or recreate UIGlassEffect during layout/morph — capsuleConfiguration
-    // stays intact from initWithFrame: and scales smoothly with the glass view's bounds.
+    // 2) Single persistent morphing left Liquid Glass capsule (_compactLeftCircle / _compactLeftGlass).
+    // Animates smoothly between expandedPill (~240x62) and compactFrame (48x48); _compactLeftGlass
+    // resizes solely via autoresizingMask so UIGlassEffect + capsuleConfiguration never flicker or snap.
     if (!CGAffineTransformIsIdentity(_compactLeftCircle.transform)) _compactLeftCircle.transform = CGAffineTransformIdentity;
-    CGRect compactFrame = CGRectMake(kAppleCompactMargin, cmpY, kAppleCompactH, kAppleCompactH);
-    if (!CGRectEqualToRect(_compactLeftCircle.frame, compactFrame)) _compactLeftCircle.frame = compactFrame;
-    if (!CGRectEqualToRect(_compactLeftGlass.frame, _compactLeftCircle.bounds)) {
-        _compactLeftGlass.frame = _compactLeftCircle.bounds;
+    CGRect leftTargetFrame = collapsed
+        ? CGRectMake(kAppleCompactMargin, cmpY, kAppleCompactH, kAppleCompactH)
+        : expandedPill;
+    if (!CGRectEqualToRect(_compactLeftCircle.frame, leftTargetFrame)) {
+        _compactLeftCircle.frame = leftTargetFrame;
     }
-    CGRect compactIconFrame = CGRectMake(round((kAppleCompactH - 22.0) / 2.0), round((kAppleCompactH - 22.0) / 2.0), 22.0, 22.0);
-    if (!CGRectEqualToRect(_compactLeftIcon.frame, compactIconFrame)) _compactLeftIcon.frame = compactIconFrame;
+    CGFloat leftIconSide = collapsed ? 22.0 : 25.0;
+    CGRect leftIconBounds = CGRectMake(0, 0, leftIconSide, leftIconSide);
+    if (!CGRectEqualToRect(_compactLeftIcon.bounds, leftIconBounds)) _compactLeftIcon.bounds = leftIconBounds;
+    CGPoint leftIconCenter = collapsed
+        ? CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0)
+        : CGPointMake(MIN(leftTargetFrame.size.width * 0.25, 56.0), leftTargetFrame.size.height / 2.0);
+    if (!CGPointEqualToPoint(_compactLeftIcon.center, leftIconCenter)) _compactLeftIcon.center = leftIconCenter;
 
     // 3) Detached right interactive native iOS 26 Liquid Glass circle (Your Library).
+    // _rightGlass resizes solely via autoresizingMask (zero conflicting manual frame writes mid-animation).
     CGFloat rightSide = collapsed ? kAppleCompactH : expSide;
     CGFloat rightMargin = collapsed ? kAppleCompactMargin : expMargin;
     CGFloat rightY = collapsed ? cmpY : expY;
     if (!CGAffineTransformIsIdentity(_rightCircle.transform)) _rightCircle.transform = CGAffineTransformIdentity;
     CGRect rightFrame = CGRectMake(w - rightMargin - rightSide, rightY, rightSide, rightSide);
     if (!CGRectEqualToRect(_rightCircle.frame, rightFrame)) _rightCircle.frame = rightFrame;
-    if (!CGRectEqualToRect(_rightGlass.frame, _rightCircle.bounds)) _rightGlass.frame = _rightCircle.bounds;
     CGFloat iconSide = collapsed ? 22.0 : 25.0;
     CGRect iconBounds = CGRectMake(0, 0, iconSide, iconSide);
     if (!CGRectEqualToRect(_rightIcon.bounds, iconBounds)) _rightIcon.bounds = iconBounds;
@@ -900,21 +936,21 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
 
 - (void)applyLayoutForCollapsed:(BOOL)collapsed {
     [self applyGeometryForCollapsed:collapsed];
-    BOOL animating = _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
-    if (!animating) {
+    if (![self isMorphAnimating]) {
         [self applyRestingVisibilityForCollapsed:collapsed];
     }
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (_inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive)) return;
+    if ([self isMorphAnimating]) return;
     [self applyLayoutForCollapsed:_scrollCollapsed];
 }
 
-// Single gentle, interruptible spring driving frame transitions while ensuring only ONE left
-// UIGlassEffect view is ever unhidden at a time (never compositing two live glass views together,
-// never tearing down UIGlassEffect or snapping cornerConfiguration mid-animation).
+// Smooth, unhurried, fully interruptible critically-damped spring (0.64s, damping 0.95) driving
+// one persistent left Liquid Glass capsule (_compactLeftCircle) between the expanded platter rect
+// and the 48pt compact circle, handing off cleanly to _leftTabBar only at resting expanded completion.
+// Zero double-glass overlap, zero mask resizing, zero mid-flight .hidden snaps.
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
 
@@ -935,29 +971,35 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         if (_animTargetContracted == collapsed) return;
         _animTargetContracted = collapsed;
         _scrollCollapsed = collapsed;
-        [UIView performWithoutAnimation:^{
-            [self applyRestingVisibilityForCollapsed:collapsed];
-        }];
+        // _compactLeftCircle is already the sole animating left view in both directions — reverse
+        // cleanly in-place with zero .hidden swaps or glass flashes.
         [_morphAnim pauseAnimation];
         _morphAnim.reversed = !_morphAnim.reversed;
-        UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
-        [_morphAnim continueAnimationWithTimingParameters:revTiming durationFactor:0.80];
+        UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.95 initialVelocity:CGVectorMake(0, 0)];
+        [_morphAnim continueAnimationWithTimingParameters:revTiming durationFactor:0.90];
         return;
     }
 
     if (_scrollCollapsed == collapsed) return;
+    BOOL fromCollapsed = _scrollCollapsed;
     _scrollCollapsed = collapsed;
     _animTargetContracted = collapsed;
     _inMorphAnim = YES;
 
-    // Swap active left glass visibility synchronously before starting the spring so two live
-    // UIGlassEffect views never stack or force nested WindowServer backdrop refraction passes.
+    // Position the single persistent morphing left capsule at its exact starting geometry
+    // (expanded platter rect when collapsing; 48pt compact circle when expanding) before starting.
     [UIView performWithoutAnimation:^{
-        [self applyRestingVisibilityForCollapsed:collapsed];
+        [self applyGeometryForCollapsed:fromCollapsed];
+        self->_leftTabBar.hidden = YES;
+        self->_leftTabBar.alpha = 0.0;
+        self->_leftTabBar.userInteractionEnabled = NO;
+        self->_compactLeftCircle.hidden = NO;
+        self->_compactLeftCircle.alpha = 1.0;
+        self->_compactLeftCircle.userInteractionEnabled = YES;
     }];
 
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.42 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.95 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.64 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
         __strong typeof(weakSelf) strong = weakSelf;
@@ -996,7 +1038,7 @@ CGFloat SGRTabBarExpandedHorizontalInset(void) {
 
 void SGRRefreshTabBarBackdrop(void) {
     SGRAppleTabBar *apple = sg_liveAppleBar;
-    if (!apple || apple.hidden) return;
+    if (!apple || apple.hidden || [apple isMorphAnimating]) return;
     [apple updateBottomBackdropForCollapsed:apple.scrollCollapsed];
     [apple setNeedsLayout];
 }
@@ -1328,10 +1370,14 @@ static CFTimeInterval sg_lastTabBarFlipTime;
 
     // Ignore horizontal carousels embedded inside vertical feeds.
     if (self.contentSize.width > self.bounds.size.width + 20 && self.contentSize.height <= self.bounds.size.height + 20) return;
-    CGPoint vel = [self.panGestureRecognizer velocityInView:self];
-    if (fabs(vel.x) > fabs(vel.y) + 10.0 && (self.isDragging || self.isDecelerating)) return;
 
     CGFloat minY = -self.adjustedContentInset.top;
+    // Fast exit for programmatic/non-interactive scroll updates (e.g. lyrics auto-scroll) above top zone.
+    if (!self.isDragging && !self.isDecelerating && offset.y > minY + 24.0) return;
+
+    CGPoint vel = (self.isDragging || self.isDecelerating) ? [self.panGestureRecognizer velocityInView:self] : CGPointZero;
+    if (fabs(vel.x) > fabs(vel.y) + 10.0 && (self.isDragging || self.isDecelerating)) return;
+
     CGFloat maxY = MAX(minY, self.contentSize.height + self.adjustedContentInset.bottom - self.bounds.size.height);
     CFTimeInterval now = CACurrentMediaTime();
 

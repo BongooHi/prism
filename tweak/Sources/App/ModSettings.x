@@ -13,11 +13,13 @@
 //   x 48, 12pt chevron on the right. A pushed page (trees/settings notifications opened.txt) is a
 //   UITableView bg #121212: header with an 11pt grey description at (16, 24), 53pt cells with the
 #import "Core/SGCore.h"
+#import "Core/SGRebind.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
 #import "Settings/SGModPage.h"
 #import "Native/Home/Home.h"
 #import "Redesigned/Home/Home.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Shared/Privacy/Privacy.h"
 #import "Shared/Flags/Flags.h"
 #import "Shared/AudioEffects/AudioEffectsPage.h"
@@ -32,6 +34,34 @@ static char kRowKey, kInsetKey;
 
 static SGModRow *pageRow(NSString *title, NSString *symbol, UIViewController *(^page)(void)) {
     return SGWithSymbol(SGPageRow(title, page), symbol);
+}
+
+static UIViewController *diagnosticsPage(void) {
+    SGModRow *hapticsDiag = pageRow(@"Music Haptics Diagnostics", @"waveform.path.ecg", ^UIViewController *{
+        return SGMusicHapticsDiagnosticsPage();
+    });
+    hapticsDiag.value = ^NSString *{ return SGMusicHapticsSummary(); };
+
+    NSString *spotifyVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
+    SGModRow *buildInfo = SGStatRow(@"Prism / Spotify", ^NSString *{
+        return [NSString stringWithFormat:@"%s · %@", SG_VERSION, spotifyVer];
+    });
+    SGModRow *audioHook = SGStatRow(@"AudioOutputUnitStart", ^NSString *{
+        return SGRebindImageSummary("AudioOutputUnitStart");
+    });
+    SGModRow *propHook = SGStatRow(@"AudioUnitSetProperty", ^NSString *{
+        return SGRebindImageSummary("AudioUnitSetProperty");
+    });
+
+    return [[SGModPage alloc] initWithTitle:@"Diagnostics"
+                                      intro:@"Inspect live tweak telemetry and runtime hook status. Diagnostic timers run only while their dedicated page is onscreen."
+                                   sections:@[
+                                       SGNotedSection(@"Audio & Haptics", @[hapticsDiag],
+                                                      @"Opens a dedicated live telemetry view for Music Haptics gates, Apple native MAMusicHapticsManager handoff, audio tap, 5-band levels, and a direct Taptic pulse test."),
+                                       SGNotedSection(@"Runtime & Hooks", @[buildInfo, audioHook, propHook],
+                                                      @"Verifies dyld import rebinding across standalone sideloads and LiveContainer guest binaries."),
+                                   ]
+                                     footer:nil];
 }
 
 static UIViewController *modSettingsPage(void) {
@@ -72,6 +102,7 @@ static UIViewController *modSettingsPage(void) {
         ]),
         SGSection(nil, @[
             pageRow(@"All flags", @"flag.fill", ^UIViewController *{ return SGAllFlagsPage(); }),
+            pageRow(@"Diagnostics", @"stethoscope", ^UIViewController *{ return diagnosticsPage(); }),
             mod,
         ]),
     ]];

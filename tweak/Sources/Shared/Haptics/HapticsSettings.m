@@ -1,13 +1,18 @@
-// Vibrations settings (Mod Settings > Player > Vibrations) + dedicated Music Haptics page with
-// full 5-band per-element control ported from ytkace (Master intensity, Bass cutoff, plus individual
-// enable toggles and dedicated intensity sliders for Bass, Kicks, Drums, Melody, and Vocals) and a
-// live pipeline diagnostics sheet with an on-demand CoreHaptics hardware test pulse.
+// Vibrations settings (Mod Settings > Player > Vibrations), dedicated Music Haptics page with
+// recalibrated defaults + static About (i) alert, and a separate pushable Music Haptics Diagnostics
+// page hosted inside Prism's Diagnostics tab.
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
 #import "Haptics.h"
 
-#pragma mark - Live Diagnostics Sheet
+static NSString *const kMusicHapticsAboutInfo =
+    @"Translates Spotify's live audio into subtle 5-band Taptic Engine feedback across Bass, Kicks, Drums, Melody, and Vocals.\n\n"
+     "In-App Custom Haptics work on every track played on this iPhone (speaker or headphones) and automatically pause when silent, backgrounded, or throttled.\n\n"
+     "Background & Lock-Screen Haptics use Apple's system Music Haptics (iOS 18+): turn ON iOS Settings > Accessibility > Music Haptics. Prism injects each track's ISRC and automatically yields whenever Apple's system engine drives a supported track so the two never double-vibrate.";
+
+#pragma mark - Separate Pushable Music Haptics Diagnostics Page (Diagnostics Tab)
 
 @interface SGMusicHapticsDiagnosticsController : UIViewController
 @end
@@ -19,16 +24,29 @@
     NSTimer *_timer;
 }
 
++ (void)initialize {
+    if (self == SGMusicHapticsDiagnosticsController.class) {
+        SGRegisterPageClass(self);
+    }
+}
+
+- (NSString *)spt_pageIdentifier {
+    return @"spotifyglass.diagnostics.musichaptics";
+}
+
+- (NSURL *)spt_pageURI {
+    return [NSURL URLWithString:@"spotify:internal:spotifyglass:diagnostics:musichaptics"];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.title = @"Music Haptics Diagnostics";
-    self.view.backgroundColor = [UIColor colorWithWhite:0x10 / 255.0 alpha:1.0];
+    self.view.backgroundColor = SGPageBackground();
+    self.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
 
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
-        initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(copyReport)];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
-        initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissSelf)];
+        initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(copyReport)];
 
     _pulseButton = [UIButton buttonWithType:UIButtonTypeSystem];
     if (@available(iOS 15.0, *)) {
@@ -69,7 +87,7 @@
     _textView.font = [UIFont monospacedSystemFontOfSize:12.0 weight:UIFontWeightRegular];
     _textView.layer.cornerRadius = 14.0;
     _textView.layer.cornerCurve = kCACornerCurveContinuous;
-    _textView.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);
+    _textView.textContainerInset = UIEdgeInsetsMake(12, 12, 112, 12);
     SGApplyTopScrollEdgeEffect(_textView);
     [self.view addSubview:_textView];
 
@@ -99,7 +117,7 @@
     [self refreshSnapshot];
     [_timer invalidate];
     __weak typeof(self) weakSelf = self;
-    // Update ~2x/sec strictly while visible; stopped immediately on dismiss/disappear.
+    // Update ~2x/sec strictly while this diagnostics page is onscreen; stopped immediately on leave.
     _timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
         [weakSelf refreshSnapshot];
     }];
@@ -143,29 +161,13 @@
     _pulseStatusLabel.text = @"Diagnostics copied to clipboard.";
 }
 
-- (void)dismissSelf {
-    [self stopTimer];
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
 @end
 
-static void presentMusicHapticsDiagnostics(UIViewController *presenter) {
-    if (!presenter) return;
-    SGMusicHapticsDiagnosticsController *diag = [SGMusicHapticsDiagnosticsController new];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:diag];
-    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    nav.modalPresentationStyle = UIModalPresentationPageSheet;
-    if (@available(iOS 15.0, *)) {
-        UISheetPresentationController *sheet = nav.sheetPresentationController;
-        sheet.detents = @[UISheetPresentationControllerDetent.largeDetent, UISheetPresentationControllerDetent.mediumDetent];
-        sheet.selectedDetentIdentifier = UISheetPresentationControllerDetentIdentifierLarge;
-        sheet.prefersGrabberVisible = YES;
-    }
-    [presenter presentViewController:nav animated:YES completion:nil];
+UIViewController *SGMusicHapticsDiagnosticsPage(void) {
+    return [SGMusicHapticsDiagnosticsController new];
 }
 
-#pragma mark - Settings helpers & pages
+#pragma mark - Settings helpers & Music Haptics page
 
 static NSArray<NSString *> *cutoffNames(void) {
     return @[@"80 Hz Sub-Bass", @"120 Hz Punchy Kick", @"250 Hz Full Low-End"];
@@ -177,23 +179,26 @@ static NSArray<NSString *> *cutoffNotes(void) {
              @"Full low-end warmth including bass guitars"];
 }
 
-static void strengthRange(NSString *key, NSInteger *minimum, NSInteger *maximum) {
+static void strengthRange(NSString *key, NSInteger *minimum, NSInteger *maximum, NSInteger *fallback) {
     if ([key isEqualToString:SGKeyMusicStrength]) {
         *minimum = SGMusicStrengthMin;
         *maximum = SGMusicStrengthMax;
+        *fallback = SGMusicMasterDefault;
     } else if ([key isEqualToString:SGKeyControlStrength]) {
         *minimum = SGControlStrengthMin;
         *maximum = SGControlStrengthMax;
+        *fallback = 100;
     } else {
         *minimum = SGMusicElementMin;
         *maximum = SGMusicElementMax;
+        *fallback = SGMusicBassDefault;
     }
 }
 
 double SGHapticsStrength(NSString *key) {
-    NSInteger minimum, maximum;
-    strengthRange(key, &minimum, &maximum);
-    return MAX(minimum, MIN(maximum, SGInt(key, 100))) / 100.0;
+    NSInteger minimum, maximum, fallback;
+    strengthRange(key, &minimum, &maximum, &fallback);
+    return MAX(minimum, MIN(maximum, SGInt(key, fallback))) / 100.0;
 }
 
 double SGMusicElementStrength(NSString *key, NSInteger fallbackPercent) {
@@ -258,13 +263,11 @@ UIViewController *SGMusicHapticsSettingsPage(void) {
     BOOL (^masterOn)(void) = ^BOOL { return SGFlag(SGKeyMusicHaptics, NO); };
 
     SGModRow *master = SGOptionRow(@"Music Haptics", @"Real-time Taptic Engine feedback synced to audio", SGKeyMusicHaptics);
-    master.infoAction = ^(UIViewController *presenter) {
-        presentMusicHapticsDiagnostics(presenter);
-    };
+    master.info = kMusicHapticsAboutInfo;
     master.changed = ^(BOOL on) { SGSetMusicHapticsEnabled(on); };
 
     SGModRow *masterIntensity = percentageSliderRow(@"Master Intensity", nil, SGKeyMusicStrength,
-                                                    SGMusicStrengthMin, SGMusicStrengthMax, 100, ^{
+                                                    SGMusicStrengthMin, SGMusicStrengthMax, SGMusicMasterDefault, ^{
         SGMusicHapticsSettingsChanged();
     });
     masterIntensity.visible = masterOn;
@@ -276,30 +279,24 @@ UIViewController *SGMusicHapticsSettingsPage(void) {
 
     NSMutableArray<SGModRow *> *elementRows = [NSMutableArray array];
     [elementRows addObjectsFromArray:elementControlRows(@"Bass", @"Deep continuous low-end rumble",
-                                                        SGKeyMusicBassEnabled, SGKeyMusicBassStrength, 100, masterOn)];
+                                                        SGKeyMusicBassEnabled, SGKeyMusicBassStrength, SGMusicBassDefault, masterOn)];
     [elementRows addObjectsFromArray:elementControlRows(@"Kicks", @"Punchy bass drum hits & drops",
-                                                        SGKeyMusicKicksEnabled, SGKeyMusicKicksStrength, 100, masterOn)];
+                                                        SGKeyMusicKicksEnabled, SGKeyMusicKicksStrength, SGMusicKicksDefault, masterOn)];
     [elementRows addObjectsFromArray:elementControlRows(@"Drums", @"Snare, clap & percussion groove",
-                                                        SGKeyMusicDrumsEnabled, SGKeyMusicDrumsStrength, 80, masterOn)];
+                                                        SGKeyMusicDrumsEnabled, SGKeyMusicDrumsStrength, SGMusicDrumsDefault, masterOn)];
     [elementRows addObjectsFromArray:elementControlRows(@"Melody", @"Synths, piano & harmonic leads",
-                                                        SGKeyMusicMelodyEnabled, SGKeyMusicMelodyStrength, 80, masterOn)];
+                                                        SGKeyMusicMelodyEnabled, SGKeyMusicMelodyStrength, SGMusicMelodyDefault, masterOn)];
     [elementRows addObjectsFromArray:elementControlRows(@"Vocals", @"Expressive vocal formant presence",
-                                                        SGKeyMusicVocalsEnabled, SGKeyMusicVocalsStrength, 80, masterOn)];
-
-    __block __weak UIViewController *weakPage = nil;
-    SGModRow *diagRow = SGWithSymbol(SGActionRow(@"Live Diagnostics", @"Inspect gates, audio hook, live RMS, bands & test Taptic Engine", ^{
-        presentMusicHapticsDiagnostics(weakPage);
-    }), @"stethoscope");
-    diagRow.disclosure = YES;
+                                                        SGKeyMusicVocalsEnabled, SGKeyMusicVocalsStrength, SGMusicVocalsDefault, masterOn)];
 
     NSArray<SGModSection *> *sections = @[
-        SGSection(@"Music Haptics", @[SGWithSymbol(master, @"waveform"), masterIntensity, cutoff, diagRow]),
+        SGNotedSection(@"Music Haptics",
+                       @[SGWithSymbol(master, @"waveform"), masterIntensity, cutoff],
+                       @"Background & lock-screen haptics use Apple's system Music Haptics (turn on iOS Settings > Accessibility > Music Haptics for supported tracks). Prism's in-app 5-band engine runs automatically on all other tracks."),
         SGNotedSection(@"Musical Elements", elementRows,
-                       @"All Music Haptics toggles and intensity sliders apply immediately during playback."),
+                       @"All Music Haptics toggles and intensity sliders apply immediately during playback. Live pipeline diagnostics live under Prism Settings > Diagnostics."),
     ];
-    SGModPage *page = [[SGModPage alloc] initWithTitle:@"Music Haptics" intro:nil sections:sections footer:nil];
-    weakPage = page;
-    return page;
+    return [[SGModPage alloc] initWithTitle:@"Music Haptics" intro:nil sections:sections footer:nil];
 }
 
 NSArray<SGModSection *> *SGVibrationsSections(void) {

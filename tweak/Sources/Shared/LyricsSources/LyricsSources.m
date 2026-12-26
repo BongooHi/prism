@@ -470,17 +470,49 @@ static SGLyricsQuery *queryFor(NSString *trackID) {
     return query;
 }
 
+static NSMutableDictionary<NSString *, NSString *> *sg_isrcs;
+
+static void rememberISRC(NSString *trackID, NSString *rawISRC) {
+    if (!trackID.length || !rawISRC.length) return;
+    NSString *clean = [[rawISRC stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] uppercaseString];
+    if (clean.length < 10) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ sg_isrcs = [NSMutableDictionary dictionary]; });
+    BOOL changed = NO;
+    @synchronized (sg_isrcs) {
+        if (![sg_isrcs[trackID] isEqualToString:clean]) {
+            if (sg_isrcs.count > 200) [sg_isrcs removeAllObjects];
+            sg_isrcs[trackID] = clean;
+            changed = YES;
+        }
+    }
+    if (changed) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsISRCDidLearnNotification
+                                                              object:nil
+                                                            userInfo:@{@"trackID": trackID, @"isrc": clean}];
+        });
+    }
+}
+
+NSString *SGLyricsISRCForTrack(NSString *trackID) {
+    if (!trackID.length || !sg_isrcs) return nil;
+    @synchronized (sg_isrcs) { return sg_isrcs[trackID]; }
+}
+
 static void learnFrom(SGLyricsQuery *query, SGLyricsResult *result) {
     if (!query.title.length && result.title.length) query.title = result.title;
     if (!query.artist.length && result.artist.length) query.artist = result.artist;
     if (!query.album.length && result.album.length) query.album = result.album;
     if (!query.isrc.length && result.isrc.length) query.isrc = result.isrc;
+    if (query.isrc.length) rememberISRC(query.trackID, query.isrc);
     if (query.seconds <= 0 && result.seconds > 0) query.seconds = result.seconds;
 }
 
 #pragma mark - waterfall execution + SQLite caching
 
 NSString *const SGLyricsStatusDidChangeNotification = @"SGLyricsStatusDidChangeNotification";
+NSString *const SGLyricsISRCDidLearnNotification = @"SGLyricsISRCDidLearnNotification";
 
 static NSCache<NSString *, id> *sg_kept;
 static NSMutableSet<NSString *> *sg_walkedSyllable;
