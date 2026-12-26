@@ -108,7 +108,7 @@ static UILabel *makeSectionHeader(NSString *text) {
     return l;
 }
 
-static UIView *makeTile(NSString *title, UILabel **valueOut) {
+static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     UIView *tile = [UIView new];
     tile.translatesAutoresizingMaskIntoConstraints = NO;
     tile.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
