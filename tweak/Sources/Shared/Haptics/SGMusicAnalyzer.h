@@ -51,6 +51,8 @@ typedef struct {
 
     float slowBassBaseline;
     float slowDrumBaseline;
+    float prevBassRMS;
+    float prevDrumRMS;
 
     uint64_t lastKickTicks;
     uint64_t lastDrumTicks;

@@ -75,14 +75,23 @@ static NSString *timeOfDayGreeting(void) {
     return @"Good evening";
 }
 
+static NSString *sg_cachedGreeting;
+static CFTimeInterval sg_cachedGreetingAt;
+
 static NSString *homeGreetingText(void) {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (sg_cachedGreeting && (now - sg_cachedGreetingAt) < 60.0) return sg_cachedGreeting;
     NSString *greeting = timeOfDayGreeting();
     NSString *name = resolveDisplayName();
-    return name.length ? [NSString stringWithFormat:@"%@, %@", greeting, name] : greeting;
+    sg_cachedGreeting = name.length ? [NSString stringWithFormat:@"%@, %@", greeting, name] : greeting;
+    sg_cachedGreetingAt = now;
+    return sg_cachedGreeting;
 }
 
 void SGRHomeRefreshGreeting(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        sg_cachedGreeting = nil;
+        sg_cachedGreetingAt = 0;
         UIView *header = sg_header;
         if (!header || !SGFlag(SGRKeyHomeGreeting, YES)) return;
         UILabel *title = objc_getAssociatedObject(header, &kTitleKey);
@@ -197,7 +206,9 @@ static void layoutHeader(UIViewController *page) {
         title.text = text;
         title.accessibilityLabel = text;
     }
-    UIFont *font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+    static UIFont *headerFont;
+    if (!headerFont) headerFont = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+    UIFont *font = headerFont;
     if (![title.font isEqual:font]) title.font = font;
 
     CGFloat trailing = face ? CGRectGetMinX([stack convertRect:face.frame toView:header]) - 10 : header.bounds.size.width - SGRSideMargin;

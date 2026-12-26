@@ -155,6 +155,20 @@ static BOOL playingBy(NSDictionary *info) {
         return;
     }
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    // Preserve any ISRC key previously injected by MusicHaptics if Spotify pushes a bare dictionary.
+    if (@available(iOS 18.0, *)) {
+        NSString *isrcKey = MPNowPlayingInfoPropertyInternationalStandardRecordingCode;
+        if (info.count && !info[isrcKey]) {
+            NSDictionary *prev = nil;
+            @synchronized (sg_lock) { prev = sg_spotifyInfo; }
+            NSString *sameTitle = [info[MPMediaItemPropertyTitle] isEqual:prev[MPMediaItemPropertyTitle]] ? prev[isrcKey] : nil;
+            if ([sameTitle isKindOfClass:NSString.class] && sameTitle.length) {
+                NSMutableDictionary *merged = [info mutableCopy];
+                merged[isrcKey] = sameTitle;
+                info = merged;
+            }
+        }
+    }
     @synchronized (sg_lock) {
         sg_spotifyInfo = info;
         sg_spotifyInfoAt = now;

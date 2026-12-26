@@ -18,8 +18,17 @@ static BOOL isBaseGrey(CGColorRef color) {
 }
 
 // Layers get set from background threads too, so no autoreleased UIColor here.
-static CGColorRef copyBlack(CGColorRef color) {
-    return CGColorCreateGenericGray(0, CGColorGetAlpha(color));
+// Reuse a single immutable opaque black CGColorRef to avoid thousands of CGColor alloc/free cycles per scroll.
+static CGColorRef sg_opaqueBlack;
+
+static CGColorRef blackFor(CGColorRef color, BOOL *needsRelease) {
+    CGFloat a = CGColorGetAlpha(color);
+    if (a >= 0.999 && sg_opaqueBlack) {
+        *needsRelease = NO;
+        return sg_opaqueBlack;
+    }
+    *needsRelease = YES;
+    return CGColorCreateGenericGray(0, a);
 }
 
 %hook CALayer
@@ -28,9 +37,10 @@ static CGColorRef copyBlack(CGColorRef color) {
         %orig;
         return;
     }
-    CGColorRef black = copyBlack(color);
+    BOOL owned = NO;
+    CGColorRef black = blackFor(color, &owned);
     %orig(black);
-    CGColorRelease(black);
+    if (owned) CGColorRelease(black);
 }
 %end
 
@@ -52,9 +62,10 @@ static CGColorRef copyBlack(CGColorRef color) {
             mapped = [[NSMutableArray alloc] initWithCapacity:colors.count];
             for (NSUInteger j = 0; j < i; j++) [mapped addObject:colors[j]];
         }
-        CGColorRef black = copyBlack(color);
+        BOOL owned = NO;
+        CGColorRef black = blackFor(color, &owned);
         [mapped addObject:(__bridge id)black];
-        CGColorRelease(black);
+        if (owned) CGColorRelease(black);
     }
     %orig(mapped ?: colors);
 }
@@ -90,5 +101,6 @@ static CGColorRef copyBlack(CGColorRef color) {
 
 %ctor {
     if (!SGRedesignedUI()) return;
+    sg_opaqueBlack = CGColorCreateGenericGray(0, 1.0);
     %init;
 }

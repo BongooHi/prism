@@ -34,7 +34,7 @@ typedef NS_ENUM(NSInteger, SGRHomeKind) {
     SGRHomeKindDrop,
 };
 
-static char kCollapsedKey;
+static char kCollapsedKey, kCachedKindKey;
 
 static BOOL classNames(Class cls, NSString *marker, NSMutableDictionary<NSString *, NSMutableDictionary *> *cache) {
     if (!cls || !marker) return NO;
@@ -96,36 +96,38 @@ static void dropDJHeading(UIView *content) {
 
 static BOOL shelfBlockedByPrefs(UIView *content) {
     static BOOL hidePromo, hideMerch, hidePodcasts;
+    static NSArray<NSString *> *podcastKeys, *merchKeys, *promoKeys;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         hidePromo = SGFlag(SGRKeyHomeHidePromo, YES);
         hideMerch = SGFlag(SGRKeyHomeHideMerch, YES);
         hidePodcasts = SGFlag(SGRKeyHomeHidePodcasts, YES);
+        podcastKeys = @[@"podcast", @"episode", @"audiobook", @"your shows", @"shows to try", @"shows you might"];
+        merchKeys = @[@"merch", @"live event", @"concert", @"on tour", @"upcoming event", @"tickets"];
+        promoKeys = @[@"sponsored", @"promoted", @"try premium", @"upgrade to premium", @"spotify premium"];
     });
     if (!hidePromo && !hideMerch && !hidePodcasts) return NO;
 
     __block BOOL blocked = NO;
     SGForEachView(content, ^(UIView *v) {
         if (blocked) return;
-        NSString *text = nil;
-        if ([v isKindOfClass:UILabel.class]) text = ((UILabel *)v).text.lowercaseString;
-        NSString *ident = v.accessibilityIdentifier.lowercaseString;
-        NSString *haystack = text ?: ident;
+        NSString *text = [v isKindOfClass:UILabel.class] ? ((UILabel *)v).text : nil;
+        NSString *haystack = text.length ? text : v.accessibilityIdentifier;
         if (!haystack.length) return;
 
         if (hidePodcasts) {
-            for (NSString *k in @[@"podcast", @"episode", @"audiobook", @"your shows", @"shows to try", @"shows you might"]) {
-                if ([haystack containsString:k]) { blocked = YES; return; }
+            for (NSString *k in podcastKeys) {
+                if ([haystack rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) { blocked = YES; return; }
             }
         }
         if (hideMerch) {
-            for (NSString *k in @[@"merch", @"live event", @"concert", @"on tour", @"upcoming event", @"tickets"]) {
-                if ([haystack containsString:k]) { blocked = YES; return; }
+            for (NSString *k in merchKeys) {
+                if ([haystack rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) { blocked = YES; return; }
             }
         }
         if (hidePromo) {
-            for (NSString *k in @[@"sponsored", @"promoted", @"try premium", @"upgrade to premium", @"spotify premium"]) {
-                if ([haystack containsString:k]) { blocked = YES; return; }
+            for (NSString *k in promoKeys) {
+                if ([haystack rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) { blocked = YES; return; }
             }
         }
     });
@@ -190,16 +192,20 @@ static void expand(UICollectionViewCell *cell) {
     UICollectionViewLayoutAttributes *result = %orig;
 
     NSString *rootName = nil;
-    SGRHomeKind kind = kindOf(content, &rootName);
+    NSNumber *cachedKind = objc_getAssociatedObject(cell, &kCachedKindKey);
+    SGRHomeKind kind = cachedKind ? (SGRHomeKind)cachedKind.integerValue : kindOf(content, &rootName);
+    if (!cachedKind && kind != SGRHomeKindPending) {
+        objc_setAssociatedObject(cell, &kCachedKindKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     BOOL collapsed = objc_getAssociatedObject(cell, &kCollapsedKey) != nil;
     if (kind == SGRHomeKindDrop) {
         collapse(cell, MAX(1, result.size.height));
         result.size = CGSizeMake(result.size.width, 0);
-        logOnce([@"dropped a section of " stringByAppendingString:rootName]);
+        if (rootName) logOnce([@"dropped a section of " stringByAppendingString:rootName]);
     } else if (kind == SGRHomeKindKeep) {
         // Cells are reused across kinds: one collapsed before holds a section to keep now.
         if (collapsed) expand(cell);
-        logOnce([@"kept a section of " stringByAppendingString:rootName]);
+        if (rootName) logOnce([@"kept a section of " stringByAppendingString:rootName]);
     } else {
         logOnce([@"sized a section before its root was in, left as it is: " stringByAppendingString:rootName ?: @"no root"]);
     }
@@ -216,6 +222,7 @@ static void expand(UICollectionViewCell *cell) {
 
 - (void)prepareForReuse {
     %orig;
+    objc_setAssociatedObject(self, &kCachedKindKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (objc_getAssociatedObject(self, &kCollapsedKey)) expand((UICollectionViewCell *)self);
 }
 %end

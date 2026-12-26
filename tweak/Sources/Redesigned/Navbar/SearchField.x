@@ -22,6 +22,7 @@
 
 static char kStyledKey;
 static __weak UIView *sg_searchField;
+static BOOL sg_hasSearchField;
 
 static BOOL isSearchField(UIView *button) {
     if ([button.accessibilityIdentifier isEqualToString:@"SearchHeaderFind.SearchBar"]) return YES;
@@ -100,6 +101,7 @@ static void styleSearchField(UIView *button) {
     if (!styled && !isSearchField(button)) return;
     objc_setAssociatedObject(button, &kStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (sg_searchField != button) sg_searchField = button;
+    sg_hasSearchField = YES;
 
     button.layer.backgroundColor = NULL;
     if (fabs(button.layer.cornerRadius - size.height / 2) > 0.01) button.layer.cornerRadius = size.height / 2;
@@ -117,8 +119,13 @@ static void styleSearchField(UIView *button) {
 }
 
 static BOOL isInsideSearchFieldFast(UIView *view) {
+    if (!sg_hasSearchField) return NO;
     UIView *field = sg_searchField;
-    if (!field) return NO;
+    if (!field) {
+        sg_hasSearchField = NO;
+        return NO;
+    }
+    if (!field.window || view.window != field.window) return NO;
     // Search field labels/icons sit within 4 levels of sg_searchField; avoid walking to UIWindow app-wide.
     UIView *v = view;
     for (int depth = 0; v && depth < 5; depth++, v = v.superview) {

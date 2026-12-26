@@ -504,8 +504,8 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
         return;
     }
     [sg_barCollapseAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.95 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.64 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 timingParameters:timing];
     [anim addAnimations:^{
         if (!CGAffineTransformIsIdentity(mini.transform)) mini.transform = CGAffineTransformIdentity;
         mini.compact = collapsed;
@@ -614,11 +614,12 @@ static void restoreNativeContainerSubview(UIView *sub) {
 static void styleNowPlayingBar(UIViewController *container) {
     UIViewController *barVC = container.childViewControllers.firstObject;
     UIView *bar = barVC.viewIfLoaded ?: container.view;
-    sgr_nowPlayingRoot = bar;
+    BOOL appleStyle = SGRUsesAppleMusicBars();
+    sgr_nowPlayingRoot = appleStyle ? nil : bar;
+    sgr_stripNowPlayingRoot = !appleStyle;
     sg_barContainerView = container.view;
     container.view.clipsToBounds = NO;
 
-    BOOL appleStyle = SGRUsesAppleMusicBars();
     SGRAppleMiniBar *mini = objc_getAssociatedObject(container.view, &kAppleBarKey);
 
     if (appleStyle) {

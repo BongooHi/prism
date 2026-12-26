@@ -70,22 +70,26 @@ void SGRPickAccent(void) {
     [SGTopController() presentViewController:picker animated:YES completion:nil];
 }
 
+// Precomputed RGB float triples for Spotify's two brand greens and their mapped accent equivalents
+// so hot UIColor/CALayer/CAShapeLayer hooks reject >98% of non-green colors in 1 branch with 0 divisions.
+static CGFloat sg_g0R, sg_g0G, sg_g0B, sg_g1R, sg_g1G, sg_g1B;
+static CGFloat sg_t0R, sg_t0G, sg_t0B, sg_t1R, sg_t1G, sg_t1B;
+static CGColorRef sg_cachedAccent0, sg_cachedAccent1;
+
 // A darker green than the token comes out as the accent darkened by the same amount, so the two
 // keep their relation.
-static BOOL swap(CGFloat *r, CGFloat *g, CGFloat *b) {
-    for (size_t i = 0; i < sizeof(kGreens) / sizeof(kGreens[0]); i++) {
-        CGFloat gr, gg, gb;
-        unpack(kGreens[i], &gr, &gg, &gb);
-        if (fabs(*r - gr) > 0.01 || fabs(*g - gg) > 0.01 || fabs(*b - gb) > 0.01) continue;
-        CGFloat ar, ag, ab;
-        unpack((uint32_t)sg_accent, &ar, &ag, &ab);
-        CGFloat factor = MAX(gr, MAX(gg, gb)) / (0xD7 / 255.0);
-        *r = MIN(1, ar * factor);
-        *g = MIN(1, ag * factor);
-        *b = MIN(1, ab * factor);
-        return YES;
+static inline int swap(CGFloat *r, CGFloat *g, CGFloat *b) {
+    // 1-branch fast reject: Spotify greens have g in [0.71..0.85] and r in [0.10..0.13].
+    if (*g < 0.70 || *r > 0.15) return 0;
+    if (fabs(*r - sg_g0R) <= 0.01 && fabs(*g - sg_g0G) <= 0.01 && fabs(*b - sg_g0B) <= 0.01) {
+        *r = sg_t0R; *g = sg_t0G; *b = sg_t0B;
+        return 1;
     }
-    return NO;
+    if (fabs(*r - sg_g1R) <= 0.01 && fabs(*g - sg_g1G) <= 0.01 && fabs(*b - sg_g1B) <= 0.01) {
+        *r = sg_t1R; *g = sg_t1G; *b = sg_t1B;
+        return 2;
+    }
+    return 0;
 }
 
 %hook UIColor
@@ -103,43 +107,51 @@ static BOOL swap(CGFloat *r, CGFloat *g, CGFloat *b) {
 // in the animation file straight onto shape layers, or into colour keyframes, never through
 // UIColor. The same swap goes on the CGColor. Layers get set off the main thread too, so the
 // copy is made with CoreGraphics alone; NULL when the colour is not one of the greens.
-static CGColorRef swappedCopy(CGColorRef color) {
+static CGColorRef swappedColor(CGColorRef color, BOOL *needsRelease) {
+    *needsRelease = NO;
     if (!color || CFGetTypeID(color) != CGColorGetTypeID() || CGColorGetNumberOfComponents(color) != 4) return NULL;
     const CGFloat *c = CGColorGetComponents(color);
     CGFloat r = c[0], g = c[1], b = c[2];
-    if (!swap(&r, &g, &b)) return NULL;
+    int match = swap(&r, &g, &b);
+    if (!match) return NULL;
+    if (c[3] >= 0.999) {
+        CGColorRef cached = (match == 1) ? sg_cachedAccent0 : sg_cachedAccent1;
+        if (cached) return cached;
+    }
     CGFloat out[] = {r, g, b, c[3]};
+    *needsRelease = YES;
     return CGColorCreate(CGColorGetColorSpace(color), out);
 }
 
 static id swappedValue(id value) {
-    CGColorRef swapped = swappedCopy((__bridge CGColorRef)value);
+    BOOL owned = NO;
+    CGColorRef swapped = swappedColor((__bridge CGColorRef)value, &owned);
     if (!swapped) return value;
-    id boxed = (__bridge_transfer id)swapped;
-    return boxed;
+    if (owned) return (__bridge_transfer id)swapped;
+    return (__bridge id)swapped;
 }
 
 %hook CAShapeLayer
 - (void)setFillColor:(CGColorRef)color {
-    CGColorRef swapped = swappedCopy(color);
-    CGColorRef used = swapped ?: color;
-    %orig(used);
-    if (swapped) CGColorRelease(swapped);
+    BOOL owned = NO;
+    CGColorRef swapped = swappedColor(color, &owned);
+    %orig(swapped ?: color);
+    if (owned) CGColorRelease(swapped);
 }
 - (void)setStrokeColor:(CGColorRef)color {
-    CGColorRef swapped = swappedCopy(color);
-    CGColorRef used = swapped ?: color;
-    %orig(used);
-    if (swapped) CGColorRelease(swapped);
+    BOOL owned = NO;
+    CGColorRef swapped = swappedColor(color, &owned);
+    %orig(swapped ?: color);
+    if (owned) CGColorRelease(swapped);
 }
 %end
 
 %hook CALayer
 - (void)setBackgroundColor:(CGColorRef)color {
-    CGColorRef swapped = swappedCopy(color);
-    CGColorRef used = swapped ?: color;
-    %orig(used);
-    if (swapped) CGColorRelease(swapped);
+    BOOL owned = NO;
+    CGColorRef swapped = swappedColor(color, &owned);
+    %orig(swapped ?: color);
+    if (owned) CGColorRelease(swapped);
 }
 %end
 
@@ -171,5 +183,23 @@ static id swappedValue(id value) {
 %ctor {
     if (!SGRedesignedUI()) return;
     sg_accent = chosen();
-    if (sg_accent >= 0) %init;
+    if (sg_accent >= 0) {
+        unpack(kGreens[0], &sg_g0R, &sg_g0G, &sg_g0B);
+        unpack(kGreens[1], &sg_g1R, &sg_g1G, &sg_g1B);
+        CGFloat ar, ag, ab;
+        unpack((uint32_t)sg_accent, &ar, &ag, &ab);
+        CGFloat f0 = MAX(sg_g0R, MAX(sg_g0G, sg_g0B)) / (0xD7 / 255.0);
+        CGFloat f1 = MAX(sg_g1R, MAX(sg_g1G, sg_g1B)) / (0xD7 / 255.0);
+        sg_t0R = MIN(1, ar * f0); sg_t0G = MIN(1, ag * f0); sg_t0B = MIN(1, ab * f0);
+        sg_t1R = MIN(1, ar * f1); sg_t1G = MIN(1, ag * f1); sg_t1B = MIN(1, ab * f1);
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (srgb) {
+            CGFloat c0[] = {sg_t0R, sg_t0G, sg_t0B, 1.0};
+            CGFloat c1[] = {sg_t1R, sg_t1G, sg_t1B, 1.0};
+            sg_cachedAccent0 = CGColorCreate(srgb, c0);
+            sg_cachedAccent1 = CGColorCreate(srgb, c1);
+            CGColorSpaceRelease(srgb);
+        }
+        %init;
+    }
 }

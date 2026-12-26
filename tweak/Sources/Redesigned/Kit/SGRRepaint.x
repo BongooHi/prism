@@ -4,6 +4,7 @@
 #import "SGRRepaint.h"
 
 __weak UIView *sgr_nowPlayingRoot = nil;
+BOOL sgr_stripNowPlayingRoot = NO;
 __weak UIView *sgr_nowPlayingCard = nil;
 __weak UIView *sgr_lyricsPageRoot = nil;
 __weak UIView *sgr_playlistRoot = nil;
@@ -13,20 +14,25 @@ __weak UIView *sgr_artistRoot = nil;
 %hook CALayer
 - (void)setBackgroundColor:(CGColorRef)color {
     if (color && NSThread.isMainThread) {
-        UIView *np = sgr_nowPlayingRoot;
+        UIView *np = sgr_stripNowPlayingRoot ? sgr_nowPlayingRoot : nil;
         UIView *lp = sgr_lyricsPageRoot;
-        UIView *pl = sgr_playlistRoot;
-        UIView *al = sgr_albumRoot;
-        UIView *ar = sgr_artistRoot;
-        if (np || lp || pl || al || ar) {
-            UIView *view = (UIView *)self.delegate;
-            if ([view isKindOfClass:UIView.class] && view.layer == self && !SGKeepsColor(view)) {
-                BOOL base = (pl || al || ar) && SGIsBaseSurface(color);
-                if (np || lp || base) {
-                    // Single superview walk instead of up to 5 separate SGIsInside traversals.
+        BOOL base = NO;
+        UIView *pl = nil, *al = nil, *ar = nil;
+        // Fast-reject non-base colors BEFORE loading page weak refs, checking self.delegate,
+        // reading associated objects, or walking the superview chain.
+        if (np || lp || SGIsBaseSurface(color)) {
+            if (SGIsBaseSurface(color)) {
+                pl = sgr_playlistRoot;
+                al = sgr_albumRoot;
+                ar = sgr_artistRoot;
+                base = (pl || al || ar);
+            }
+            if (np || lp || base) {
+                UIView *view = (UIView *)self.delegate;
+                if ([view isKindOfClass:UIView.class] && view.layer == self && !SGKeepsColor(view)) {
                     for (UIView *v = view; v; v = v.superview) {
                         if ([v isKindOfClass:UIVisualEffectView.class]) break;
-                        if (v == np) {
+                        if (np && v == np) {
                             if (SGLooksLikeCard(view, color) && sgr_nowPlayingCard != view) {
                                 sgr_nowPlayingCard = view;
                                 UIView *bar = np;
@@ -35,7 +41,7 @@ __weak UIView *sgr_artistRoot = nil;
                             color = NULL;
                             break;
                         }
-                        if (v == lp) {
+                        if (lp && v == lp) {
                             color = NULL;
                             break;
                         }

@@ -55,16 +55,18 @@ static const NSTimeInterval kISRCCacheTTL = 30.0 * 24.0 * 3600.0;
 static const double kHapticLead = 0.015;
 static const double kMaxScheduleLead = 0.45;
 // Apple CoreHaptics enforces a strict 30-second maximum per CHHapticEventTypeHapticContinuous.
-static const NSTimeInterval kContinuousDuration = 20.0;
-static const NSTimeInterval kContinuousLoopEnd = 18.0;
-// Throttle CHHapticEngine sendParameters to ~24 Hz max (42ms) with 0.02/0.03 epsilon; force refresh at 4 Hz.
+// Setting loopEnd = 0 loops cleanly at the exact event duration with zero premature loop-seam click.
+static const NSTimeInterval kContinuousDuration = 28.0;
+// Throttle CHHapticEngine sendParameters to ~24 Hz max (42ms) with 0.02/0.025 epsilon; force refresh at 4 Hz.
 static const double kMinParamSendInterval = 0.042;
 static const double kParamRefreshInterval = 0.25;
 static const float kIntensityEpsilon = 0.02f;
-static const float kSharpnessEpsilon = 0.03f;
-// Silence gate (mutes continuous rumble) and idle shutdown (stops CHHapticEngine completely).
-static const double kSilenceGateAfter = 0.22;
-static const double kEngineStopAfter = 3.0;
+static const float kSharpnessEpsilon = 0.025f;
+// Worker-side minimum transient spacing guardrail (never machine-gun hapticd).
+static const double kMinWorkerTransientGap = 0.095;
+// Smooth silence ramp & real silence idle shutdown (never tear down/recreate player on short quiet dips).
+static const double kSilenceRampAfter = 0.30;
+static const double kEngineStopAfter = 1.90;
 // Exponential retry backoff after CHHapticEngine init/start failure (0.5s -> 1 -> 2 -> 4 -> 8 -> 15s).
 static const double kInitialRetryBackoff = 0.5;
 static const double kMaxRetryBackoff = 15.0;
@@ -156,9 +158,13 @@ static NSString *sg_diagLastError;
 
 // Apple native Music Haptics & ISRC state (protected by sg_isrcLock).
 static os_unfair_lock sg_isrcLock = OS_UNFAIR_LOCK_INIT;
+static NSString *sg_currentTrackURI;
 static NSString *sg_currentTrackID;
 static NSString *sg_currentISRC;
 static NSString *sg_currentISRCSource;
+static NSString *sg_lastInjectedNowPlayingISRC;
+static NSDictionary<NSString *, id> *sg_lastSpotifyNowPlayingInfo;
+static atomic_uint_fast64_t sg_diagISRCInjectedCount;
 static NSMutableDictionary<NSString *, NSString *> *sg_isrcMemCache;
 static NSMutableSet<NSString *> *sg_isrcInFlight;
 static id<NSCopying> sg_maObserverToken;
@@ -306,35 +312,58 @@ static NSString *nowPlayingISRCKey(void) {
 static void injectCurrentISRCIntoNowPlayingOnMain(NSString *isrc) {
     NSString *key = nowPlayingISRCKey();
     if (!isrc.length || !key.length) return;
+    NSString *cleanISRC = [isrc copy];
     dispatch_block_t apply = ^{
         MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
         NSDictionary *existing = center.nowPlayingInfo;
+        if (!existing.count) {
+            os_unfair_lock_lock(&sg_isrcLock);
+            existing = sg_lastSpotifyNowPlayingInfo;
+            os_unfair_lock_unlock(&sg_isrcLock);
+        }
         if (!existing.count) return;
         NSString *already = existing[key];
-        if ([already isKindOfClass:NSString.class] && [already caseInsensitiveCompare:isrc] == NSOrderedSame) return;
+        if ([already isKindOfClass:NSString.class] && [already caseInsensitiveCompare:cleanISRC] == NSOrderedSame) {
+            os_unfair_lock_lock(&sg_isrcLock);
+            sg_lastInjectedNowPlayingISRC = cleanISRC;
+            os_unfair_lock_unlock(&sg_isrcLock);
+            return;
+        }
         NSMutableDictionary *updated = [existing mutableCopy];
-        updated[key] = isrc;
+        updated[key] = cleanISRC;
         sg_injectingNowPlaying = YES;
         center.nowPlayingInfo = updated;
         sg_injectingNowPlaying = NO;
+        atomic_fetch_add_explicit(&sg_diagISRCInjectedCount, 1, memory_order_relaxed);
+        os_unfair_lock_lock(&sg_isrcLock);
+        sg_lastInjectedNowPlayingISRC = cleanISRC;
+        sg_lastSpotifyNowPlayingInfo = [updated copy];
+        os_unfair_lock_unlock(&sg_isrcLock);
     };
     if (NSThread.isMainThread) apply();
     else dispatch_async(dispatch_get_main_queue(), apply);
 }
 
-static void applyResolvedISRC(NSString *trackID, NSString *rawISRC, NSString *source) {
+static void applyResolvedISRC(NSString *trackID, NSString *trackURI, NSString *rawISRC, NSString *source) {
     NSString *clean = normalizeISRCString(rawISRC);
     if (!trackID.length || !clean.length) return;
 
     BOOL updatedCurrent = NO;
     os_unfair_lock_lock(&sg_isrcLock);
     if (!sg_isrcMemCache) sg_isrcMemCache = [NSMutableDictionary dictionary];
-    if (sg_isrcMemCache.count > 250) [sg_isrcMemCache removeAllObjects];
+    if (sg_isrcMemCache.count > 500) [sg_isrcMemCache removeAllObjects];
     sg_isrcMemCache[trackID] = clean;
-    if ([sg_currentTrackID isEqualToString:trackID] && ![sg_currentISRC isEqualToString:clean]) {
-        sg_currentISRC = clean;
-        sg_currentISRCSource = source;
-        updatedCurrent = YES;
+    if (trackURI.length) sg_isrcMemCache[trackURI] = clean;
+    BOOL matchesActive = [sg_currentTrackID isEqualToString:trackID] ||
+                         (trackURI.length && [sg_currentTrackURI isEqualToString:trackURI]);
+    if (matchesActive) {
+        if (![sg_currentISRC isEqualToString:clean]) {
+            sg_currentISRC = clean;
+            sg_currentISRCSource = source;
+            updatedCurrent = YES;
+        } else if (![sg_lastInjectedNowPlayingISRC isEqualToString:clean]) {
+            updatedCurrent = YES;
+        }
     }
     os_unfair_lock_unlock(&sg_isrcLock);
 
@@ -349,12 +378,14 @@ static void applyResolvedISRC(NSString *trackID, NSString *rawISRC, NSString *so
     }
 }
 
-static void resolveISRCOffMainIfNeeded(NSString *trackID, NSString *title, NSString *artist) {
+static void resolveISRCOffMainIfNeeded(NSString *trackID, NSString *trackURI, NSString *title, NSString *artist) {
     if (!trackID.length) return;
+    // Only fetch ISRCs on iOS 18+ where MPNowPlayingInfoPropertyInternationalStandardRecordingCode exists.
+    if (!nowPlayingISRCKey().length) return;
 
-    // Check in-memory cache first.
+    // Check in-memory cache first (by trackURI or trackID).
     os_unfair_lock_lock(&sg_isrcLock);
-    NSString *memHit = sg_isrcMemCache[trackID];
+    NSString *memHit = (trackURI.length ? sg_isrcMemCache[trackURI] : nil) ?: sg_isrcMemCache[trackID];
     BOOL inFlight = [sg_isrcInFlight containsObject:trackID];
     if (!memHit && !inFlight) {
         if (!sg_isrcInFlight) sg_isrcInFlight = [NSMutableSet set];
@@ -363,7 +394,7 @@ static void resolveISRCOffMainIfNeeded(NSString *trackID, NSString *title, NSStr
     os_unfair_lock_unlock(&sg_isrcLock);
 
     if (memHit.length) {
-        applyResolvedISRC(trackID, memHit, @"Cache");
+        applyResolvedISRC(trackID, trackURI, memHit, @"Cache");
         return;
     }
     if (inFlight) return;
@@ -373,46 +404,107 @@ static void resolveISRCOffMainIfNeeded(NSString *trackID, NSString *title, NSStr
         os_unfair_lock_lock(&sg_isrcLock);
         [sg_isrcInFlight removeObject:trackID];
         os_unfair_lock_unlock(&sg_isrcLock);
-        applyResolvedISRC(trackID, lyricsKnown, @"LyricsCache");
+        applyResolvedISRC(trackID, trackURI, lyricsKnown, @"LyricsCache");
         return;
     }
 
-    // Off-main disk cache lookup, and lightweight API lookup ONLY when Apple Music Haptics is active
-    // in iOS Settings (avoids unnecessary network requests for users who don't use Apple Music Haptics).
+    // Off-main disk cache + lightweight resolver chain (LastWave -> Deezer -> LRC.RED).
+    // Note: Do NOT gate on sg_appleSystemActive, because MAMusicHapticsManager.isActive may report NO
+    // until a Now Playing item with a valid ISRC is published or observer setup finishes.
     NSString *tidCopy = [trackID copy];
+    NSString *uriCopy = [trackURI copy];
     NSString *titleCopy = [title copy];
     NSString *artistCopy = [artist copy];
+
+    void (^finishISRC)(NSString *, NSString *) = ^(NSString *found, NSString *src) {
+        os_unfair_lock_lock(&sg_isrcLock);
+        [sg_isrcInFlight removeObject:tidCopy];
+        os_unfair_lock_unlock(&sg_isrcLock);
+        if (found.length) applyResolvedISRC(tidCopy, uriCopy, found, src);
+    };
+
+    void (^tryLrcRed)(void) = ^{
+        if (!titleCopy.length || !artistCopy.length) { finishISRC(nil, nil); return; }
+        NSURLComponents *sComps = [NSURLComponents componentsWithString:@"https://lrc.red/search.json"];
+        NSString *lead = [artistCopy componentsSeparatedByString:@","].firstObject ?: artistCopy;
+        sComps.queryItems = @[[NSURLQueryItem queryItemWithName:@"q" value:[NSString stringWithFormat:@"%@ %@", titleCopy, lead]]];
+        if (!sComps.URL) { finishISRC(nil, nil); return; }
+        NSMutableURLRequest *sReq = [NSMutableURLRequest requestWithURL:sComps.URL
+                                                            cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                        timeoutInterval:6.0];
+        [sReq setValue:@"Prism/" @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
+        [[NSURLSession.sharedSession dataTaskWithRequest:sReq completionHandler:^(NSData *sData, NSURLResponse *sResp, NSError *sErr) {
+            NSString *searchISRC = nil;
+            if (!sErr && sData.length && [sResp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)sResp).statusCode < 400) {
+                id root = [NSJSONSerialization JSONObjectWithData:sData options:0 error:nil];
+                NSArray *hits = [root isKindOfClass:NSDictionary.class] ? root[@"hits"] : nil;
+                if ([hits isKindOfClass:NSArray.class] && hits.count) {
+                    NSDictionary *first = [hits.firstObject isKindOfClass:NSDictionary.class] ? hits.firstObject : nil;
+                    searchISRC = normalizeISRCString(first[@"isrc"]);
+                }
+            }
+            finishISRC(searchISRC, @"LRC.RED");
+        }] resume];
+    };
+
+    void (^tryDeezer)(void) = ^{
+        if (!titleCopy.length || !artistCopy.length) { tryLrcRed(); return; }
+        NSString *lead = [[artistCopy componentsSeparatedByString:@","].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: artistCopy;
+        NSURLComponents *dComps = [NSURLComponents componentsWithString:@"https://api.deezer.com/search/track"];
+        dComps.queryItems = @[
+            [NSURLQueryItem queryItemWithName:@"q" value:[NSString stringWithFormat:@"artist:\"%@\" track:\"%@\"", lead, titleCopy]],
+            [NSURLQueryItem queryItemWithName:@"limit" value:@"3"],
+        ];
+        if (!dComps.URL) { tryLrcRed(); return; }
+        NSMutableURLRequest *dReq = [NSMutableURLRequest requestWithURL:dComps.URL
+                                                            cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                        timeoutInterval:6.0];
+        [dReq setValue:@"Prism/" @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
+        [[NSURLSession.sharedSession dataTaskWithRequest:dReq completionHandler:^(NSData *dData, NSURLResponse *dResp, NSError *dErr) {
+            NSNumber *dzTrackID = nil;
+            if (!dErr && dData.length && [dResp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)dResp).statusCode < 400) {
+                id root = [NSJSONSerialization JSONObjectWithData:dData options:0 error:nil];
+                NSArray *items = [root isKindOfClass:NSDictionary.class] ? root[@"data"] : nil;
+                if ([items isKindOfClass:NSArray.class] && items.count) {
+                    NSDictionary *first = [items.firstObject isKindOfClass:NSDictionary.class] ? items.firstObject : nil;
+                    if ([first[@"id"] isKindOfClass:NSNumber.class]) dzTrackID = first[@"id"];
+                }
+            }
+            if (!dzTrackID) { tryLrcRed(); return; }
+            NSURL *tURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.deezer.com/track/%@", dzTrackID]];
+            if (!tURL) { tryLrcRed(); return; }
+            NSMutableURLRequest *tReq = [NSMutableURLRequest requestWithURL:tURL
+                                                                cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                            timeoutInterval:6.0];
+            [tReq setValue:@"Prism/" @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
+            [[NSURLSession.sharedSession dataTaskWithRequest:tReq completionHandler:^(NSData *tData, NSURLResponse *tResp, NSError *tErr) {
+                NSString *dzISRC = nil;
+                if (!tErr && tData.length && [tResp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)tResp).statusCode < 400) {
+                    id root = [NSJSONSerialization JSONObjectWithData:tData options:0 error:nil];
+                    if ([root isKindOfClass:NSDictionary.class]) dzISRC = normalizeISRCString(root[@"isrc"]);
+                }
+                if (dzISRC.length) finishISRC(dzISRC, @"Deezer");
+                else tryLrcRed();
+            }] resume];
+        }] resume];
+    };
+
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSData *disk = SGCacheReadData(@"isrc-v1", tidCopy, kISRCCacheTTL);
         if (disk.length) {
             NSString *diskISRC = [[NSString alloc] initWithData:disk encoding:NSUTF8StringEncoding];
-            os_unfair_lock_lock(&sg_isrcLock);
-            [sg_isrcInFlight removeObject:tidCopy];
-            os_unfair_lock_unlock(&sg_isrcLock);
             if (normalizeISRCString(diskISRC).length) {
-                applyResolvedISRC(tidCopy, diskISRC, @"DiskCache");
+                finishISRC(diskISRC, @"DiskCache");
                 return;
             }
         }
 
-        if (!atomic_load_explicit(&sg_appleSystemActive, memory_order_acquire)) {
-            os_unfair_lock_lock(&sg_isrcLock);
-            [sg_isrcInFlight removeObject:tidCopy];
-            os_unfair_lock_unlock(&sg_isrcLock);
-            return;
-        }
-
         NSURLComponents *comps = [NSURLComponents componentsWithString:@"https://clashgram.org/v1/lyrics"];
         comps.queryItems = @[[NSURLQueryItem queryItemWithName:@"spotify_id" value:tidCopy]];
-        if (!comps.URL) {
-            os_unfair_lock_lock(&sg_isrcLock);
-            [sg_isrcInFlight removeObject:tidCopy];
-            os_unfair_lock_unlock(&sg_isrcLock);
-            return;
-        }
+        if (!comps.URL) { tryDeezer(); return; }
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:comps.URL
                                                            cachePolicy:NSURLRequestUseProtocolCachePolicy
-                                                       timeoutInterval:6.0];
+                                                       timeoutInterval:5.0];
         [req setValue:@"Prism/" @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
         [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
 
@@ -424,44 +516,8 @@ static void resolveISRCOffMainIfNeeded(NSString *trackID, NSString *title, NSStr
                     foundISRC = normalizeISRCString(root[@"isrc"]);
                 }
             }
-            if (foundISRC.length) {
-                os_unfair_lock_lock(&sg_isrcLock);
-                [sg_isrcInFlight removeObject:tidCopy];
-                os_unfair_lock_unlock(&sg_isrcLock);
-                applyResolvedISRC(tidCopy, foundISRC, @"LastWave");
-                return;
-            }
-            // Secondary fallback: lrc.red/search.json by title + artist.
-            if (titleCopy.length && artistCopy.length) {
-                NSURLComponents *sComps = [NSURLComponents componentsWithString:@"https://lrc.red/search.json"];
-                NSString *lead = [artistCopy componentsSeparatedByString:@","].firstObject ?: artistCopy;
-                sComps.queryItems = @[[NSURLQueryItem queryItemWithName:@"q" value:[NSString stringWithFormat:@"%@ %@", titleCopy, lead]]];
-                if (sComps.URL) {
-                    NSMutableURLRequest *sReq = [NSMutableURLRequest requestWithURL:sComps.URL
-                                                                        cachePolicy:NSURLRequestUseProtocolCachePolicy
-                                                                    timeoutInterval:6.0];
-                    [sReq setValue:@"Prism/" @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
-                    [[NSURLSession.sharedSession dataTaskWithRequest:sReq completionHandler:^(NSData *sData, NSURLResponse *sResp, NSError *sErr) {
-                        NSString *searchISRC = nil;
-                        if (!sErr && sData.length && [sResp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)sResp).statusCode < 400) {
-                            id root = [NSJSONSerialization JSONObjectWithData:sData options:0 error:nil];
-                            NSArray *hits = [root isKindOfClass:NSDictionary.class] ? root[@"hits"] : nil;
-                            if ([hits isKindOfClass:NSArray.class] && hits.count) {
-                                NSDictionary *first = [hits.firstObject isKindOfClass:NSDictionary.class] ? hits.firstObject : nil;
-                                searchISRC = normalizeISRCString(first[@"isrc"]);
-                            }
-                        }
-                        os_unfair_lock_lock(&sg_isrcLock);
-                        [sg_isrcInFlight removeObject:tidCopy];
-                        os_unfair_lock_unlock(&sg_isrcLock);
-                        if (searchISRC.length) applyResolvedISRC(tidCopy, searchISRC, @"LRC.RED");
-                    }] resume];
-                    return;
-                }
-            }
-            os_unfair_lock_lock(&sg_isrcLock);
-            [sg_isrcInFlight removeObject:tidCopy];
-            os_unfair_lock_unlock(&sg_isrcLock);
+            if (foundISRC.length) finishISRC(foundISRC, @"LastWave");
+            else tryDeezer();
         }] resume];
     });
 }
@@ -470,6 +526,7 @@ static void handleTrackOrPauseChange(SPTPlayerState *state) {
     BOOL paused = state ? state.isPaused : NO;
     atomic_store_explicit(&sg_paused, paused, memory_order_release);
 
+    NSString *trackURI = SGURIString(state.track.URI);
     NSString *trackID = trackIDFromState(state);
     NSString *metaISRC = isrcFromSpotifyTrack(state.track);
     NSString *lyricsISRC = trackID.length ? SGLyricsISRCForTrack(trackID) : nil;
@@ -479,9 +536,13 @@ static void handleTrackOrPauseChange(SPTPlayerState *state) {
     os_unfair_lock_lock(&sg_isrcLock);
     if (trackID.length && ![sg_currentTrackID isEqualToString:trackID]) {
         sg_currentTrackID = [trackID copy];
+        sg_currentTrackURI = [trackURI copy];
         sg_currentISRC = nil;
         sg_currentISRCSource = nil;
+        sg_lastInjectedNowPlayingISRC = nil;
         trackChanged = YES;
+    } else if (trackURI.length && !sg_currentTrackURI.length) {
+        sg_currentTrackURI = [trackURI copy];
     }
     if (!sg_currentISRC.length) {
         if (metaISRC.length) {
@@ -490,6 +551,9 @@ static void handleTrackOrPauseChange(SPTPlayerState *state) {
         } else if (lyricsISRC.length) {
             sg_currentISRC = lyricsISRC;
             sg_currentISRCSource = @"LyricsCache";
+        } else if (trackURI.length && sg_isrcMemCache[trackURI].length) {
+            sg_currentISRC = sg_isrcMemCache[trackURI];
+            sg_currentISRCSource = @"Cache";
         } else if (trackID.length && sg_isrcMemCache[trackID].length) {
             sg_currentISRC = sg_isrcMemCache[trackID];
             sg_currentISRCSource = @"Cache";
@@ -506,7 +570,7 @@ static void handleTrackOrPauseChange(SPTPlayerState *state) {
         injectCurrentISRCIntoNowPlayingOnMain(activeISRC);
         checkAppleAvailabilityForISRC(activeISRC);
     } else if (trackID.length) {
-        resolveISRCOffMainIfNeeded(trackID, state.track.trackTitle, state.track.artistName);
+        resolveISRCOffMainIfNeeded(trackID, trackURI, state.track.trackTitle, state.track.artistName);
         refreshAppleYieldState();
     } else {
         refreshAppleYieldState();
@@ -531,12 +595,16 @@ static SGMusicHapticsPlayerBridge *sg_playerBridge;
         %orig;
         return;
     }
+
     NSString *existing = normalizeISRCString(nowPlayingInfo[key]);
     if (existing.length) {
         os_unfair_lock_lock(&sg_isrcLock);
         NSString *tid = sg_currentTrackID;
+        NSString *uri = sg_currentTrackURI;
+        sg_lastInjectedNowPlayingISRC = existing;
+        sg_lastSpotifyNowPlayingInfo = [nowPlayingInfo copy];
         os_unfair_lock_unlock(&sg_isrcLock);
-        if (tid.length) applyResolvedISRC(tid, existing, @"NowPlaying");
+        if (tid.length) applyResolvedISRC(tid, uri, existing, @"NowPlaying");
         %orig;
         return;
     }
@@ -544,19 +612,34 @@ static SGMusicHapticsPlayerBridge *sg_playerBridge;
     NSString *isrc = nil;
     os_unfair_lock_lock(&sg_isrcLock);
     isrc = sg_currentISRC;
+    sg_lastSpotifyNowPlayingInfo = [nowPlayingInfo copy];
     os_unfair_lock_unlock(&sg_isrcLock);
 
     if (!isrc.length) {
         SPTPlayerState *st = SGPlayerState();
         isrc = isrcFromSpotifyTrack(st.track);
-        if (!isrc.length) {
-            NSString *tid = trackIDFromState(st);
-            if (tid.length) isrc = SGLyricsISRCForTrack(tid);
+        NSString *tid = trackIDFromState(st);
+        NSString *uri = SGURIString(st.track.URI);
+        if (!isrc.length && tid.length) isrc = SGLyricsISRCForTrack(tid);
+        if (!isrc.length && (uri.length || tid.length)) {
+            os_unfair_lock_lock(&sg_isrcLock);
+            isrc = (uri.length ? sg_isrcMemCache[uri] : nil) ?: (tid.length ? sg_isrcMemCache[tid] : nil);
+            os_unfair_lock_unlock(&sg_isrcLock);
+        }
+        if (isrc.length && tid.length) {
+            applyResolvedISRC(tid, uri, isrc, @"NowPlayingSync");
+        } else if (tid.length) {
+            resolveISRCOffMainIfNeeded(tid, uri, st.track.trackTitle, st.track.artistName);
         }
     }
     if (isrc.length) {
         NSMutableDictionary *augmented = [nowPlayingInfo mutableCopy];
         augmented[key] = isrc;
+        atomic_fetch_add_explicit(&sg_diagISRCInjectedCount, 1, memory_order_relaxed);
+        os_unfair_lock_lock(&sg_isrcLock);
+        sg_lastInjectedNowPlayingISRC = isrc;
+        sg_lastSpotifyNowPlayingInfo = [augmented copy];
+        os_unfair_lock_unlock(&sg_isrcLock);
         %orig(augmented);
         return;
     }
@@ -1234,12 +1317,14 @@ static SGMixedHaptic mixBandsLive(const SGMusicBandFrame *b) {
         ? clampFloat(0.72f * tanhf(blended * effMaster * 1.15f), 0.0f, 0.82f)
         : 0.0f;
 
+    // Keep continuous rumble sharpness LOW (0.05..0.32) so the Taptic Engine produces a warm,
+    // silky continuous body rather than harsh buzzing/clicking. Sharpness rises gently with melody/vocals.
     float totalWeight = cBass + cVocal + cMelody + cDrum;
-    float sharpness = 0.28f;
+    float sharpness = 0.12f;
     if (totalWeight > 0.001f) {
-        sharpness = (cBass * 0.14f + cVocal * 0.45f + cMelody * 0.68f + cDrum * 0.86f) / totalWeight;
+        sharpness = (cBass * 0.06f + cVocal * 0.22f + cMelody * 0.30f + cDrum * 0.26f) / totalWeight;
     }
-    sharpness = clampFloat(sharpness, 0.08f, 0.92f);
+    sharpness = clampFloat(sharpness, 0.05f, 0.32f);
 
     // Crisp transient scaling without a harsh hard floor; micro-hits below 0.06 are skipped cleanly.
     float kickRaw = (kicksGain > 0.0f && b->kickTransient > 0.0f)
@@ -1282,7 +1367,10 @@ static id<CHHapticAdvancedPatternPlayer> sg_continuousPlayer;
 static BOOL sg_continuousPlaying;
 static float sg_lastSentIntensity = -1.0f;
 static float sg_lastSentSharpness = -1.0f;
+static float sg_smoothIntensity = 0.0f;
+static float sg_smoothSharpness = 0.12f;
 static double sg_lastParamSentAt;
+static double sg_lastTransientAt;
 static double sg_retryAt;
 static double sg_backoffSec = kInitialRetryBackoff;
 static uint32_t sg_consecutiveFailures;
@@ -1321,6 +1409,9 @@ static void stopEngine(BOOL tearDownEngine) {
     sg_continuousPlaying = NO;
     sg_lastSentIntensity = -1.0f;
     sg_lastSentSharpness = -1.0f;
+    sg_smoothIntensity = 0.0f;
+    sg_smoothSharpness = 0.12f;
+    sg_lastTransientAt = 0.0;
     clearTransientPool();
     if (sg_engine && sg_engineRunning) {
         [sg_engine stopWithCompletionHandler:^(__unused NSError *error) {}];
@@ -1446,8 +1537,10 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
     }
 
     if (!sg_continuousPlayer) {
+        // Base continuous event starts warm (low sharpness 0.12) and loops seamlessly over its full
+        // 28s duration (loopEnd = 0 avoids premature loop-point clicks/seams).
         CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
-        CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.0f];
+        CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.12f];
         CHHapticEvent *hum = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
                                                            parameters:@[pInt, pSharp]
                                                          relativeTime:0.0
@@ -1465,7 +1558,7 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
             return NO;
         }
         player.loopEnabled = YES;
-        player.loopEnd = kContinuousLoopEnd;
+        player.loopEnd = 0.0;
         sg_continuousPlayer = player;
         sg_continuousPlaying = NO;
     }
@@ -1533,8 +1626,10 @@ static void sendContinuous(float intensity, float sharpness, NSTimeInterval atTi
 
 static void playTransient(float intensity, float sharpness, NSTimeInterval atTime) {
     if (!sg_engine || !sg_engineRunning) return;
+    double now = hostSeconds(mach_absolute_time());
+    if (sg_lastTransientAt > 0.0 && (now - sg_lastTransientAt) < kMinWorkerTransientGap) return;
     intensity = clampFloat(intensity, 0.06f, 0.90f);
-    sharpness = clampFloat(sharpness, 0.10f, 0.92f);
+    sharpness = clampFloat(sharpness, 0.12f, 0.85f);
 
     CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc]
         initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
@@ -1549,6 +1644,7 @@ static void playTransient(float intensity, float sharpness, NSTimeInterval atTim
     id<CHHapticPatternPlayer> player = [sg_engine createPlayerWithPattern:pattern error:&error];
     if (!player || error) return;
     if ([player startAtTime:atTime error:&error]) {
+        sg_lastTransientAt = now;
         sg_transientPool[sg_transientSlot] = player;
         sg_transientSlot = (sg_transientSlot + 1) % kTransientPoolSize;
     } else if (error) {
@@ -1569,7 +1665,7 @@ static void *playerLoop(void *unused) {
         // Block forever with 0% CPU whenever idle, paused, off, yielded to Apple, or getting 0 frames.
         dispatch_time_t wait = idle
             ? DISPATCH_TIME_FOREVER
-            : dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC));
+            : dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC));
         dispatch_semaphore_wait(sg_wake, wait);
         atomic_fetch_add_explicit(&sg_diagWorkerTicks, 1, memory_order_relaxed);
 
@@ -1603,20 +1699,32 @@ static void *playerLoop(void *unused) {
                 SGMixedHaptic mixed = mixBandsLive(&merged);
                 lastAudioAt = now;
 
+                // Asymmetric exponential envelope smoothing on continuous intensity & sharpness so
+                // stepped 24 Hz updates glide smoothly with zero clicking or chatter.
+                float targetInt = mixed.intensity;
+                float intAlpha = (targetInt > sg_smoothIntensity) ? 0.50f : 0.18f;
+                sg_smoothIntensity += intAlpha * (targetInt - sg_smoothIntensity);
+                if (sg_smoothIntensity < 0.008f && targetInt <= 0.008f) sg_smoothIntensity = 0.0f;
+
+                sg_smoothSharpness += 0.22f * (mixed.sharpness - sg_smoothSharpness);
+                sg_smoothSharpness = clampFloat(sg_smoothSharpness, 0.05f, 0.32f);
+
                 if (!sg_engineRunning && now < sg_retryAt && !atomic_load_explicit(&sg_resetBackoff, memory_order_relaxed)) {
                     idle = YES;
                     continue;
                 }
 
-                if (mixed.intensity <= 0.01f && mixed.transientIntensity <= 0.0f) {
+                if (sg_smoothIntensity <= 0.008f && mixed.transientIntensity <= 0.0f) {
+                    // Keep the single continuous player alive at 0.0 intensity during short quiet dips
+                    // so we never click/restart mid-track.
                     if (sg_continuousPlaying && sg_lastSentIntensity > 0.0f) {
-                        sendContinuous(0.0f, 0.0f, CHHapticTimeImmediate);
+                        sendContinuous(0.0f, sg_smoothSharpness, CHHapticTimeImmediate);
                     }
                     idle = !sg_engineRunning;
                 } else if (ensureEngineAndContinuousPlayer()) {
                     idle = NO;
                     NSTimeInterval at = scheduledTimeFor(merged.hostTime);
-                    sendContinuous(mixed.intensity, mixed.sharpness, CHHapticTimeImmediate);
+                    sendContinuous(sg_smoothIntensity, sg_smoothSharpness, CHHapticTimeImmediate);
                     if (mixed.transientIntensity > 0.0f) {
                         playTransient(mixed.transientIntensity, mixed.transientSharpness, at);
                     }
@@ -1631,9 +1739,11 @@ static void *playerLoop(void *unused) {
                 continue;
             }
             double elapsed = now - lastAudioAt;
-            if (elapsed >= kSilenceGateAfter && sg_continuousPlaying && sg_lastSentIntensity > 0.0f) {
-                sendContinuous(0.0f, 0.0f, CHHapticTimeImmediate);
-                atomic_fetch_add_explicit(&sg_generation, 1, memory_order_release);
+            if (elapsed >= kSilenceRampAfter && sg_continuousPlaying && sg_lastSentIntensity > 0.0f) {
+                // Smoothly decay intensity to 0.0 without hard-resetting biquads mid-song.
+                sg_smoothIntensity *= 0.45f;
+                if (sg_smoothIntensity < 0.015f) sg_smoothIntensity = 0.0f;
+                sendContinuous(sg_smoothIntensity, sg_smoothSharpness, CHHapticTimeImmediate);
             }
             if (elapsed >= kEngineStopAfter) {
                 stopEngine(NO);
@@ -1830,7 +1940,14 @@ NSString *SGMusicHapticsDiagnosticsText(void) {
     NSString *curTrack = [sg_currentTrackID copy] ?: @"none";
     NSString *curISRC = [sg_currentISRC copy] ?: @"unresolved";
     NSString *curISRCSrc = [sg_currentISRCSource copy] ?: @"-";
+    NSString *lastInjISRC = [sg_lastInjectedNowPlayingISRC copy];
     os_unfair_lock_unlock(&sg_isrcLock);
+    uint64_t isrcInjectedCount = atomic_load_explicit(&sg_diagISRCInjectedCount, memory_order_relaxed);
+    NSString *npKey = nowPlayingISRCKey();
+    NSString *liveNPISRC = (npKey.length && NSThread.isMainThread)
+        ? normalizeISRCString(MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo[npKey])
+        : lastInjISRC;
+    NSString *npStatus = liveNPISRC.length ? [NSString stringWithFormat:@"YES (%@)", liveNPISRC] : @"NO";
 
     const char *hookTag = atomic_load_explicit(&sg_diagHookTag, memory_order_relaxed);
     NSUInteger units = atomic_load_explicit(&sg_diagUnitCount, memory_order_relaxed);
@@ -1875,6 +1992,7 @@ NSString *SGMusicHapticsDiagnosticsText(void) {
          "  iOS Music Haptics: %@  |  yielding: %@\n"
          "  track: %@\n"
          "  ISRC: %@ (%@)\n"
+         "  in nowPlayingInfo: %@  |  injections: %llu\n"
          "  Apple track avail: %@  |  driving: %@\n\n"
          "3. AUDIO HOOK\n"
          "  active tap: %s\n"
@@ -1905,6 +2023,7 @@ NSString *SGMusicHapticsDiagnosticsText(void) {
         appleSysOn ? @"ON" : @"OFF", yielding ? @"YES" : @"NO",
         curTrack,
         curISRC, curISRCSrc,
+        npStatus, (unsigned long long)isrcInjectedCount,
         appleTrackAvail ? @"YES" : @"NO", appleDriving ? @"YES" : @"NO",
         hookTag ?: "none",
         startImg, propImg,
@@ -2018,7 +2137,7 @@ BOOL SGMusicHapticsFireTestPulse(NSString * __autoreleasing *errorOut) {
     [center addObserverForName:SGLyricsISRCDidLearnNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         NSString *tid = note.userInfo[@"trackID"];
         NSString *isrc = note.userInfo[@"isrc"];
-        if (tid.length && isrc.length) applyResolvedISRC(tid, isrc, @"LyricsCache");
+        if (tid.length && isrc.length) applyResolvedISRC(tid, [@"spotify:track:" stringByAppendingString:tid], isrc, @"LyricsCache");
     }];
     [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         atomic_store_explicit(&sg_active, true, memory_order_release);

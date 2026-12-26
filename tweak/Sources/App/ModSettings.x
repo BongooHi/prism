@@ -31,6 +31,8 @@
 
 static const CGFloat kRowHeight = 56;
 static char kRowKey, kInsetKey;
+static __weak UICollectionView *sg_settingsList;
+static __weak UICollectionView *sg_drawerList;
 
 static SGModRow *pageRow(NSString *title, NSString *symbol, UIViewController *(^page)(void)) {
     return SGWithSymbol(SGPageRow(title, page), symbol);
@@ -249,9 +251,13 @@ static BOOL isSettingsRoot(UIViewController *list) {
             objc_setAssociatedObject(sub, &kRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             continue;
         }
-        if (row) continue;
+        if (row) {
+            sg_settingsList = (UICollectionView *)sub;
+            continue;
+        }
         row = [[SGModSettingsRow alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(sub, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        sg_settingsList = (UICollectionView *)sub;
         [sub addSubview:row];
     }
 }
@@ -269,10 +275,14 @@ static char kDrawerInstalledKey;
     SGForEachView(((UIViewController *)self).view, ^(UIView *v) {
         if (![v isKindOfClass:UICollectionView.class] || ![NSStringFromClass(v.class) containsString:@"SideDrawerListCollectionView"]) return;
         installed = YES;
-        if (objc_getAssociatedObject(v, &kRowKey)) return;
+        if (objc_getAssociatedObject(v, &kRowKey)) {
+            sg_drawerList = (UICollectionView *)v;
+            return;
+        }
         SGModSettingsRow *row = [[SGModSettingsRow alloc] initWithFrame:CGRectZero];
         row.drawer = YES;
         objc_setAssociatedObject(v, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        sg_drawerList = (UICollectionView *)v;
         [v addSubview:row];
     });
     if (installed) objc_setAssociatedObject(self, &kDrawerInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -280,9 +290,11 @@ static char kDrawerInstalledKey;
 %end
 
 // The lists lay out after their controllers and again whenever their content changes.
+// 2-pointer fast reject skips objc_getAssociatedObject on every other UICollectionView app-wide.
 %hook UICollectionView
 - (void)layoutSubviews {
     %orig;
+    if (self != sg_settingsList && self != sg_drawerList) return;
     SGModSettingsRow *row = objc_getAssociatedObject(self, &kRowKey);
     if (row) placeRow(self, row);
 }

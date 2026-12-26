@@ -608,6 +608,11 @@ static void updateSyncedTimerSchedule(void) {
     NSMutableArray<UILabel *> *_slotLabels;
     UIFont *_monoFont;
     UIColor *_tintTextColor;
+    CGFloat _cachedFontPt;
+    CGFloat _digitWidth;
+    CGFloat _colonWidth;
+    CGFloat _minusWidth;
+    CGFloat _minMultiDigitW;
     BOOL _observing;
 }
 
@@ -645,6 +650,13 @@ static void updateSyncedTimerSchedule(void) {
     [self detachObserver];
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    // Stop the 5 Hz synced timer immediately when Now Playing closes; restart when reopened.
+    updateSyncedTimerSchedule();
+    if (self.window) triggerSyncedTimerUpdate();
+}
+
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if (object == _sourceLabel) {
         if (NSThread.isMainThread) triggerSyncedTimerUpdate();
@@ -656,7 +668,21 @@ static void updateSyncedTimerSchedule(void) {
     UILabel *src = _sourceLabel;
     if (!src) return;
     CGFloat pt = src.font ? src.font.pointSize : 12.0;
-    _monoFont = [UIFont monospacedDigitSystemFontOfSize:pt weight:UIFontWeightMedium];
+    if (!_monoFont || fabs(_cachedFontPt - pt) > 0.05) {
+        _cachedFontPt = pt;
+        _monoFont = [UIFont monospacedDigitSystemFontOfSize:pt weight:UIFontWeightMedium];
+        NSDictionary *attrs = @{NSFontAttributeName: _monoFont};
+        _colonWidth = ceil([@":" sizeWithAttributes:attrs].width) + 0.5;
+        _minusWidth = ceil([@"-" sizeWithAttributes:attrs].width) + 1.0;
+        CGFloat maxDigit = 0.0;
+        for (int d = 0; d <= 9; d++) {
+            NSString *s = [NSString stringWithFormat:@"%d", d];
+            CGFloat w = [s sizeWithAttributes:attrs].width;
+            if (w > maxDigit) maxDigit = w;
+        }
+        _digitWidth = ceil(maxDigit) + 0.5;
+        _minMultiDigitW = ceil([@"88:88" sizeWithAttributes:attrs].width) + 28.0;
+    }
     _tintTextColor = src.textColor ?: SGRSecondary();
 }
 
@@ -672,19 +698,9 @@ static void updateSyncedTimerSchedule(void) {
 }
 
 - (CGFloat)slotWidthForChar:(NSString *)ch {
-    if ([ch isEqualToString:@":"] || [ch isEqualToString:@"."]) {
-        return ceil([ch sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 0.5;
-    }
-    if ([ch isEqualToString:@"-"] || [ch isEqualToString:@"−"]) {
-        return ceil([@"-" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 1.0;
-    }
-    CGFloat maxDigit = 0.0;
-    for (int d = 0; d <= 9; d++) {
-        NSString *s = [NSString stringWithFormat:@"%d", d];
-        CGFloat w = [s sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width;
-        if (w > maxDigit) maxDigit = w;
-    }
-    return ceil(maxDigit) + 0.5;
+    if ([ch isEqualToString:@":"] || [ch isEqualToString:@"."]) return _colonWidth;
+    if ([ch isEqualToString:@"-"] || [ch isEqualToString:@"−"]) return _minusWidth;
+    return _digitWidth;
 }
 
 - (CGFloat)totalWidthForText:(NSString *)text {
@@ -701,7 +717,7 @@ static void updateSyncedTimerSchedule(void) {
     UILabel *src = _sourceLabel;
     if (!src || !self.superview) return;
     CGRect base = src.frame;
-    CGFloat minMultiDigitW = ceil([@"88:88" sizeWithAttributes:@{NSFontAttributeName: _monoFont}].width) + 28.0;
+    CGFloat minMultiDigitW = _minMultiDigitW > 0.0 ? _minMultiDigitW : 64.0;
     CGFloat targetW = MAX(MAX(base.size.width, ceil(neededW) + 28.0), minMultiDigitW);
     CGFloat targetH = MAX(base.size.height, ceil(_monoFont.lineHeight) + 4.0);
     CGFloat targetX = _rightAligned ? (CGRectGetMaxX(base) - targetW) : base.origin.x;
@@ -965,21 +981,23 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     for (UIView *owner in owners) {
         for (NSLayoutConstraint *c in owner.constraints) {
             if (c.firstItem == target && isLeadingAttrCtrl(c.firstAttribute)) {
-                if (fabs(c.constant - targetLeadInParent) > 0.25) c.constant = targetLeadInParent;
-                updatedConstraint = YES;
+                if (fabs(c.constant - targetLeadInParent) > 0.25) { c.constant = targetLeadInParent; updatedConstraint = YES; }
             } else if (c.secondItem == target && isLeadingAttrCtrl(c.secondAttribute)) {
-                if (fabs(c.constant + targetLeadInParent) > 0.25) c.constant = -targetLeadInParent;
-                updatedConstraint = YES;
+                if (fabs(c.constant + targetLeadInParent) > 0.25) { c.constant = -targetLeadInParent; updatedConstraint = YES; }
             } else if (c.firstItem == target && isTrailingAttrCtrl(c.firstAttribute)) {
-                if (fabs(c.constant + targetTrailInParent) > 0.25) c.constant = -targetTrailInParent;
-                updatedConstraint = YES;
+                if (fabs(c.constant + targetTrailInParent) > 0.25) { c.constant = -targetTrailInParent; updatedConstraint = YES; }
             } else if (c.secondItem == target && isTrailingAttrCtrl(c.secondAttribute)) {
-                if (fabs(c.constant - targetTrailInParent) > 0.25) c.constant = targetTrailInParent;
-                updatedConstraint = YES;
+                if (fabs(c.constant - targetTrailInParent) > 0.25) { c.constant = targetTrailInParent; updatedConstraint = YES; }
             }
         }
     }
     if (updatedConstraint) [host layoutIfNeeded];
+
+    // Skip redundant transform measurement/re-assignment once aligned for the current host+slider width.
+    static char kAlignedWidthsKey;
+    CGSize curPair = CGSizeMake(round(host.bounds.size.width * 2.0), round(slider.bounds.size.width * 2.0));
+    NSValue *prevPair = objc_getAssociatedObject(slider, &kAlignedWidthsKey);
+    if (!updatedConstraint && prevPair && CGSizeEqualToSize(prevPair.CGSizeValue, curPair)) return;
 
     // Measure the true final untransformed visual track edges and eliminate any remaining 2-6pt
     // cap/thumb overhang via a precise horizontal transform on `slider` (survives Auto Layout).
@@ -1018,6 +1036,7 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     if (!CGAffineTransformEqualToTransform(prevTx, nextTx) || !CGAffineTransformEqualToTransform(slider.transform, nextTx)) {
         slider.transform = nextTx;
     }
+    objc_setAssociatedObject(slider, &kAlignedWidthsKey, [NSValue valueWithCGSize:curPair], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{

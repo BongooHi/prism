@@ -377,9 +377,13 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     UIImageView *_rightIcon;
 
     // Scroll-collapse 48pt left interactive Liquid Glass circle (takes over from _leftTabBar on scroll).
+    // Also hosts lightweight _morphExpandedIcons so icons crossfade concurrently WITH the morph
+    // (never waiting for the completion block to pop in).
     UIView *_compactLeftCircle;
     UIVisualEffectView *_compactLeftGlass;
     UIImageView *_compactLeftIcon;
+    NSMutableArray<UIImageView *> *_morphExpandedIcons;
+    NSMutableArray<NSNumber *> *_cachedExpandedSlotRatios;
 
     NSArray<UIView *> *_sources;
     NSArray<UITabBarItem *> *_sourceItems;
@@ -398,6 +402,8 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
     _leftSourceIndices = [NSMutableArray array];
+    _morphExpandedIcons = [NSMutableArray array];
+    _cachedExpandedSlotRatios = [NSMutableArray array];
     _rightSourceIndex = NSNotFound;
     _selectedSourceIndex = 0;
     _cachedPlatterRect = CGRectNull;
@@ -674,7 +680,53 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     }
     _compactLeftIcon.image = [self iconForSourceIndex:focalLeftSrc active:YES];
     _compactLeftIcon.tintColor = leftActive ? accent : UIColor.whiteColor;
-    _compactLeftIcon.alpha = 1.0;
+
+    // Keep lightweight expanded morph icons in sync with _leftSourceIndices so expand/collapse
+    // animates all glyphs concurrently inside the single persistent Liquid Glass capsule.
+    NSUInteger leftCount = _leftSourceIndices.count;
+    while (_morphExpandedIcons.count > leftCount) {
+        UIImageView *extra = _morphExpandedIcons.lastObject;
+        [extra removeFromSuperview];
+        [_morphExpandedIcons removeLastObject];
+    }
+    while (_morphExpandedIcons.count < leftCount) {
+        UIImageView *iv = [UIImageView new];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.userInteractionEnabled = NO;
+        [_compactLeftGlass.contentView addSubview:iv];
+        [_morphExpandedIcons addObject:iv];
+    }
+    for (NSUInteger i = 0; i < leftCount; i++) {
+        NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
+        BOOL isSel = (srcIdx == _selectedSourceIndex);
+        UIImageView *iv = _morphExpandedIcons[i];
+        iv.image = [self iconForSourceIndex:srcIdx active:isSel];
+        iv.tintColor = isSel ? accent : UIColor.whiteColor;
+    }
+}
+
+- (void)captureExpandedSlotRatios {
+    if (_scrollCollapsed || _leftTabBar.hidden || _leftTabBar.alpha < 0.5 || !_leftSourceIndices.count) return;
+    CGRect pill = [self expandedLeftPillRect];
+    if (pill.size.width < 60.0) return;
+    NSMutableArray<NSNumber *> *xs = [NSMutableArray array];
+    SGForEachView(_leftTabBar, ^(UIView *v) {
+        if (![v isKindOfClass:UIImageView.class] || v.hidden || v.alpha < 0.01) return;
+        UIImage *img = ((UIImageView *)v).image;
+        if (!img) return;
+        BOOL matches = NO;
+        for (UITabBarItem *it in self->_leftTabBar.items) {
+            if (img == it.image || img == it.selectedImage) { matches = YES; break; }
+        }
+        if (!matches) return;
+        CGFloat cx = [self convertPoint:CGPointMake(CGRectGetMidX(v.bounds), CGRectGetMidY(v.bounds)) fromView:v].x;
+        CGFloat ratio = (cx - pill.origin.x) / pill.size.width;
+        if (ratio > 0.05 && ratio < 0.95) [xs addObject:@(ratio)];
+    });
+    if (xs.count == _leftSourceIndices.count) {
+        [xs sortUsingSelector:@selector(compare:)];
+        _cachedExpandedSlotRatios = xs;
+    }
 }
 
 #pragma mark - UITabBarDelegate & gestures
@@ -884,13 +936,47 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     if (!CGRectEqualToRect(_compactLeftCircle.frame, leftTargetFrame)) {
         _compactLeftCircle.frame = leftTargetFrame;
     }
+
+    // Synchronized icon crossfade inside _compactLeftGlass.contentView:
+    // Compact single icon fades in/out while expanded tab glyphs glide concurrently to/from their
+    // exact resting slot centers so icons never pop in late on completion.
+    CGPoint compactCenter = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
+    CGFloat focalRatio = 0.25;
+    if (_leftSourceIndices.count > 0) {
+        NSUInteger focalSlot = 0;
+        for (NSUInteger i = 0; i < _leftSourceIndices.count; i++) {
+            if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) { focalSlot = i; break; }
+        }
+        focalRatio = (focalSlot < _cachedExpandedSlotRatios.count)
+            ? _cachedExpandedSlotRatios[focalSlot].doubleValue
+            : (((CGFloat)focalSlot + 0.5) / (CGFloat)_leftSourceIndices.count);
+    }
     CGFloat leftIconSide = collapsed ? 22.0 : 25.0;
     CGRect leftIconBounds = CGRectMake(0, 0, leftIconSide, leftIconSide);
     if (!CGRectEqualToRect(_compactLeftIcon.bounds, leftIconBounds)) _compactLeftIcon.bounds = leftIconBounds;
     CGPoint leftIconCenter = collapsed
-        ? CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0)
-        : CGPointMake(MIN(leftTargetFrame.size.width * 0.25, 56.0), leftTargetFrame.size.height / 2.0);
+        ? compactCenter
+        : CGPointMake(round(expandedPill.size.width * focalRatio), expandedPill.size.height / 2.0);
     if (!CGPointEqualToPoint(_compactLeftIcon.center, leftIconCenter)) _compactLeftIcon.center = leftIconCenter;
+    _compactLeftIcon.alpha = collapsed ? 1.0 : 0.0;
+    _compactLeftIcon.transform = collapsed ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.78, 0.78);
+
+    NSUInteger morphCount = _morphExpandedIcons.count;
+    for (NSUInteger i = 0; i < morphCount; i++) {
+        UIImageView *iv = _morphExpandedIcons[i];
+        CGFloat ratio = (i < _cachedExpandedSlotRatios.count)
+            ? _cachedExpandedSlotRatios[i].doubleValue
+            : (((CGFloat)i + 0.5) / (CGFloat)MAX((NSUInteger)1, morphCount));
+        CGFloat side = collapsed ? 21.0 : 25.0;
+        CGRect ib = CGRectMake(0, 0, side, side);
+        if (!CGRectEqualToRect(iv.bounds, ib)) iv.bounds = ib;
+        CGPoint ic = collapsed
+            ? compactCenter
+            : CGPointMake(round(expandedPill.size.width * ratio), expandedPill.size.height / 2.0);
+        if (!CGPointEqualToPoint(iv.center, ic)) iv.center = ic;
+        iv.alpha = collapsed ? 0.0 : 1.0;
+        iv.transform = collapsed ? CGAffineTransformMakeScale(0.72, 0.72) : CGAffineTransformIdentity;
+    }
 
     // 3) Detached right interactive native iOS 26 Liquid Glass circle (Your Library).
     // _rightGlass resizes solely via autoresizingMask (zero conflicting manual frame writes mid-animation).
@@ -931,6 +1017,7 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
             [_leftTabBar layoutIfNeeded];
         }
         restoreTabBarPlatterVisibility(_leftTabBar);
+        [self captureExpandedSlotRatios];
     }
 }
 
@@ -947,10 +1034,10 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     [self applyLayoutForCollapsed:_scrollCollapsed];
 }
 
-// Smooth, unhurried, fully interruptible critically-damped spring (0.64s, damping 0.95) driving
-// one persistent left Liquid Glass capsule (_compactLeftCircle) between the expanded platter rect
-// and the 48pt compact circle, handing off cleanly to _leftTabBar only at resting expanded completion.
-// Zero double-glass overlap, zero mask resizing, zero mid-flight .hidden snaps.
+// Snappy native Apple Music spring (0.36s, damping 0.90), fully interruptible on scroll reversal,
+// driving one persistent left Liquid Glass capsule (_compactLeftCircle) with synchronized icon
+// crossfades inside its contentView so expanded icons glide into place during the morph (zero late
+// pop, zero double-glass overlap, zero mask resizing, zero blur flicker).
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
 
@@ -975,19 +1062,23 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         // cleanly in-place with zero .hidden swaps or glass flashes.
         [_morphAnim pauseAnimation];
         _morphAnim.reversed = !_morphAnim.reversed;
-        UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.95 initialVelocity:CGVectorMake(0, 0)];
-        [_morphAnim continueAnimationWithTimingParameters:revTiming durationFactor:0.90];
+        UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
+        [_morphAnim continueAnimationWithTimingParameters:revTiming durationFactor:0.80];
         return;
     }
 
     if (_scrollCollapsed == collapsed) return;
+    if (!collapsed) [self refreshCircleIcons];
+    else [self captureExpandedSlotRatios];
+
     BOOL fromCollapsed = _scrollCollapsed;
     _scrollCollapsed = collapsed;
     _animTargetContracted = collapsed;
     _inMorphAnim = YES;
 
     // Position the single persistent morphing left capsule at its exact starting geometry
-    // (expanded platter rect when collapsing; 48pt compact circle when expanding) before starting.
+    // (expanded platter rect with expanded icons at 100% alpha when collapsing; 48pt compact circle
+    // with compact icon at 100% alpha when expanding) before starting.
     [UIView performWithoutAnimation:^{
         [self applyGeometryForCollapsed:fromCollapsed];
         self->_leftTabBar.hidden = YES;
@@ -998,8 +1089,8 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         self->_compactLeftCircle.userInteractionEnabled = YES;
     }];
 
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.95 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.64 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
         __strong typeof(weakSelf) strong = weakSelf;

@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 
 extern __weak UIView *sgr_nowPlayingRoot;   // Redesigned/NowPlayingBar/NowPlayingBar.x, the bar
+extern BOOL sgr_stripNowPlayingRoot;        // NO in Apple Music bar mode (native bar is hidden)
 extern __weak UIView *sgr_nowPlayingCard;   // the bar's painted card, learnt from the album-colour paint
 extern __weak UIView *sgr_lyricsPageRoot;   // Redesigned/Lyrics/LyricsPage.x
 // Redesigned/Playlist/PlaylistField.x, the playlist page. Only the base surface Spotify paints the page,

@@ -8,12 +8,17 @@
 
 static void soften(UIScrollView *scrollView) {
     if (@available(iOS 26.0, *)) {
-        // The style last set here, so a layout pass the setter itself causes does not set it again.
         static char setKey;
+        static UIScrollEdgeEffectStyle *soft;
+        if (!soft) soft = UIScrollEdgeEffectStyle.softStyle;
         UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
         UIScrollEdgeEffect *bottom = scrollView.bottomEdgeEffect;
-        UIScrollEdgeEffectStyle *soft = UIScrollEdgeEffectStyle.softStyle;
-        if ((top.style == soft || [top.style isEqual:soft]) && (bottom.style == soft || [bottom.style isEqual:soft])) return;
+        id applied = objc_getAssociatedObject(scrollView, &setKey);
+        if (applied && top.style == applied && bottom.style == applied) return;
+        if ((top.style == soft || [top.style isEqual:soft]) && (bottom.style == soft || [bottom.style isEqual:soft])) {
+            objc_setAssociatedObject(scrollView, &setKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
         top.style = soft;
         bottom.style = soft;
         objc_setAssociatedObject(scrollView, &setKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

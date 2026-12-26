@@ -7,8 +7,8 @@
 #import "SGMusicAnalyzer.h"
 
 static const double kButterworthQ = 0.70710678118654752440;
-static const double kKickCooldownSec = 0.115;   // ~8.7 Hz max kick transient rate
-static const double kDrumCooldownSec = 0.095;   // ~10.5 Hz max snare/percussion rate
+static const double kKickCooldownSec = 0.145;   // ~6.9 Hz max kick transient rate (no machine-gunning)
+static const double kDrumCooldownSec = 0.120;   // ~8.3 Hz max snare/percussion rate (no buzzing)
 static const double kEmitIntervalSec = 0.042;   // ~24 Hz continuous update cadence (cuts XPC overhead >50%)
 
 typedef enum {
@@ -170,7 +170,8 @@ void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t fram
                 float norm = clampf((bassRMS - 0.008f) / 0.25f, 0.0f, 1.0f);
                 bassTarget = powf(norm, 0.80f);
             }
-            float bassAlpha = 1.0f - expf(-dt / (bassTarget > a->bassEnv ? 0.016f : 0.115f));
+            // Smooth asymmetric envelope: fast musical attack, silky decay so continuous rumble never steps/clicks.
+            float bassAlpha = 1.0f - expf(-dt / (bassTarget > a->bassEnv ? 0.024f : 0.155f));
             a->bassEnv += bassAlpha * (bassTarget - a->bassEnv);
             if (a->bassEnv < 0.003f) a->bassEnv = 0.0f;
         } else {
@@ -179,15 +180,18 @@ void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t fram
 
         if (needKicks) {
             float prevBassBase = a->slowBassBaseline;
-            a->slowBassBaseline += (1.0f - expf(-dt / 0.180f)) * (bassRMS - a->slowBassBaseline);
+            float prevRMS = a->prevBassRMS;
+            a->slowBassBaseline += (1.0f - expf(-dt / 0.200f)) * (bassRMS - a->slowBassBaseline);
+            a->prevBassRMS = bassRMS;
             float bassDelta = bassRMS - prevBassBase;
-            float bassRatio = bassRMS / (prevBassBase + 0.012f);
+            float bassRatio = bassRMS / (prevBassBase + 0.014f);
+            BOOL risingEdge = (bassRMS > prevRMS * 1.08f) && (bassRMS - prevRMS > 0.006f);
             uint64_t kickCooldownTicks = (uint64_t)(kKickCooldownSec * a->ticksPerSecond);
             BOOL kickReady = (a->lastKickTicks == 0) ||
                              (hostTime >= a->lastKickTicks && (hostTime - a->lastKickTicks) >= kickCooldownTicks);
-            if (bassRMS > 0.032f && bassDelta > 0.025f && bassRatio > 1.45f && kickReady) {
+            if (risingEdge && bassRMS > 0.036f && bassDelta > 0.028f && bassRatio > 1.50f && kickReady) {
                 a->lastKickTicks = hostTime;
-                float kickHit = clampf(0.20f + bassDelta * 3.8f, 0.15f, 1.0f);
+                float kickHit = clampf(0.20f + bassDelta * 3.6f, 0.15f, 1.0f);
                 if (kickHit > a->pendingKick) a->pendingKick = kickHit;
             }
         }
@@ -203,7 +207,7 @@ void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t fram
             float norm = clampf((vocalRMS - 0.006f) / 0.15f, 0.0f, 1.0f);
             vocalTarget = powf(norm, 0.78f);
         }
-        float vocalAlpha = 1.0f - expf(-dt / (vocalTarget > a->vocalEnv ? 0.026f : 0.140f));
+        float vocalAlpha = 1.0f - expf(-dt / (vocalTarget > a->vocalEnv ? 0.032f : 0.165f));
         a->vocalEnv += vocalAlpha * (vocalTarget - a->vocalEnv);
         if (a->vocalEnv < 0.003f) a->vocalEnv = 0.0f;
     } else {
@@ -218,7 +222,7 @@ void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t fram
             float norm = clampf((melodyRMS - 0.0055f) / 0.14f, 0.0f, 1.0f);
             melodyTarget = powf(norm, 0.78f);
         }
-        float melodyAlpha = 1.0f - expf(-dt / (melodyTarget > a->melodyEnv ? 0.015f : 0.125f));
+        float melodyAlpha = 1.0f - expf(-dt / (melodyTarget > a->melodyEnv ? 0.022f : 0.150f));
         a->melodyEnv += melodyAlpha * (melodyTarget - a->melodyEnv);
         if (a->melodyEnv < 0.003f) a->melodyEnv = 0.0f;
     } else {
@@ -229,25 +233,28 @@ void SGMusicAnalyzerProcess(SGMusicAnalyzer *a, const float *mono, uint32_t fram
     if (needDrums) {
         float drumRMS = sqrtf((float)(drumSumSq * invFrames));
         float prevDrumBase = a->slowDrumBaseline;
-        a->slowDrumBaseline += (1.0f - expf(-dt / 0.140f)) * (drumRMS - a->slowDrumBaseline);
+        float prevRMS = a->prevDrumRMS;
+        a->slowDrumBaseline += (1.0f - expf(-dt / 0.160f)) * (drumRMS - a->slowDrumBaseline);
+        a->prevDrumRMS = drumRMS;
         float drumDelta = drumRMS - prevDrumBase;
-        float drumRatio = drumRMS / (prevDrumBase + 0.007f);
+        float drumRatio = drumRMS / (prevDrumBase + 0.008f);
 
         float drumBodyTarget = 0.0f;
-        if (drumDelta > 0.004f) {
-            float norm = clampf((drumDelta - 0.004f) / 0.065f, 0.0f, 1.0f);
+        if (drumDelta > 0.005f) {
+            float norm = clampf((drumDelta - 0.005f) / 0.068f, 0.0f, 1.0f);
             drumBodyTarget = powf(norm, 0.80f);
         }
-        float drumBodyAlpha = 1.0f - expf(-dt / (drumBodyTarget > a->drumBodyEnv ? 0.010f : 0.060f));
+        float drumBodyAlpha = 1.0f - expf(-dt / (drumBodyTarget > a->drumBodyEnv ? 0.018f : 0.095f));
         a->drumBodyEnv += drumBodyAlpha * (drumBodyTarget - a->drumBodyEnv);
         if (a->drumBodyEnv < 0.003f) a->drumBodyEnv = 0.0f;
 
+        BOOL risingEdge = (drumRMS > prevRMS * 1.08f) && (drumRMS - prevRMS > 0.004f);
         uint64_t drumCooldownTicks = (uint64_t)(kDrumCooldownSec * a->ticksPerSecond);
         BOOL drumReady = (a->lastDrumTicks == 0) ||
                          (hostTime >= a->lastDrumTicks && (hostTime - a->lastDrumTicks) >= drumCooldownTicks);
-        if (drumRMS > 0.015f && drumDelta > 0.010f && drumRatio > 1.48f && drumReady) {
+        if (risingEdge && drumRMS > 0.018f && drumDelta > 0.013f && drumRatio > 1.55f && drumReady) {
             a->lastDrumTicks = hostTime;
-            float drumHit = clampf(0.18f + drumDelta * 6.8f, 0.14f, 1.0f);
+            float drumHit = clampf(0.18f + drumDelta * 6.2f, 0.14f, 1.0f);
             if (drumHit > a->pendingDrum) a->pendingDrum = drumHit;
         }
     } else {
