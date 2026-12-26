@@ -29,6 +29,9 @@ extern NSNotificationName const SGCacheWillClearNotification;
 extern NSNotificationName const SGCacheDidClearNotification;
 unsigned long long SGCacheDiskUsageBytes(void);
 NSString *SGCacheFormattedDiskUsage(void);
+unsigned long long SGCacheRAMUsageBytes(void);
+unsigned long long SGMediaCacheRAMUsageBytes(void);
+NSString *SGCacheFormattedRAMUsage(void);
 void SGCacheClearAll(void);
 
 // Bounded LRU media cache (150 MB disk cap + 32 MB memory cap) under Library/Caches/com.prism.media,

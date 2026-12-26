@@ -31,6 +31,7 @@
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Lyrics/SGSpicyBridge.h"
 #import "Shared/Haptics/Haptics.h"
+#import "Shared/Canvas/Canvas.h"
 #import "Player.h"
 #import "PlayerQueue.h"
 
@@ -83,11 +84,13 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
 @property (nonatomic, readonly) SGRSpicyLyricsView *lyrics;
 @property (nonatomic, readonly) SGRInlineQueueView *queueView;
 - (void)showMode:(SGRPlayerOverlayMode)mode;
+- (void)syncQueueCanvas;
 @end
 
 @implementation SGRPlayerLyricsOverlay {
     UIView *_thumb, *_stage;
     UIImageView *_cover;
+    AVPlayerLayer *_queueCanvasLayer;
     SGRSpicyLyricsView *_lyrics;
     SGRInlineQueueView *_queueView;
 }
@@ -101,11 +104,44 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
     _cover.clipsToBounds = YES;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     _cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _queueCanvasLayer = [AVPlayerLayer layer];
+    _queueCanvasLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    _queueCanvasLayer.opacity = 0.0f;
+    [_cover.layer addSublayer:_queueCanvasLayer];
     [_thumb addSubview:_cover];
     _stage = [[UIView alloc] initWithFrame:CGRectZero];
     [self addSubview:_stage];
     [self addSubview:_thumb];
+    [[SGCanvasManager shared] registerSurface:_queueCanvasLayer role:SGCanvasSurfaceQueue];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncQueueCanvas) name:SGCanvasDidUpdateNotification object:nil];
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [[SGCanvasManager shared] unregisterSurfaceForRole:SGCanvasSurfaceQueue];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _queueCanvasLayer.frame = _cover.bounds;
+    [CATransaction commit];
+}
+
+- (void)syncQueueCanvas {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!CGRectEqualToRect(_queueCanvasLayer.frame, _cover.bounds)) {
+        _queueCanvasLayer.frame = _cover.bounds;
+    }
+    BOOL show = (sg_mode == SGRPlayerOverlayQueue) && [[SGCanvasManager shared] isRoleActiveAndReady:SGCanvasSurfaceQueue];
+    float target = show ? 1.0f : 0.0f;
+    if (fabsf(_queueCanvasLayer.opacity - target) > 0.01f) {
+        _queueCanvasLayer.opacity = target;
+    }
+    [CATransaction commit];
 }
 
 - (UIView *)thumb { return _thumb; }
@@ -334,6 +370,9 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
 
     sg_mode = targetMode;
     SGRPlayerLyricsChanged();
+    [[SGCanvasManager shared] setInlineLyricsOccluding:(targetMode == SGRPlayerOverlayLyrics)];
+    [[SGCanvasManager shared] setSurfaceVisible:(targetMode == SGRPlayerOverlayQueue) role:SGCanvasSurfaceQueue];
+    SGRPlayerCanvasRefreshVisibility();
     // Darken ONLY the moving artwork background layer strictly behind all Lyrics/Queue UI.
     [SGRPlayerField() setLyricsReadabilityActive:(targetMode == SGRPlayerOverlayLyrics || targetMode == SGRPlayerOverlayQueue) animated:animated];
 
@@ -585,6 +624,7 @@ static void replace(void) {
     overlay.thumb.transform = thumbTransform(l);
     overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
     syncThumbPlate(overlay, l, YES);
+    [overlay syncQueueCanvas];
     if (sg_mode == SGRPlayerOverlayLyrics) overlay.lyrics.frame = overlay.stage.bounds;
     else if (sg_mode == SGRPlayerOverlayQueue) overlay.queueView.frame = overlay.stage.bounds;
     SGRPlayerCoverList().alpha = 0;

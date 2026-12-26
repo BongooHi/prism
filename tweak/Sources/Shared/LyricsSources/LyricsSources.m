@@ -137,8 +137,10 @@ static void sendOffMainTracked(NSString *trackID, NSURLRequest *request, BOOL si
             }
         }
         NSURL *url = request.URL;
+        SGTelemetryLyricsNetBegan();
         __block NSURLSessionDataTask *task = nil;
         task = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            SGTelemetryLyricsNetEnded();
             unregisterTaskForTrack(trackID, task);
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
             BOOL cancelled = (error && error.code == NSURLErrorCancelled);

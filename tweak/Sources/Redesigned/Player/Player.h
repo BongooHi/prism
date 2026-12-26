@@ -49,6 +49,11 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host);
 // Hides the cover on screen and its shadow, or shows them again, for a stand-in to fly in its place
 // (PlayerMorph.x).
 void SGRPlayerSetCoverHidden(BOOL hidden);
+// Smoothly fades only the inner static cover image + shadow plate while full-bleed Canvas renders,
+// keeping the paging collection view interactive for swipe-to-skip and double-tap gestures.
+void SGRPlayerSetCoverHiddenForCanvas(BOOL hidden);
+// Refreshes Now Playing Canvas visibility after inline Lyrics / Queue open or close.
+void SGRPlayerCanvasRefreshVisibility(void);
 
 #pragma mark - the lyrics & inline queue in the player (PlayerLyrics.x)
 

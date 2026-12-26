@@ -13,6 +13,7 @@
 // front of whatever that view still fills itself with, rather than behind the whole page.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/Canvas/Canvas.h"
 
 static char kPageGlassKey, kPageFluidKey;
 static NSHashTable<SGRFluidArtworkView *> *sg_lyricsFluids;
@@ -43,6 +44,18 @@ static UIView *clearAncestors(UIView *view) {
 }
 
 %hook _TtC32Lyrics_FullscreenElementPageImpl14FullscreenView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *page = (UIView *)self;
+    [[SGCanvasManager shared] setFullscreenLyricsOccluding:(page.window != nil && !page.hidden)];
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    UIView *page = (UIView *)self;
+    [[SGCanvasManager shared] setFullscreenLyricsOccluding:(page.window != nil && !hidden)];
+}
+
 // A colour kept here is re-applied whenever UIKit feels like it, so it is refused outright.
 - (void)setBackgroundColor:(UIColor *)color {
     static dispatch_once_t once;

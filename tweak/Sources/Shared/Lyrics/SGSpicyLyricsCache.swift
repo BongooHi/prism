@@ -16,6 +16,9 @@ import os
 
 private let sgSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+@_silgen_name("SGTelemetryLyricsSQLiteOp")
+private func sgTelemetryLyricsSQLiteOp()
+
 @objc public enum SGTrackCacheSlot: Int {
     case lyrics = 0
     case sing = 1
@@ -443,6 +446,7 @@ public final class SGSpicyLyricsCache: NSObject {
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
             defer { sqlite3_finalize(stmt) }
+            sgTelemetryLyricsSQLiteOp()
 
             _ = trackURI.withCString { ptr in
                 sqlite3_bind_text(stmt, 1, ptr, -1, sgSQLiteTransient)
@@ -615,6 +619,7 @@ public final class SGSpicyLyricsCache: NSObject {
                     }
                     sqlite3_bind_int64(stmt, 7, nowSec)
                     sqlite3_step(stmt)
+                    sgTelemetryLyricsSQLiteOp()
                 }
             }
 

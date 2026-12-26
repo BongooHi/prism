@@ -107,7 +107,9 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     field.hidden = NO;
     sg_field = field;
     if (field.superview != plane) [plane addSubview:field];
-    else if (plane.subviews.lastObject != field) [plane bringSubviewToFront:field];
+    else if (plane.subviews.lastObject != field && ![NSStringFromClass(plane.subviews.lastObject.class) isEqualToString:@"SGRPlayerCanvasView"]) {
+        [plane bringSubviewToFront:field];
+    }
     if (!CGRectEqualToRect(field.frame, plane.bounds)) field.frame = plane.bounds;
 }
 

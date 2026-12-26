@@ -215,3 +215,6 @@ void SGKaraokeCancelFetchForTrack(NSString *trackID);
 // Returns YES if spclient color-lyrics fetch for trackID is currently in flight or exhausted empty.
 BOOL SGKaraokeIsFetchingSpotify(NSString *trackID);
 BOOL SGKaraokeDidExhaustSpotify(NSString *trackID);
+// Snapshot of Spotify's captured spclient request headers (Authorization, client-token, etc.),
+// nil until Spotify makes its first authenticated spclient call. Safe from any thread.
+NSDictionary<NSString *, NSString *> *SGKaraokeSpclientHeaders(void);

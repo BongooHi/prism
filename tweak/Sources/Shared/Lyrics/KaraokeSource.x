@@ -28,6 +28,12 @@ static NSMutableSet<NSString *> *sg_spotifyAsking;
 static NSMutableSet<NSString *> *sg_spotifyExhausted;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_losses;   // requests lost in a row, by track
 static NSDictionary<NSString *, NSString *> *sg_spclientHeaders;
+
+NSDictionary<NSString *, NSString *> *SGKaraokeSpclientHeaders(void) {
+    @synchronized (@"sg_spclientHeaders") {
+        return [sg_spclientHeaders copy];
+    }
+}
 static NSString *sg_pendingSpotifyTrack;
 static NSURLSessionDataTask *sg_spotifyTask;
 static NSString *sg_spotifyTaskTrack;
@@ -66,7 +72,9 @@ static void rememberHeaders(NSURLSession *session, NSURLRequest *request) {
         if (all[name]) headers[name] = all[name];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        sg_spclientHeaders = headers;
+        @synchronized (@"sg_spclientHeaders") {
+            sg_spclientHeaders = [headers copy];
+        }
         NSString *pending = sg_pendingSpotifyTrack;
         if (pending.length) {
             if (sg_spotifyTask) {

@@ -25,6 +25,7 @@
 #import "Shared/AudioEffects/AudioEffectsPage.h"
 #import "Shared/LiveActivity/LiveActivity.h"
 #import "Shared/Power/Power.h"
+#import "Shared/ResourceMonitor/ResourceMonitor.h"
 #import "App/About/About.h"
 #import "Pages.h"
 #import "PrismHeroHeader.h"
@@ -39,6 +40,11 @@ static SGModRow *pageRow(NSString *title, NSString *symbol, UIViewController *(^
 }
 
 static UIViewController *diagnosticsPage(void) {
+    SGModRow *resMon = pageRow(@"Resource Monitor", @"gauge.with.dots.needle.67percent", ^UIViewController *{
+        return SGResourceMonitorPage();
+    });
+    resMon.value = ^NSString *{ return SGResourceMonitorSummary(); };
+
     SGModRow *hapticsDiag = pageRow(@"Music Haptics Diagnostics", @"waveform.path.ecg", ^UIViewController *{
         return SGMusicHapticsDiagnosticsPage();
     });
@@ -58,6 +64,8 @@ static UIViewController *diagnosticsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Diagnostics"
                                       intro:@"Inspect live tweak telemetry and runtime hook status. Diagnostic timers run only while their dedicated page is onscreen."
                                    sections:@[
+                                       SGNotedSection(@"Performance & Resources", @[resMon],
+                                                      @"Live 1 Hz CPU %, phys_footprint RAM, thermal state, FPS, SGCache RAM, top threads, and a shrinkable Floating PiP overlay. OFF by default with zero background overhead."),
                                        SGNotedSection(@"Audio & Haptics", @[hapticsDiag],
                                                       @"Opens a dedicated live telemetry view for Music Haptics gates, Apple native MAMusicHapticsManager handoff, audio tap, 5-band levels, and a direct Taptic pulse test."),
                                        SGNotedSection(@"Runtime & Hooks", @[buildInfo, audioHook, propHook],

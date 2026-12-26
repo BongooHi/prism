@@ -230,7 +230,7 @@ static BOOL fieldHierarchyIsVisible(UIView *view) {
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification,
                                       UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification,
                                       NSProcessInfoPowerStateDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification,
-                                      SGPowerThrottleDidChangeNotification]) {
+                                      SGPowerThrottleDidChangeNotification, SGCanvasFullScreenStateDidChangeNotification]) {
         [center addObserver:self selector:@selector(updateMotionSoon:) name:name object:nil];
     }
     SGRObservePlayerTransition(self, ^(id owner) { [owner updateMotion]; }, ^(id owner) { [owner updateMotion]; });
@@ -279,7 +279,8 @@ static BOOL fieldHierarchyIsVisible(UIView *view) {
     // A locked phone keeps the player in its window, so being in front counts as much as being in one.
     BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     BOOL visible = fieldHierarchyIsVisible(self) && !_renderingSuspended;
-    BOOL moving = _flows && !_flow.hidden && visible && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
+    BOOL moving = _flows && !_flow.hidden && visible && front && !SGTelemetryCanvasIsFullScreenActive()
+               && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
                && !SGPowerIsThrottled() && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld;
     if (moving == _flow.moving) return;
     _flow.moving = moving;

@@ -1,7 +1,98 @@
 #import <CommonCrypto/CommonDigest.h>
+#import <os/lock.h>
 #import "SGCache.h"
 #import "SGPower.h"
 #import "SGLog.h"
+
+@interface SGCacheRAMTracker : NSObject <NSCacheDelegate>
+- (void)recordObject:(id)obj cost:(NSUInteger)cost;
+- (void)reset;
+- (unsigned long long)bytes;
+@end
+
+@implementation SGCacheRAMTracker {
+    os_unfair_lock _lock;
+    NSMapTable<id, NSNumber *> *_costs;
+    unsigned long long _total;
+}
+
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    _lock = OS_UNFAIR_LOCK_INIT;
+    _costs = [[NSMapTable alloc] initWithKeyOptions:(NSPointerFunctionsOpaqueMemory | NSPointerFunctionsObjectPointerPersonality)
+                                       valueOptions:NSPointerFunctionsStrongMemory
+                                           capacity:64];
+    return self;
+}
+
+- (void)recordObject:(id)obj cost:(NSUInteger)cost {
+    if (!obj) return;
+    os_unfair_lock_lock(&_lock);
+    NSNumber *prev = [_costs objectForKey:obj];
+    if (prev) {
+        unsigned long long oldCost = prev.unsignedLongLongValue;
+        _total = (_total >= oldCost) ? (_total - oldCost) : 0;
+    }
+    [_costs setObject:@(cost) forKey:obj];
+    _total += (unsigned long long)cost;
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (void)cache:(__unused NSCache *)cache willEvictObject:(id)obj {
+    if (!obj) return;
+    os_unfair_lock_lock(&_lock);
+    NSNumber *prev = [_costs objectForKey:obj];
+    if (prev) {
+        unsigned long long oldCost = prev.unsignedLongLongValue;
+        _total = (_total >= oldCost) ? (_total - oldCost) : 0;
+        [_costs removeObjectForKey:obj];
+    }
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (void)reset {
+    os_unfair_lock_lock(&_lock);
+    [_costs removeAllObjects];
+    _total = 0;
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (unsigned long long)bytes {
+    os_unfair_lock_lock(&_lock);
+    unsigned long long total = _total;
+    os_unfair_lock_unlock(&_lock);
+    return total;
+}
+
+@end
+
+static SGCacheRAMTracker *dataTracker(void) {
+    static SGCacheRAMTracker *t;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [SGCacheRAMTracker new]; });
+    return t;
+}
+
+static SGCacheRAMTracker *objectTracker(void) {
+    static SGCacheRAMTracker *t;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [SGCacheRAMTracker new]; });
+    return t;
+}
+
+static SGCacheRAMTracker *mediaDataTracker(void) {
+    static SGCacheRAMTracker *t;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [SGCacheRAMTracker new]; });
+    return t;
+}
+
+static SGCacheRAMTracker *mediaObjectTracker(void) {
+    static SGCacheRAMTracker *t;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [SGCacheRAMTracker new]; });
+    return t;
+}
 
 static const NSUInteger kMemoryDataLimit = 16 * 1024 * 1024;   // 16 MB raw data cache
 static const NSUInteger kMemoryObjectLimit = 32 * 1024 * 1024; // 32 MB decoded object/image cache
@@ -35,6 +126,7 @@ static NSCache<NSString *, NSData *> *dataCache(void) {
         cache = [NSCache new];
         cache.totalCostLimit = kMemoryDataLimit;
         cache.countLimit = 256;
+        cache.delegate = dataTracker();
     });
     return cache;
 }
@@ -46,6 +138,7 @@ static NSCache<NSString *, id> *objectCache(void) {
         cache = [NSCache new];
         cache.countLimit = kMemoryObjectCount;
         cache.totalCostLimit = kMemoryObjectLimit;
+        cache.delegate = objectTracker();
     });
     return cache;
 }
@@ -59,9 +152,13 @@ __attribute__((constructor)) static void sg_cacheMemoryWarningInit(void) {
                                                      queue:nil
                                                 usingBlock:^(__unused NSNotification *note) {
         [dataCache() removeAllObjects];
+        [dataTracker() reset];
         [objectCache() removeAllObjects];
+        [objectTracker() reset];
         [mediaDataCache() removeAllObjects];
+        [mediaDataTracker() reset];
         [mediaObjectCache() removeAllObjects];
+        [mediaObjectTracker() reset];
     }];
 }
 
@@ -174,13 +271,17 @@ NSData *SGCacheReadData(NSString *space, NSString *key, NSTimeInterval maxAge) {
     NSData *hit = [dataCache() objectForKey:mkey];
     if (hit) return hit;
     NSData *data = SGCacheReadDiskData(space, key, maxAge);
-    if (data.length) [dataCache() setObject:data forKey:mkey cost:data.length];
+    if (data.length) {
+        [dataTracker() recordObject:data cost:data.length];
+        [dataCache() setObject:data forKey:mkey cost:data.length];
+    }
     return data;
 }
 
 void SGCacheWriteData(NSString *space, NSString *key, NSData *data) {
     if (!key.length || !data.length) return;
     NSString *mkey = memoryKey(space, key);
+    [dataTracker() recordObject:data cost:data.length];
     [dataCache() setObject:data forKey:mkey cost:data.length];
     SGCacheWriteDiskData(space, key, data);
 }
@@ -193,6 +294,7 @@ id SGCacheReadObject(NSString *space, NSString *key) {
 
 void SGCacheWriteObject(NSString *space, NSString *key, id object, NSUInteger cost) {
     if (!key.length || !object) return;
+    [objectTracker() recordObject:object cost:cost];
     [objectCache() setObject:object forKey:memoryKey(space, key) cost:cost];
 }
 
@@ -214,6 +316,7 @@ static NSCache<NSString *, NSData *> *mediaDataCache(void) {
         cache = [NSCache new];
         cache.totalCostLimit = kMediaMemoryDataLimit;
         cache.countLimit = 180;
+        cache.delegate = mediaDataTracker();
     });
     return cache;
 }
@@ -225,6 +328,7 @@ static NSCache<NSString *, id> *mediaObjectCache(void) {
         cache = [NSCache new];
         cache.countLimit = kMediaMemoryObjectCount;
         cache.totalCostLimit = kMediaMemoryDataLimit;
+        cache.delegate = mediaObjectTracker();
     });
     return cache;
 }
@@ -297,6 +401,7 @@ NSData *SGMediaCacheReadData(NSString *space, NSString *key, NSTimeInterval maxA
     }
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
     if (data.length) {
+        [mediaDataTracker() recordObject:data cost:data.length];
         [mediaDataCache() setObject:data forKey:mkey cost:data.length];
         // Refresh mtime for LRU ordering.
         dispatch_async(ioQueue(), ^{
@@ -309,6 +414,7 @@ NSData *SGMediaCacheReadData(NSString *space, NSString *key, NSTimeInterval maxA
 void SGMediaCacheWriteData(NSString *space, NSString *key, NSData *data) {
     if (!key.length || !data.length) return;
     NSString *mkey = memoryKey(space, key);
+    [mediaDataTracker() recordObject:data cost:data.length];
     [mediaDataCache() setObject:data forKey:mkey cost:data.length];
     if (!SGPowerDiskCacheEnabled()) return;
 
@@ -364,7 +470,11 @@ void SGMediaCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image)) {
         NSData *cachedData = SGMediaCacheReadData(@"artwork", key, kArtworkMaxAge);
         if (cachedData.length) {
             UIImage *img = [UIImage imageWithData:cachedData];
-            if (img) [mediaObjectCache() setObject:img forKey:objKey cost:imageBitmapCost(img, cachedData.length)];
+            if (img) {
+                NSUInteger cost = imageBitmapCost(img, cachedData.length);
+                [mediaObjectTracker() recordObject:img cost:cost];
+                [mediaObjectCache() setObject:img forKey:objKey cost:cost];
+            }
             finish(img);
             return;
         }
@@ -374,7 +484,9 @@ void SGMediaCacheFetchArtwork(NSURL *url, void (^done)(UIImage *image)) {
             UIImage *img = (!error && status >= 200 && status < 300 && data.length) ? [UIImage imageWithData:data] : nil;
             if (img) {
                 SGMediaCacheWriteData(@"artwork", key, data);
-                [mediaObjectCache() setObject:img forKey:objKey cost:imageBitmapCost(img, data.length)];
+                NSUInteger cost = imageBitmapCost(img, data.length);
+                [mediaObjectTracker() recordObject:img cost:cost];
+                [mediaObjectCache() setObject:img forKey:objKey cost:cost];
             }
             finish(img);
         }] resume];
@@ -422,11 +534,27 @@ NSString *SGMediaCacheFormattedDiskUsage(void) {
 
 void SGMediaCacheClearAll(void) {
     [mediaDataCache() removeAllObjects];
+    [mediaDataTracker() reset];
     [mediaObjectCache() removeAllObjects];
+    [mediaObjectTracker() reset];
     dispatch_sync(ioQueue(), ^{
         [NSFileManager.defaultManager removeItemAtPath:mediaCacheRoot() error:nil];
     });
     SGLog(@"media cache: cleared memory and disk cache");
+}
+
+unsigned long long SGCacheRAMUsageBytes(void) {
+    return [dataTracker() bytes] + [objectTracker() bytes];
+}
+
+unsigned long long SGMediaCacheRAMUsageBytes(void) {
+    return [mediaDataTracker() bytes] + [mediaObjectTracker() bytes];
+}
+
+NSString *SGCacheFormattedRAMUsage(void) {
+    unsigned long long bytes = SGCacheRAMUsageBytes() + SGMediaCacheRAMUsageBytes();
+    if (bytes == 0) return @"0 MB";
+    return [NSString stringWithFormat:@"%.1f MB", (double)bytes / (1024.0 * 1024.0)];
 }
 
 unsigned long long SGCacheDiskUsageBytes(void) {
@@ -459,7 +587,9 @@ NSNotificationName const SGCacheDidClearNotification = @"spotifyglass.cache.didC
 void SGCacheClearAll(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:SGCacheWillClearNotification object:nil];
     [dataCache() removeAllObjects];
+    [dataTracker() reset];
     [objectCache() removeAllObjects];
+    [objectTracker() reset];
     dispatch_sync(ioQueue(), ^{
         [NSFileManager.defaultManager removeItemAtPath:cacheRoot() error:nil];
     });

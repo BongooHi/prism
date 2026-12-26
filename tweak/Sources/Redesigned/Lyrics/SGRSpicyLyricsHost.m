@@ -59,6 +59,8 @@
 - (void)spicyLyricsDidTapSeekToMs:(NSInteger)ms;
 - (void)spicyLyricsDidTriggerHaptic;
 - (void)spicyLyricsDidLongPressLineAtIndex:(NSInteger)index lineText:(NSString *)lineText;
+- (void)spicyLyricsReportDisplayLinkActive:(BOOL)active;
+- (void)spicyLyricsReportDisplayLinkTick;
 @end
 
 @interface SGRSpicyLyricsHostCoordinator : NSObject <SGRSpicyLyricsHostDelegate, SGPlayerStateObserver>
@@ -403,6 +405,16 @@
             SGRShowMeanings(lineText, found);
         }
     });
+}
+
+- (void)spicyLyricsReportDisplayLinkActive:(BOOL)active {
+    static NSInteger activeCount = 0;
+    activeCount = MAX(0, activeCount + (active ? 1 : -1));
+    SGTelemetrySpicySetDisplayLink(activeCount > 0, (int32_t)activeCount);
+}
+
+- (void)spicyLyricsReportDisplayLinkTick {
+    SGTelemetrySpicyFrameTicked();
 }
 
 @end

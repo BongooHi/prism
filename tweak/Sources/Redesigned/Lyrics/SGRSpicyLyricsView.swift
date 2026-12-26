@@ -100,6 +100,9 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     @objc func spicyLyricsDidTriggerHaptic()
     @objc(spicyLyricsDidLongPressLineAtIndex:lineText:)
     func spicyLyricsDidLongPressLine(atIndex index: Int, lineText: String)
+    @objc(spicyLyricsReportDisplayLinkActive:)
+    func spicyLyricsReportDisplayLinkActive(_ active: Bool)
+    @objc func spicyLyricsReportDisplayLinkTick()
 }
 
 // MARK: - 1:1 Port of SpringSimulation.kt (Fractality's spr.lua, MIT)
@@ -3886,7 +3889,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         toastHideWorkItem?.cancel()
         autoResumeWorkItem?.cancel()
         displayLinkDelayWorkItem?.cancel()
-        displayLink?.invalidate()
+        if displayLink != nil {
+            displayLink?.invalidate()
+            displayLink = nil
+            hostDelegate?.spicyLyricsReportDisplayLinkActive(false)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -4325,9 +4332,13 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private func stopDisplayLink() {
         displayLinkDelayWorkItem?.cancel()
         displayLinkDelayWorkItem = nil
+        let wasRunning = (displayLink != nil)
         displayLink?.invalidate()
         displayLink = nil
         lastClockTimestamp = 0
+        if wasRunning {
+            hostDelegate?.spicyLyricsReportDisplayLinkActive(false)
+        }
     }
 
     private func syncLoadingIndicatorMotion() {
@@ -4473,6 +4484,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
         link.add(to: .main, forMode: .common)
         displayLink = link
+        hostDelegate?.spicyLyricsReportDisplayLinkActive(true)
     }
 
     // MARK: - Document Rebuilding & Extras Corner Menu
@@ -5207,6 +5219,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             stopDisplayLink()
             return
         }
+        delegate.spicyLyricsReportDisplayLinkTick()
 
         let trackID = delegate.spicyLyricsCurrentTrackID()
         let trackChanged = (trackID != currentTrackID)

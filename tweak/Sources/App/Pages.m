@@ -5,6 +5,7 @@
 #import "Pages.h"
 #import "Shared/ArtistBlock/ArtistBlock.h"
 #import "Shared/ArtistHeaders/ArtistHeaders.h"
+#import "Shared/Canvas/Canvas.h"
 #import "Shared/Gestures/Gestures.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsMeanings/Meanings.h"
@@ -121,9 +122,13 @@ UIViewController *SGPlayerSettingsPage(void) {
     };
     BOOL native = !SGRedesignedUIStored();
 
+    SGModRow *canvas = SGWithSymbol(SGPageRow(@"Animated Artwork & Canvas", ^UIViewController *{ return SGCanvasSettingsPage(); }), @"sparkles.tv.fill");
+    canvas.value = ^NSString *{ return SGCanvasSummary(); };
+
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObject:SGSection(nil, @[
         SGWithSymbol(SGPageRow(@"Gestures", ^UIViewController *{ return SGGesturesSettingsPage(); }), @"hand.tap"),
         SGWithSymbol(SGPageRow(@"Lyrics", ^UIViewController *{ return lyricsPage(); }), @"quote.bubble.fill"),
+        canvas,
         SGWithSymbol(blocked, @"person.crop.circle.badge.xmark"),
     ])];
     NSMutableArray<SGModRow *> *pages = [NSMutableArray array];

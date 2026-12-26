@@ -10,6 +10,7 @@
 #import "Redesigned/Navbar/Navbar.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Canvas/Canvas.h"
 #import "NowPlayingBar.h"
 
 static const CGFloat kCardRadius = 26;
@@ -88,6 +89,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 @implementation SGRAppleMiniBar {
     UIVisualEffectView *_glassView;
     UIImageView *_artworkView;
+    AVPlayerLayer *_miniCanvasLayer;
     UIView *_textWrap;
     CAGradientLayer *_textFadeMask;
     UILabel *_titleLabel;
@@ -135,6 +137,10 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _artworkView.clipsToBounds = YES;
     _artworkView.backgroundColor = UIColor.clearColor;
     _artworkView.userInteractionEnabled = NO;
+    _miniCanvasLayer = [AVPlayerLayer layer];
+    _miniCanvasLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    _miniCanvasLayer.opacity = 0.0f;
+    [_artworkView.layer addSublayer:_miniCanvasLayer];
     [_glassView.contentView addSubview:_artworkView];
 
     _textWrap = [UIView new];
@@ -175,8 +181,11 @@ static void triggerSpotifyBarOpen(UIView *root) {
     [_glassView.contentView addSubview:_nextButton];
 
     SGAddPlayerStateObserver(self);
+    [[SGCanvasManager shared] registerSurface:_miniCanvasLayer role:SGCanvasSurfaceMiniBar];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(artworkUpdated)
                                                name:SGRNowPlayingArtworkDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncMiniBarCanvas)
+                                               name:SGCanvasDidUpdateNotification object:nil];
     [self syncFromState:SGPlayerState()];
     return self;
 }
@@ -214,12 +223,30 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    [[SGCanvasManager shared] unregisterSurfaceForRole:SGCanvasSurfaceMiniBar];
+}
+
+- (void)syncMiniBarCanvas {
+    BOOL visible = (self.window != nil && !self.hidden && self.alpha > 0.01);
+    [[SGCanvasManager shared] setSurfaceVisible:visible role:SGCanvasSurfaceMiniBar];
+    BOOL show = visible && [[SGCanvasManager shared] isRoleActiveAndReady:SGCanvasSurfaceMiniBar];
+    float target = show ? 1.0f : 0.0f;
+    if (fabsf(_miniCanvasLayer.opacity - target) > 0.01f) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _miniCanvasLayer.opacity = target;
+        [CATransaction commit];
+    }
 }
 
 - (void)artworkUpdated {
     dispatch_block_t run = ^{
-        UIImage *hd = SGRNowPlayingArtwork(NULL, NULL);
-        if (hd) _artworkView.image = hd;
+        NSString *uri = nil;
+        UIImage *hd = SGRNowPlayingArtwork(&uri, NULL);
+        if (hd) {
+            _artworkView.image = hd;
+            if (uri.length) [[SGCanvasManager shared] provideStaticCoverImage:hd forTrackURI:uri];
+        }
     };
     if (NSThread.isMainThread) run();
     else dispatch_async(dispatch_get_main_queue(), run);
@@ -230,6 +257,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
     if (self.window && !SGAppIsBackgrounded()) {
         [self syncFromState:SGPlayerState()];
     }
+    [self syncMiniBarCanvas];
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
@@ -286,6 +314,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
                     __strong typeof(self) strong = weakSelf;
                     if (strong && img && [strong->_lastTrackURI isEqualToString:uri]) {
                         strong->_artworkView.image = img;
+                        [[SGCanvasManager shared] provideStaticCoverImage:img forTrackURI:uri];
                     }
                 });
             }
@@ -415,6 +444,11 @@ static void triggerSpotifyBarOpen(UIView *root) {
     if (fabs(_artworkView.layer.cornerRadius - artRadius) > 0.01) {
         _artworkView.layer.cornerRadius = artRadius;
     }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _miniCanvasLayer.frame = _artworkView.bounds;
+    [CATransaction commit];
+    [self syncMiniBarCanvas];
 
     CGFloat btnW = _compact ? 30.0 : 34.0;
     CGFloat btnH = _compact ? 44.0 : 40.0;

@@ -10,3 +10,4 @@
 #import "SGFlagForce.h"
 #import "SGPower.h"
 #import "SGCache.h"
+#import "SGTelemetry.h"

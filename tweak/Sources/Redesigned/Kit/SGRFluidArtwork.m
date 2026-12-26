@@ -36,6 +36,26 @@ static BOOL sgr_hasVisibleFluidOverlay(void) {
     return NO;
 }
 
+static void sgr_publishFluidTelemetry(void) {
+    int32_t activeCount = 0;
+    int32_t maxFPS = 0;
+    BOOL anyPausedForCanvas = NO;
+    BOOL canvasFS = SGTelemetryCanvasIsFullScreenActive();
+    for (SGRFluidArtworkView *v in sgr_liveFluidViews().allObjects) {
+        if (!v.isFullscreenOverlay && !v.ignoresMotionToggle && canvasFS && v.window != nil) {
+            anyPausedForCanvas = YES;
+        }
+        MTKView *mv = [v valueForKey:@"_mtkView"];
+        if (mv && !mv.paused && v.window != nil && !v.hidden && v.alpha > 0.01) {
+            activeCount++;
+            if ((int32_t)mv.preferredFramesPerSecond > maxFPS) {
+                maxFPS = (int32_t)mv.preferredFramesPerSecond;
+            }
+        }
+    }
+    SGTelemetryFluidSetState(activeCount, maxFPS, anyPausedForCanvas);
+}
+
 typedef struct {
     simd_float4 colors[4];
 } SGRFluidPaletteColors;
@@ -850,7 +870,8 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
                                       UIApplicationWillEnterForegroundNotification,
                                       NSProcessInfoPowerStateDidChangeNotification,
                                       UIAccessibilityReduceMotionStatusDidChangeNotification,
-                                      SGPowerThrottleDidChangeNotification]) {
+                                      SGPowerThrottleDidChangeNotification,
+                                      SGCanvasFullScreenStateDidChangeNotification]) {
         [center addObserver:self selector:@selector(powerOrLifecycleChanged:) name:name object:nil];
     }
     [center addObserver:self selector:@selector(settingsDidChange) name:SGRFluidArtworkSettingsDidChangeNotification object:nil];
@@ -1120,7 +1141,8 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     BOOL front = fluidAppIsActive();
     BOOL visible = fluidHierarchyIsVisible(self) && !_renderingSuspended;
     BOOL featureOn = _ignoresMotionToggle || SGEnabled(SGRKeyPlayerMotion);
-    BOOL occluded = !_isFullscreenOverlay && sgr_hasVisibleFluidOverlay();
+    BOOL canvasOccluded = !_isFullscreenOverlay && !_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive();
+    BOOL occluded = canvasOccluded || (!_isFullscreenOverlay && sgr_hasVisibleFluidOverlay());
     BOOL throttled = !_ignoresPowerThrottle && SGPowerIsThrottled();
     BOOL transitioning = !_ignoresPowerThrottle && SGRPlayerIsTransitioning();
 
@@ -1139,11 +1161,16 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     if (_mtkView.paused != !shouldTick) {
         _mtkView.paused = !shouldTick;
     }
+    if (canvasOccluded) {
+        [_mtkView releaseDrawables];
+    }
+    sgr_publishFluidTelemetry();
 }
 
 - (void)requestSingleFrame {
     if (!_mtkView || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)) return;
     if (!(_ignoresMotionToggle || SGEnabled(SGRKeyPlayerMotion))) return;
+    if (!_isFullscreenOverlay && !_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive()) return;
     if (!_isFullscreenOverlay && sgr_hasVisibleFluidOverlay()) return;
     if (_mtkView.drawableSize.width < 1 || _mtkView.drawableSize.height < 1) return;
     if (_mtkView.paused) [_mtkView draw];
@@ -1206,14 +1233,17 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 }
 
 - (void)drawInMTKView:(MTKView *)view {
-    if (!_ctx || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)) {
+    if (!_ctx || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)
+        || (!_isFullscreenOverlay && !_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive())) {
         _drifting = NO;
         _lastFrameTime = 0;
         if (_mtkView) _mtkView.paused = YES;
+        sgr_publishFluidTelemetry();
         return;
     }
     if (view.drawableSize.width < 1 || view.drawableSize.height < 1) return;
     _hasRenderedFrame = YES;
+    SGTelemetryFluidFrameRendered();
 
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval dt = (_lastFrameTime > 0) ? MIN(0.1, MAX(0.0, now - _lastFrameTime)) : (1.0 / (double)MAX(15, view.preferredFramesPerSecond));

@@ -148,10 +148,37 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host) {
 
 // The cover hidden for a stand-in, so the same one comes back if the list moved on meanwhile.
 static __weak UIView *sg_hiddenCover, *sg_hiddenPlate;
+static BOOL sg_canvasDimmingCover;
+
+static void applyCanvasCoverAlpha(UIView *tilt) {
+    UIView *cover = coverIn(tilt);
+    SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
+    if (!cover) return;
+    if (cover == sg_hiddenCover) return;
+    CGFloat target = sg_canvasDimmingCover ? 0.0 : 1.0;
+    if (fabs(cover.alpha - target) > 0.01) cover.alpha = target;
+    if (plate && fabs(plate.alpha - target) > 0.01) plate.alpha = target;
+}
+
+void SGRPlayerSetCoverHiddenForCanvas(BOOL hidden) {
+    if (sg_canvasDimmingCover == hidden) return;
+    sg_canvasDimmingCover = hidden;
+    NSArray<UIView *> *tilts = sg_tilts.allObjects;
+    void (^apply)(void) = ^{
+        for (UIView *tilt in tilts) applyCanvasCoverAlpha(tilt);
+    };
+    if (!SGRReduceMotion()) {
+        [UIView animateWithDuration:0.32 delay:0
+                            options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:apply completion:nil];
+    } else {
+        apply();
+    }
+}
 
 void SGRPlayerSetCoverHidden(BOOL hidden) {
-    sg_hiddenCover.alpha = 1;
-    sg_hiddenPlate.alpha = 1;
+    sg_hiddenCover.alpha = sg_canvasDimmingCover ? 0.0 : 1.0;
+    sg_hiddenPlate.alpha = sg_canvasDimmingCover ? 0.0 : 1.0;
     sg_hiddenCover = sg_hiddenPlate = nil;
     if (!hidden) return;
     UIView *tilt = showingTilt();
@@ -229,6 +256,7 @@ static void alignCoverMargin(UIView *tilt) {
     plate.center = cover.center;
     // The same value an animation in flight is heading to, so a layout pass never cuts one short.
     scaleCover(tilt, currentScale());
+    applyCanvasCoverAlpha(tilt);
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign player: cover %@ rounded %.0f with a shadow plate, scale %.2f", NSStringFromClass(cover.class), SGRRadiusArtwork, currentScale()); });

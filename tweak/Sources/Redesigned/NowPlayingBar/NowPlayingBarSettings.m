@@ -8,10 +8,14 @@
 #import "Redesigned/Player/PlayerLayout.h"
 #import "Redesigned/Player/PlayerMenu.h"
 #import "Redesigned/Player/PlayerQueue.h"
+#import "Shared/Canvas/Canvas.h"
 
 UIViewController *SGRNowPlayingBarSettingsPage(void) {
     SGModRow *layout = SGWithSymbol(SGPageRow(@"Artwork & Album CD", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");
     layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
+
+    SGModRow *canvas = SGWithSymbol(SGPageRow(@"Animated Artwork & Canvas", ^UIViewController *{ return SGCanvasSettingsPage(); }), @"sparkles.tv.fill");
+    canvas.value = ^NSString *{ return SGCanvasSummary(); };
 
     SGModRow *hdrAdd = SGWithSymbol(SGSwitchRow(@"Like / Plus button", @"Show save/heart button beside the title", SGRKeyPlayerHeaderShowAdd), @"plus.circle.fill");
     hdrAdd.changed = ^(__unused BOOL on) { SGRPlayerRefreshHeaderLayout(); };
@@ -30,6 +34,7 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Now playing" intro:SGRestartNote sections:@[
         SGSection(@"Design & Layout", @[
             layout,
+            canvas,
         ]),
         SGNotedSection(@"Header Actions", @[
             hdrAdd,

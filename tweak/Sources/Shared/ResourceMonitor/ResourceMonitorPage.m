@@ -1,0 +1,532 @@
+// Dedicated Live Resource Monitor page hosted inside Prism's Diagnostics tab.
+// Master toggle is OFF by default with strictly zero timers, Mach samplers, or overlays running.
+#import <UIKit/UIKit.h>
+#import "Core/SGCore.h"
+#import "Settings/SGPage.h"
+#import "Settings/SGPageStyle.h"
+#import "Shared/Haptics/Haptics.h"
+#import "ResourceMonitor.h"
+#import "SGResourceSampler.h"
+#import "SGResourcePiP.h"
+
+NSNotificationName const SGResourceMonitorStateDidChangeNotification = @"spotifyglass.diagnostics.resourceMonitor.stateDidChange";
+
+BOOL SGResourceMonitorEnabled(void) {
+    return SGFlag(SGKeyResourceMonitorEnabled, NO);
+}
+
+void SGSetResourceMonitorEnabled(BOOL on) {
+    SGSetEnabled(SGKeyResourceMonitorEnabled, on);
+    if (!on) {
+        SGSetEnabled(SGKeyResourceMonitorPiPEnabled, NO);
+    }
+    [[SGResourcePiPController shared] syncVisibility];
+    [[SGResourceSampler shared] refreshActivationState];
+    [NSNotificationCenter.defaultCenter postNotificationName:SGResourceMonitorStateDidChangeNotification object:nil];
+}
+
+BOOL SGResourceMonitorPiPEnabled(void) {
+    return SGResourceMonitorEnabled() && SGFlag(SGKeyResourceMonitorPiPEnabled, NO);
+}
+
+void SGSetResourceMonitorPiPEnabled(BOOL on) {
+    if (on && !SGResourceMonitorEnabled()) {
+        SGSetEnabled(SGKeyResourceMonitorEnabled, YES);
+    }
+    SGSetEnabled(SGKeyResourceMonitorPiPEnabled, on);
+    [[SGResourcePiPController shared] syncVisibility];
+    [[SGResourceSampler shared] refreshActivationState];
+    [NSNotificationCenter.defaultCenter postNotificationName:SGResourceMonitorStateDidChangeNotification object:nil];
+}
+
+NSString *SGResourceMonitorSummary(void) {
+    if (!SGResourceMonitorEnabled()) return @"Off";
+    return SGResourceMonitorPiPEnabled() ? @"On · PiP" : @"On";
+}
+
+#pragma mark - Resource Monitor Page Controller
+
+@interface SGResourceMonitorController : UIViewController
+@end
+
+@implementation SGResourceMonitorController {
+    UIScrollView *_scroll;
+    UIStackView *_stack;
+
+    // Controls card
+    UISwitch *_masterSwitch;
+    UISwitch *_pipSwitch;
+    UIButton *_pipStyleButton;
+    UILabel *_idleBanner;
+
+    // Live dashboard cards (hidden when OFF)
+    UIView *_overviewCard;
+    UILabel *_cpuVal;
+    UILabel *_ramVal;
+    UILabel *_thermalVal;
+    UILabel *_fpsVal;
+    UILabel *_cacheSubLabel;
+
+    UIView *_subsystemsCard;
+    UILabel *_subsystemsText;
+
+    UIView *_threadsCard;
+    UILabel *_threadsText;
+}
+
++ (void)initialize {
+    if (self == SGResourceMonitorController.class) {
+        SGRegisterPageClass(self);
+    }
+}
+
+- (NSString *)spt_pageIdentifier {
+    return @"spotifyglass.diagnostics.resourcemonitor";
+}
+
+- (NSURL *)spt_pageURI {
+    return [NSURL URLWithString:@"spotify:internal:spotifyglass:diagnostics:resourcemonitor"];
+}
+
+static UIView *makeCard(void) {
+    UIView *v = [UIView new];
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+    v.backgroundColor = [UIColor colorWithWhite:0x18 / 255.0 alpha:1.0];
+    v.layer.cornerRadius = 16.0;
+    v.layer.cornerCurve = kCACornerCurveContinuous;
+    v.layer.borderWidth = 0.5;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    return v;
+}
+
+static UILabel *makeSectionHeader(NSString *text) {
+    UILabel *l = [UILabel new];
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    l.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+    l.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
+    l.text = text.uppercaseString;
+    return l;
+}
+
+static UIView *makeTile(NSString *title, UILabel **valueOut) {
+    UIView *tile = [UIView new];
+    tile.translatesAutoresizingMaskIntoConstraints = NO;
+    tile.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    tile.layer.cornerRadius = 12.0;
+    tile.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UILabel *k = [UILabel new];
+    k.translatesAutoresizingMaskIntoConstraints = NO;
+    k.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+    k.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+    k.text = title;
+
+    UILabel *val = [UILabel new];
+    val.translatesAutoresizingMaskIntoConstraints = NO;
+    val.font = [UIFont monospacedDigitSystemFontOfSize:20.0 weight:UIFontWeightBold];
+    val.textColor = UIColor.whiteColor;
+    val.adjustsFontSizeToFitWidth = YES;
+    val.minimumScaleFactor = 0.7;
+    val.text = @"--";
+    *valueOut = val;
+
+    [tile addSubview:k];
+    [tile addSubview:val];
+    [NSLayoutConstraint activateConstraints:@[
+        [k.topAnchor constraintEqualToAnchor:tile.topAnchor constant:10],
+        [k.leadingAnchor constraintEqualToAnchor:tile.leadingAnchor constant:12],
+        [k.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-12],
+        [val.topAnchor constraintEqualToAnchor:k.bottomAnchor constant:4],
+        [val.leadingAnchor constraintEqualToAnchor:tile.leadingAnchor constant:12],
+        [val.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-12],
+        [val.bottomAnchor constraintEqualToAnchor:tile.bottomAnchor constant:-10],
+    ]];
+    return tile;
+}
+
+static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) {
+    UIView *row = [UIView new];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *t = [UILabel new];
+    t.translatesAutoresizingMaskIntoConstraints = NO;
+    t.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+    t.textColor = UIColor.whiteColor;
+    t.text = title;
+
+    UILabel *sub = [UILabel new];
+    sub.translatesAutoresizingMaskIntoConstraints = NO;
+    sub.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+    sub.textColor = [UIColor colorWithWhite:0.64 alpha:1.0];
+    sub.numberOfLines = 2;
+    sub.text = subtitle;
+
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    sw.onTintColor = SGGreen();
+
+    [row addSubview:t];
+    [row addSubview:sub];
+    [row addSubview:sw];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [t.topAnchor constraintEqualToAnchor:row.topAnchor constant:12],
+        [t.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
+        [t.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-12],
+
+        [sub.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:3],
+        [sub.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
+        [sub.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-12],
+        [sub.bottomAnchor constraintEqualToAnchor:row.bottomAnchor constant:-12],
+
+        [sw.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14],
+        [sw.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+    ]];
+    return row;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.title = @"Resource Monitor";
+    self.view.backgroundColor = SGPageBackground();
+    self.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Copy"
+                                                                              style:UIBarButtonItemStylePlain
+                                                                             target:self
+                                                                             action:@selector(copyReport)];
+
+    _scroll = [UIScrollView new];
+    _scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    _scroll.alwaysBounceVertical = YES;
+    _scroll.contentInset = UIEdgeInsetsMake(12, 0, 112, 0);
+    SGApplyTopScrollEdgeEffect(_scroll);
+    [self.view addSubview:_scroll];
+
+    _stack = [UIStackView new];
+    _stack.translatesAutoresizingMaskIntoConstraints = NO;
+    _stack.axis = UILayoutConstraintAxisVertical;
+    _stack.spacing = 14.0;
+    [_scroll addSubview:_stack];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [_scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [_scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [_scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+
+        [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor],
+        [_stack.leadingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.leadingAnchor constant:16],
+        [_stack.trailingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.trailingAnchor constant:-16],
+        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-16],
+    ]];
+
+    // 1. Controls Card
+    UIView *controlsCard = makeCard();
+    UIStackView *controlsStack = [UIStackView new];
+    controlsStack.translatesAutoresizingMaskIntoConstraints = NO;
+    controlsStack.axis = UILayoutConstraintAxisVertical;
+    [controlsCard addSubview:controlsStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [controlsStack.topAnchor constraintEqualToAnchor:controlsCard.topAnchor],
+        [controlsStack.leadingAnchor constraintEqualToAnchor:controlsCard.leadingAnchor],
+        [controlsStack.trailingAnchor constraintEqualToAnchor:controlsCard.trailingAnchor],
+        [controlsStack.bottomAnchor constraintEqualToAnchor:controlsCard.bottomAnchor],
+    ]];
+
+    _masterSwitch = [UISwitch new];
+    [_masterSwitch addTarget:self action:@selector(toggleMaster:) forControlEvents:UIControlEventValueChanged];
+    [controlsStack addArrangedSubview:makeSwitchRow(@"Live Resource Monitor",
+                                                    @"Samples CPU %, phys_footprint RAM, thermals, FPS & subsystems at 1 Hz. Zero background overhead when OFF.",
+                                                    _masterSwitch)];
+
+    UIView *sep = [UIView new];
+    sep.translatesAutoresizingMaskIntoConstraints = NO;
+    sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.09];
+    [sep.heightAnchor constraintEqualToConstant:0.5].active = YES;
+    [controlsStack addArrangedSubview:sep];
+
+    _pipSwitch = [UISwitch new];
+    [_pipSwitch addTarget:self action:@selector(togglePiP:) forControlEvents:UIControlEventValueChanged];
+    [controlsStack addArrangedSubview:makeSwitchRow(@"Floating PiP Overlay",
+                                                    @"Draggable corner-snapping mini pill / breakdown card on top of Spotify. Tap to expand/collapse, long-press to hide.",
+                                                    _pipSwitch)];
+
+    _pipStyleButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _pipStyleButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _pipStyleButton.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    [_pipStyleButton setTitleColor:SGGreen() forState:UIControlStateNormal];
+    [_pipStyleButton setTitle:@"Toggle PiP Compact / Expanded" forState:UIControlStateNormal];
+    [_pipStyleButton addTarget:self action:@selector(togglePiPStyle) forControlEvents:UIControlEventTouchUpInside];
+    [_pipStyleButton.heightAnchor constraintEqualToConstant:40].active = YES;
+    [controlsStack addArrangedSubview:_pipStyleButton];
+
+    [_stack addArrangedSubview:controlsCard];
+
+    // Idle notice shown when OFF
+    _idleBanner = [UILabel new];
+    _idleBanner.translatesAutoresizingMaskIntoConstraints = NO;
+    _idleBanner.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
+    _idleBanner.textColor = [UIColor colorWithWhite:0.64 alpha:1.0];
+    _idleBanner.textAlignment = NSTextAlignmentCenter;
+    _idleBanner.numberOfLines = 0;
+    _idleBanner.text = @"Resource Monitor is OFF.\nZero sampling timers, Mach hooks, FPS display links, or floating overlays are active.";
+    [_stack addArrangedSubview:_idleBanner];
+
+    // 2. System Overview Card
+    _overviewCard = makeCard();
+    UILabel *ovHdr = makeSectionHeader(@"System Overview (1 Hz)");
+    UIView *t1 = makeTile(@"App CPU", &_cpuVal);
+    UIView *t2 = makeTile(@"RAM (phys_footprint)", &_ramVal);
+    UIView *t3 = makeTile(@"Thermal State", &_thermalVal);
+    UIView *t4 = makeTile(@"Live FPS", &_fpsVal);
+
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[t1, t2]];
+    row1.translatesAutoresizingMaskIntoConstraints = NO;
+    row1.axis = UILayoutConstraintAxisHorizontal;
+    row1.distribution = UIStackViewDistributionFillEqually;
+    row1.spacing = 10;
+
+    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[t3, t4]];
+    row2.translatesAutoresizingMaskIntoConstraints = NO;
+    row2.axis = UILayoutConstraintAxisHorizontal;
+    row2.distribution = UIStackViewDistributionFillEqually;
+    row2.spacing = 10;
+
+    _cacheSubLabel = [UILabel new];
+    _cacheSubLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _cacheSubLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
+    _cacheSubLabel.textColor = [UIColor colorWithWhite:0.74 alpha:1.0];
+    _cacheSubLabel.numberOfLines = 2;
+    _cacheSubLabel.text = @"SGCache RAM: -- MB";
+
+    [_overviewCard addSubview:ovHdr];
+    [_overviewCard addSubview:row1];
+    [_overviewCard addSubview:row2];
+    [_overviewCard addSubview:_cacheSubLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [ovHdr.topAnchor constraintEqualToAnchor:_overviewCard.topAnchor constant:12],
+        [ovHdr.leadingAnchor constraintEqualToAnchor:_overviewCard.leadingAnchor constant:14],
+        [ovHdr.trailingAnchor constraintEqualToAnchor:_overviewCard.trailingAnchor constant:-14],
+
+        [row1.topAnchor constraintEqualToAnchor:ovHdr.bottomAnchor constant:10],
+        [row1.leadingAnchor constraintEqualToAnchor:_overviewCard.leadingAnchor constant:12],
+        [row1.trailingAnchor constraintEqualToAnchor:_overviewCard.trailingAnchor constant:-12],
+
+        [row2.topAnchor constraintEqualToAnchor:row1.bottomAnchor constant:10],
+        [row2.leadingAnchor constraintEqualToAnchor:_overviewCard.leadingAnchor constant:12],
+        [row2.trailingAnchor constraintEqualToAnchor:_overviewCard.trailingAnchor constant:-12],
+
+        [_cacheSubLabel.topAnchor constraintEqualToAnchor:row2.bottomAnchor constant:10],
+        [_cacheSubLabel.leadingAnchor constraintEqualToAnchor:_overviewCard.leadingAnchor constant:14],
+        [_cacheSubLabel.trailingAnchor constraintEqualToAnchor:_overviewCard.trailingAnchor constant:-14],
+        [_cacheSubLabel.bottomAnchor constraintEqualToAnchor:_overviewCard.bottomAnchor constant:-12],
+    ]];
+    [_stack addArrangedSubview:_overviewCard];
+
+    // 3. Prism Subsystems Card
+    _subsystemsCard = makeCard();
+    UILabel *subHdr = makeSectionHeader(@"Prism Subsystems");
+    _subsystemsText = [UILabel new];
+    _subsystemsText.translatesAutoresizingMaskIntoConstraints = NO;
+    _subsystemsText.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    _subsystemsText.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    _subsystemsText.numberOfLines = 0;
+    _subsystemsText.text = @"Waiting for first sample...";
+    [_subsystemsCard addSubview:subHdr];
+    [_subsystemsCard addSubview:_subsystemsText];
+    [NSLayoutConstraint activateConstraints:@[
+        [subHdr.topAnchor constraintEqualToAnchor:_subsystemsCard.topAnchor constant:12],
+        [subHdr.leadingAnchor constraintEqualToAnchor:_subsystemsCard.leadingAnchor constant:14],
+        [subHdr.trailingAnchor constraintEqualToAnchor:_subsystemsCard.trailingAnchor constant:-14],
+
+        [_subsystemsText.topAnchor constraintEqualToAnchor:subHdr.bottomAnchor constant:8],
+        [_subsystemsText.leadingAnchor constraintEqualToAnchor:_subsystemsCard.leadingAnchor constant:14],
+        [_subsystemsText.trailingAnchor constraintEqualToAnchor:_subsystemsCard.trailingAnchor constant:-14],
+        [_subsystemsText.bottomAnchor constraintEqualToAnchor:_subsystemsCard.bottomAnchor constant:-12],
+    ]];
+    [_stack addArrangedSubview:_subsystemsCard];
+
+    // 4. Top Threads Card
+    _threadsCard = makeCard();
+    UILabel *thHdr = makeSectionHeader(@"Top Active Threads (Mach THREAD_BASIC_INFO)");
+    _threadsText = [UILabel new];
+    _threadsText.translatesAutoresizingMaskIntoConstraints = NO;
+    _threadsText.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
+    _threadsText.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+    _threadsText.numberOfLines = 0;
+    _threadsText.text = @"Waiting for first sample...";
+    [_threadsCard addSubview:thHdr];
+    [_threadsCard addSubview:_threadsText];
+    [NSLayoutConstraint activateConstraints:@[
+        [thHdr.topAnchor constraintEqualToAnchor:_threadsCard.topAnchor constant:12],
+        [thHdr.leadingAnchor constraintEqualToAnchor:_threadsCard.leadingAnchor constant:14],
+        [thHdr.trailingAnchor constraintEqualToAnchor:_threadsCard.trailingAnchor constant:-14],
+
+        [_threadsText.topAnchor constraintEqualToAnchor:thHdr.bottomAnchor constant:8],
+        [_threadsText.leadingAnchor constraintEqualToAnchor:_threadsCard.leadingAnchor constant:14],
+        [_threadsText.trailingAnchor constraintEqualToAnchor:_threadsCard.trailingAnchor constant:-14],
+        [_threadsText.bottomAnchor constraintEqualToAnchor:_threadsCard.bottomAnchor constant:-12],
+    ]];
+    [_stack addArrangedSubview:_threadsCard];
+
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(handleSnapshot:) name:SGResourceSnapshotDidUpdateNotification object:nil];
+    [nc addObserver:self selector:@selector(syncControls) name:SGResourceMonitorStateDidChangeNotification object:nil];
+
+    [self syncControls];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [[SGResourceSampler shared] setDiagnosticsPageVisible:NO];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self syncControls];
+    [[SGResourceSampler shared] setDiagnosticsPageVisible:YES];
+    SGResourceSnapshot *latest = [SGResourceSampler shared].latestSnapshot;
+    if (latest) [self renderSnapshot:latest];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [[SGResourceSampler shared] setDiagnosticsPageVisible:NO];
+}
+
+- (void)syncControls {
+    BOOL on = SGResourceMonitorEnabled();
+    BOOL pip = SGResourceMonitorPiPEnabled();
+    _masterSwitch.on = on;
+    _pipSwitch.on = pip;
+    _pipSwitch.enabled = on;
+    _pipStyleButton.hidden = !pip;
+
+    _idleBanner.hidden = on;
+    _overviewCard.hidden = !on;
+    _subsystemsCard.hidden = !on;
+    _threadsCard.hidden = !on;
+}
+
+- (void)toggleMaster:(UISwitch *)sw {
+    SGPlayFeedback(SGFeedbackToggle);
+    SGSetResourceMonitorEnabled(sw.on);
+    [self syncControls];
+}
+
+- (void)togglePiP:(UISwitch *)sw {
+    SGPlayFeedback(SGFeedbackToggle);
+    SGSetResourceMonitorPiPEnabled(sw.on);
+    [self syncControls];
+}
+
+- (void)togglePiPStyle {
+    SGPlayFeedback(SGFeedbackToggle);
+    SGResourcePiPController *pip = [SGResourcePiPController shared];
+    [pip setExpanded:!pip.isExpanded animated:YES];
+}
+
+- (void)copyReport {
+    SGResourceSnapshot *snap = [SGResourceSampler shared].latestSnapshot;
+    UIPasteboard.generalPasteboard.string = snap ? [snap formattedReport] : @"Prism Resource Monitor is OFF.";
+    SGPlayFeedback(SGFeedbackAdd);
+}
+
+- (void)handleSnapshot:(NSNotification *)note {
+    SGResourceSnapshot *snap = [note.object isKindOfClass:SGResourceSnapshot.class] ? note.object : nil;
+    if (snap) [self renderSnapshot:snap];
+}
+
+- (void)renderSnapshot:(SGResourceSnapshot *)snap {
+    if (!SGResourceMonitorEnabled()) return;
+    _cpuVal.text = [NSString stringWithFormat:@"%.1f%%", snap.totalCPUPercent];
+    _ramVal.text = [NSString stringWithFormat:@"%.1f MB", snap.physFootprintMB];
+    _thermalVal.text = snap.thermalStateLabel;
+    switch (snap.thermalState) {
+        case NSProcessInfoThermalStateNominal:  _thermalVal.textColor = [UIColor colorWithRed:0.22 green:0.86 blue:0.46 alpha:1.0]; break;
+        case NSProcessInfoThermalStateFair:     _thermalVal.textColor = [UIColor colorWithRed:0.98 green:0.80 blue:0.20 alpha:1.0]; break;
+        case NSProcessInfoThermalStateSerious:  _thermalVal.textColor = [UIColor colorWithRed:1.00 green:0.56 blue:0.18 alpha:1.0]; break;
+        case NSProcessInfoThermalStateCritical: _thermalVal.textColor = [UIColor colorWithRed:1.00 green:0.27 blue:0.27 alpha:1.0]; break;
+    }
+    _fpsVal.text = snap.fps >= 0 ? [NSString stringWithFormat:@"%.0f fps", snap.fps] : @"--";
+
+    double totalCache = snap.cacheRAMMB + snap.mediaCacheRAMMB;
+    _cacheSubLabel.text = [NSString stringWithFormat:@"SGCache RAM: %.2f MB (Core %.2f · Media %.2f)\nThreads: %lu · Auto-Throttle: %@",
+                           totalCache, snap.cacheRAMMB, snap.mediaCacheRAMMB,
+                           (unsigned long)snap.threadCount,
+                           snap.powerThrottled ? @"ACTIVE" : @"Normal"];
+
+    SGSubsystemTelemetry sub = snap.subsystem;
+    NSString *hapticsMode = @"Off";
+    if (sub.hapticsMode == SGTelemetryHapticsIdle) hapticsMode = @"Idle";
+    else if (sub.hapticsMode == SGTelemetryHapticsCustom5Band) hapticsMode = @"Custom 5-Band";
+    else if (sub.hapticsMode == SGTelemetryHapticsAppleNative) hapticsMode = @"Apple Native Yield";
+
+    NSString *fluidState = sub.fluidPausedForCanvas
+        ? @"Paused (Canvas active)"
+        : (sub.fluidActiveViews > 0
+            ? [NSString stringWithFormat:@"Active (%d view · %.0f/%d fps)", sub.fluidActiveViews, snap.fluidMeasuredFPS, sub.fluidTargetFPS]
+            : @"Idle (paused)");
+
+    NSString *canvasSrc = @"None";
+    if (sub.canvasSource == SGTelemetryCanvasSourceAppleMusic) canvasSrc = @"Apple Music HLS";
+    else if (sub.canvasSource == SGTelemetryCanvasSourceSpotify) canvasSrc = @"Spotify Canvas";
+    NSString *canvasState = sub.canvasActive
+        ? [NSString stringWithFormat:@"Active · %@\n                  %dx%d · %d surface%s%@",
+           canvasSrc, sub.canvasVideoWidth, sub.canvasVideoHeight,
+           sub.canvasAttachedSurfaces, sub.canvasAttachedSurfaces == 1 ? "" : "s",
+           sub.canvasCoverMatchPercent >= 0 ? [NSString stringWithFormat:@" · match %d%%", sub.canvasCoverMatchPercent] : @""]
+        : @"Idle";
+
+    NSString *spicyState = sub.spicyDisplayLinkActive
+        ? [NSString stringWithFormat:@"Active (%.0f fps · %d view)", snap.spicyMeasuredFPS, sub.spicyActiveViews]
+        : @"Idle";
+
+    _subsystemsText.text = [NSString stringWithFormat:
+        @"Main Thread:      %.1f%% CPU\n"
+         "Audio/CoreAudio:  %.1f%% CPU (%.0f buf/s)\n"
+         "MusicHaptics:     %@ (%.1f%% · %.0f/s)\n"
+         "SGRFluidArtwork:  %@\n"
+         "Canvas AVPlayer:  %@\n"
+         "SpicyLyrics DL:   %@\n"
+         "Lyrics Net/SQL:   %d active (%llu total) · %llu SQL",
+        snap.mainThreadCPUPercent,
+        snap.audioCPUPercent, snap.audioBuffersPerSec,
+        hapticsMode, snap.hapticsCPUPercent, snap.hapticsSendsPerSec,
+        fluidState,
+        canvasState,
+        spicyState,
+        sub.lyricsNetInFlight, (unsigned long long)sub.lyricsNetRequestsTotal,
+        (unsigned long long)sub.lyricsSQLiteOpsTotal];
+
+    NSMutableString *th = [NSMutableString string];
+    for (NSUInteger i = 0; i < snap.topThreads.count; i++) {
+        SGThreadSample *ts = snap.topThreads[i];
+        NSString *name = ts.name.length > 26 ? [[ts.name substringToIndex:25] stringByAppendingString:@"…"] : ts.name;
+        [th appendFormat:@"%5.1f%%  %-26s  [%@]%s",
+            ts.cpuPercent, name.UTF8String, ts.category,
+            (i + 1 < snap.topThreads.count) ? "\n" : ""];
+    }
+    _threadsText.text = th.length ? th : @"No active threads.";
+}
+
+@end
+
+UIViewController *SGResourceMonitorPage(void) {
+    return [SGResourceMonitorController new];
+}
+
+// Restore Floating PiP at launch strictly if the user explicitly enabled BOTH switches.
+// When OFF (the default), nothing is allocated or scheduled.
+__attribute__((constructor)) static void sg_resourceMonitorLaunchInit(void) {
+    if (!SGResourceMonitorEnabled() || !SGResourceMonitorPiPEnabled()) return;
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        if (SGResourceMonitorEnabled() && SGResourceMonitorPiPEnabled()) {
+            [[SGResourcePiPController shared] syncVisibility];
+        }
+    }];
+}

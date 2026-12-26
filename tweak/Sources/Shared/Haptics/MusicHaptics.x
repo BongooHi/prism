@@ -1042,6 +1042,7 @@ static void observePCMInternal(AudioUnit unit,
     recordUsedFormat(&usedFormat, sourceTag);
     atomic_fetch_add_explicit(&sg_diagFramesIn, cappedFrames, memory_order_relaxed);
     atomic_fetch_add_explicit(&sg_diagBuffersIn, 1, memory_order_relaxed);
+    SGTelemetryHapticsNoteAudioBuffer();
 
     if (diagOpen) {
         float sumSq = 0.0f;
@@ -1576,6 +1577,7 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
         sg_lastSentSharpness = -1.0f;
     }
     atomic_store_explicit(&sg_diagEngineState, SGEngineStateRunning, memory_order_relaxed);
+    SGTelemetryHapticsSetMode(SGTelemetryHapticsCustom5Band);
     return YES;
 }
 
@@ -1617,6 +1619,7 @@ static void sendContinuous(float intensity, float sharpness, NSTimeInterval atTi
         sg_lastSentSharpness = sharpness;
         sg_lastParamSentAt = now;
         atomic_fetch_add_explicit(&sg_diagParamSends, 1, memory_order_relaxed);
+        SGTelemetryHapticsNoteParamSend();
     } else {
         sg_continuousPlaying = NO;
         sg_engineRunning = NO;
@@ -1846,6 +1849,11 @@ static void updateListening(void) {
         }
     } else if (yielding && atomic_load_explicit(&sg_diagEngineState, memory_order_relaxed) != SGEngineStateUnsupported) {
         atomic_store_explicit(&sg_diagEngineState, SGEngineStateYieldedApple, memory_order_relaxed);
+        SGTelemetryHapticsSetMode(SGTelemetryHapticsAppleNative);
+    } else if (!atomic_load_explicit(&sg_enabled, memory_order_acquire)) {
+        SGTelemetryHapticsSetMode(SGTelemetryHapticsOff);
+    } else {
+        SGTelemetryHapticsSetMode(SGTelemetryHapticsIdle);
     }
     if (prev != listening && sg_wake) dispatch_semaphore_signal(sg_wake);
 }
