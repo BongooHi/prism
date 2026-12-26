@@ -6,19 +6,29 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
 
 @implementation SGRGlyphView {
     NSString *_symbol;
+    CGFloat _pointSize;
+    UIImageSymbolWeight _symbolWeight;
 }
 
 - (instancetype)initWithSymbol:(NSString *)symbol pointSize:(CGFloat)size weight:(UIImageSymbolWeight)weight {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
     _symbol = [symbol copy];
-    self.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:size weight:weight];
-    self.image = symbol ? [UIImage systemImageNamed:symbol] : nil;
+    _pointSize = size;
+    _symbolWeight = weight;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:size weight:weight];
+    self.preferredSymbolConfiguration = cfg;
+    self.image = symbol ? [UIImage systemImageNamed:symbol withConfiguration:cfg] : nil;
     self.tintColor = SGRPrimary();
     self.contentMode = UIViewContentModeCenter;
+    self.clipsToBounds = NO;
     self.userInteractionEnabled = NO;
     self.isAccessibilityElement = NO;
     self.accessibilityElementsHidden = YES;
-    [self sizeToFit];
+    [self setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [self setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [self resetToNativeSize];
     return self;
 }
 
@@ -26,18 +36,77 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
     return _symbol;
 }
 
+- (CGFloat)pointSize {
+    return _pointSize;
+}
+
+- (UIImageSymbolWeight)symbolWeight {
+    return _symbolWeight;
+}
+
+- (CGSize)nativeGlyphSize {
+    CGSize sz = self.image ? self.image.size : CGSizeZero;
+    if (sz.width < 1.0 || sz.height < 1.0) sz = [super intrinsicContentSize];
+    if (sz.width < 1.0 || sz.height < 1.0) {
+        CGFloat fallback = MAX(14.0, ceil(_pointSize * 1.25));
+        sz = CGSizeMake(fallback, fallback);
+    }
+    return CGSizeMake(ceil(sz.width), ceil(sz.height));
+}
+
+- (CGSize)intrinsicContentSize {
+    return [self nativeGlyphSize];
+}
+
+- (void)resetToNativeSize {
+    if (!CGAffineTransformIsIdentity(self.transform)) {
+        self.transform = CGAffineTransformIdentity;
+    }
+    if (self.contentMode != UIViewContentModeCenter) {
+        self.contentMode = UIViewContentModeCenter;
+    }
+    CGSize target = [self nativeGlyphSize];
+    CGRect b = CGRectMake(0, 0, target.width, target.height);
+    if (!CGRectEqualToRect(self.bounds, b)) {
+        self.bounds = b;
+    }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) {
+        [self resetToNativeSize];
+    }
+}
+
 - (void)setSymbol:(NSString *)symbol animated:(BOOL)animated {
-    if (!symbol || [symbol isEqualToString:_symbol]) return;
+    [self setSymbol:symbol pointSize:_pointSize weight:_symbolWeight animated:animated];
+}
+
+- (void)setSymbol:(NSString *)symbol pointSize:(CGFloat)size weight:(UIImageSymbolWeight)weight animated:(BOOL)animated {
+    if (!symbol) return;
+    BOOL sameSymbol = [symbol isEqualToString:_symbol];
+    BOOL sameCfg = fabs(size - _pointSize) < 0.05 && weight == _symbolWeight;
+    if (sameSymbol && sameCfg && self.image) {
+        [self resetToNativeSize];
+        return;
+    }
     _symbol = [symbol copy];
-    UIImage *image = [UIImage systemImageNamed:symbol];
+    _pointSize = size;
+    _symbolWeight = weight;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:size weight:weight];
+    self.preferredSymbolConfiguration = cfg;
+    UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:cfg];
     if (@available(iOS 17.0, *)) {
-        if (animated && image && self.window && !SGRReduceMotion()) {
+        if (animated && !sameSymbol && image && self.window && !SGRReduceMotion()) {
             // Twice UIKit's pace: a control's glyph answers a tap, and the default replace lingers.
             [self setSymbolImage:image withContentTransition:[NSSymbolReplaceContentTransition transition] options:[NSSymbolEffectOptions optionsWithSpeed:2]];
+            [self resetToNativeSize];
             return;
         }
     }
     self.image = image;
+    [self resetToNativeSize];
 }
 
 @end
@@ -61,6 +130,10 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
     // controls built on it, never from a UIControl of one's own, so a handler registered for it is never
     // called and the button is dead to every tap (device, 2026-09-17, and the player harness).
     [button addTarget:button action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
+    [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     return button;
 }
 
@@ -88,9 +161,22 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
     return self.intrinsicContentSize;
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window && !self.highlighted) {
+        [_glyph resetToNativeSize];
+        _glyph.alpha = 1.0;
+        [self setNeedsLayout];
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _glyph.bounds = (CGRect){CGPointZero, _glyph.intrinsicContentSize};
+    if (!self.highlighted) {
+        [_glyph resetToNativeSize];
+    } else {
+        _glyph.bounds = (CGRect){CGPointZero, _glyph.intrinsicContentSize};
+    }
     _glyph.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
 }
 

@@ -403,10 +403,12 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 static char kQualityPillKey, kWatchedBottomStackKey;
 static __weak UIView *sg_durationUnitView;
 static __weak UIView *sg_playerHostView;
+static id sg_audioBadgeTransitionToken;
 
 static void placeQualityPill(UIView *host, BOOL relayoutStack) {
     (void)relayoutStack;
     if (!host) return;
+    if (SGRPlayerIsTransitioning() || !CATransform3DIsIdentity(host.layer.sublayerTransform)) return;
     SGRAudioQualityPill *pill = objc_getAssociatedObject(host, &kQualityPillKey);
     BOOL enabled = SGFlag(SGRKeyAudioQualityPill, YES);
     if (!enabled) {
@@ -513,6 +515,10 @@ static void scheduleQualityPillRelayout(void) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    sg_audioBadgeTransitionToken = [NSObject new];
+    SGRObservePlayerTransition(sg_audioBadgeTransitionToken, nil, ^(__unused id owner) {
+        scheduleQualityPillRelayout();
+    });
     SGRequireClasses(@[
         @"_TtC19NowPlaying_ViewImpl24NowPlayingViewController",
         @"_TtC20NowPlaying_ModesImpl19DurationElementUnit",

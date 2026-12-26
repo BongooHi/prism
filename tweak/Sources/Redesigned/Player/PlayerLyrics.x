@@ -124,24 +124,19 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _queueCanvasLayer.frame = _cover.bounds;
-    [CATransaction commit];
+    SGCanvasLayoutSquareLayer(_queueCanvasLayer, _cover, _cover.layer.cornerRadius);
 }
 
 - (void)syncQueueCanvas {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    if (!CGRectEqualToRect(_queueCanvasLayer.frame, _cover.bounds)) {
-        _queueCanvasLayer.frame = _cover.bounds;
-    }
+    SGCanvasLayoutSquareLayer(_queueCanvasLayer, _cover, _cover.layer.cornerRadius);
     BOOL show = (sg_mode == SGRPlayerOverlayQueue) && [[SGCanvasManager shared] isRoleActiveAndReady:SGCanvasSurfaceQueue];
     float target = show ? 1.0f : 0.0f;
     if (fabsf(_queueCanvasLayer.opacity - target) > 0.01f) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         _queueCanvasLayer.opacity = target;
+        [CATransaction commit];
     }
-    [CATransaction commit];
 }
 
 - (UIView *)thumb { return _thumb; }
@@ -191,6 +186,7 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
         [_lyrics removeFromSuperview];
         [[self queueView] refreshNow];
     }
+    [self syncQueueCanvas];
 }
 
 @end
@@ -295,6 +291,7 @@ static void place(SGRPlayerLyricsOverlay *overlay, UIView *host, SGRLyricsLayout
     overlay.thumb.bounds = (CGRect){CGPointZero, cover.size};
     overlay.thumb.center = CGPointMake(CGRectGetMidX(cover), CGRectGetMidY(cover));
     overlay.cover.frame = overlay.thumb.bounds;
+    [overlay syncQueueCanvas];
     SGRShadowPlate *plate = SGRShadowPlateIn(overlay.thumb, &kPlateKey);
     plate.bounds = overlay.thumb.bounds;
     plate.center = CGPointMake(CGRectGetMidX(overlay.thumb.bounds), CGRectGetMidY(overlay.thumb.bounds));
@@ -368,6 +365,13 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     }
     NSUInteger transitionGen = ++sg_transitionGen;
 
+    BOOL canvasActive = SGRPlayerCanvasSuppressesStaticCover();
+    // Lock static cover suppression immediately BEFORE flipping modes so Canvas tracks never
+    // briefly expose the static square cover underneath or on top during open/close.
+    if (canvasActive) {
+        SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
+    }
+
     sg_mode = targetMode;
     SGRPlayerLyricsChanged();
     [[SGCanvasManager shared] setInlineLyricsOccluding:(targetMode == SGRPlayerOverlayLyrics)];
@@ -389,9 +393,11 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     if (wasOpen && willOpen) {
         place(overlay, host, l);
         [overlay showMode:targetMode];
+        overlay.thumb.alpha = 1.0;
         overlay.thumb.transform = away;
         overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
         syncThumbPlate(overlay, l, YES);
+        [overlay syncQueueCanvas];
         if (animated && !SGRReduceMotion()) {
             overlay.stage.alpha = 0;
             overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
@@ -407,13 +413,24 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     }
 
     // Transition between Full Cover <-> Open Overlay (Lyrics or Queue).
+    // When Canvas is active on Now Playing, NEVER fly/expand the static square album artwork card
+    // over the live Canvas — instead fade the 66x66 thumbnail cleanly in/out in place at `away`.
+    CGAffineTransform awayCompact = CGAffineTransformConcat(CGAffineTransformMakeScale(0.90, 0.90), away);
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         place(overlay, host, l);
-        overlay.thumb.transform = willOpen ? CGAffineTransformIdentity : away;
-        overlay.cover.layer.cornerRadius = thumbRadius(l, !willOpen);
-        syncThumbPlate(overlay, l, !willOpen);
+        if (canvasActive) {
+            overlay.thumb.transform = willOpen ? awayCompact : away;
+            overlay.thumb.alpha = willOpen ? 0.0 : 1.0;
+            overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+            syncThumbPlate(overlay, l, YES);
+        } else {
+            overlay.thumb.alpha = 1.0;
+            overlay.thumb.transform = willOpen ? CGAffineTransformIdentity : away;
+            overlay.cover.layer.cornerRadius = thumbRadius(l, !willOpen);
+            syncThumbPlate(overlay, l, !willOpen);
+        }
         if (willOpen) {
             overlay.cover.image = picture;
             overlay.stage.alpha = 0;
@@ -426,9 +443,17 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     }];
 
     void (^move)(void) = ^{
-        overlay.thumb.transform = willOpen ? away : CGAffineTransformIdentity;
-        overlay.cover.layer.cornerRadius = thumbRadius(l, willOpen);
-        syncThumbPlate(overlay, l, willOpen);
+        if (canvasActive) {
+            overlay.thumb.transform = willOpen ? away : awayCompact;
+            overlay.thumb.alpha = willOpen ? 1.0 : 0.0;
+            overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+            syncThumbPlate(overlay, l, YES);
+        } else {
+            overlay.thumb.alpha = 1.0;
+            overlay.thumb.transform = willOpen ? away : CGAffineTransformIdentity;
+            overlay.cover.layer.cornerRadius = thumbRadius(l, willOpen);
+            syncThumbPlate(overlay, l, willOpen);
+        }
         placeTitleRow(l);
         sg_floating.viewIfLoaded.alpha = 0;
     };
@@ -444,11 +469,19 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         SGRPlayerSetHeaderTransitioning(NO);
         UIView *info = sg_info.viewIfLoaded;
         if (info) SGRPlayerLayoutHeaderRow(info, isAnyOverlayOpen());
-        if (sg_mode != SGRPlayerOverlayNone) return;
+        if (sg_mode != SGRPlayerOverlayNone) {
+            [overlay syncQueueCanvas];
+            return;
+        }
+        if (SGRPlayerCanvasSuppressesStaticCover()) {
+            SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
+        }
         SGRPlayerCoverList().alpha = 1;
         sg_snapshotCover = CGRectZero;
         sg_snapshotHostSize = CGSizeZero;
+        overlay.thumb.alpha = 1.0;
         [overlay removeFromSuperview];
+        SGRPlayerCanvasRefreshVisibility();
     };
 
     if (!animated || SGRReduceMotion()) {
@@ -456,8 +489,8 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         show();
         settled(YES);
     } else if (willOpen) {
-        // Coordinated open spring: lock starting cover frame, then animate artwork shrink, corner radius,
-        // shadow plate, and header row lift + horizontal constraints together inside one animator.
+        // Coordinated open spring: lock starting frame, then animate thumbnail (in-place fade when
+        // Canvas is active, or full-cover shrink when static cover is shown) and header row lift together.
         sg_moving = YES;
         SGRPlayerSetHeaderTransitioning(YES);
         UIView *info = sg_info.viewIfLoaded;
@@ -468,9 +501,17 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                 SGRPlayerLayoutHeaderRow(info, NO);
                 info.transform = CGAffineTransformMakeTranslation(0, -8.0);
             }
-            overlay.thumb.transform = CGAffineTransformIdentity;
-            overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
-            syncThumbPlate(overlay, l, NO);
+            if (canvasActive) {
+                overlay.thumb.transform = awayCompact;
+                overlay.thumb.alpha = 0.0;
+                overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+                syncThumbPlate(overlay, l, YES);
+            } else {
+                overlay.thumb.alpha = 1.0;
+                overlay.thumb.transform = CGAffineTransformIdentity;
+                overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
+                syncThumbPlate(overlay, l, NO);
+            }
             [host layoutIfNeeded];
             [CATransaction commit];
         }];
@@ -479,6 +520,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         sg_transitionAnimator = anim;
         [anim addAnimations:^{
             overlay.thumb.transform = away;
+            overlay.thumb.alpha = 1.0;
             overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
             syncThumbPlate(overlay, l, YES);
             if (info) {
@@ -496,6 +538,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                 if (info) {
                     info.transform = CGAffineTransformMakeTranslation(0, round(l.lift));
                 }
+                overlay.thumb.alpha = 1.0;
                 overlay.thumb.transform = away;
                 overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
                 syncThumbPlate(overlay, l, YES);
@@ -508,9 +551,8 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                             options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
                          animations:show completion:nil];
     } else {
-        // Coordinated close spring: flush current Lyrics layout once, then animate artwork expansion,
-        // corner radius, shadow plate, AND header row horizontal (constraints) + vertical (transform)
-        // simultaneously inside one single UIViewPropertyAnimator with mid-flight hooks paused.
+        // Coordinated close spring: when Canvas is active, fade the 66x66 thumbnail out in place
+        // instead of expanding a static cover card over Canvas; otherwise spring back to full cover.
         sg_moving = YES;
         SGRPlayerSetHeaderTransitioning(YES);
         UIView *info = sg_info.viewIfLoaded;
@@ -521,6 +563,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                 SGRPlayerLayoutHeaderRow(info, YES);
                 info.transform = CGAffineTransformMakeTranslation(0, round(l.lift));
             }
+            overlay.thumb.alpha = 1.0;
             overlay.thumb.transform = away;
             overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
             syncThumbPlate(overlay, l, YES);
@@ -530,14 +573,20 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         [UIView animateWithDuration:kLyricsOut delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
             overlay.stage.alpha = 0;
             overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
+            if (canvasActive) {
+                overlay.thumb.alpha = 0.0;
+                overlay.thumb.transform = awayCompact;
+            }
         } completion:nil];
         UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
         UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:kOverlaySpringDuration timingParameters:timing];
         sg_transitionAnimator = anim;
         [anim addAnimations:^{
-            overlay.thumb.transform = CGAffineTransformIdentity;
-            overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
-            syncThumbPlate(overlay, l, NO);
+            if (!canvasActive) {
+                overlay.thumb.transform = CGAffineTransformIdentity;
+                overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
+                syncThumbPlate(overlay, l, NO);
+            }
             if (info) {
                 info.transform = CGAffineTransformMakeTranslation(0, -8.0);
                 SGRPlayerUpdateHeaderRowConstraints(info, NO);
@@ -553,9 +602,11 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                 if (info) {
                     info.transform = CGAffineTransformMakeTranslation(0, -8.0);
                 }
-                overlay.thumb.transform = CGAffineTransformIdentity;
-                overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
-                syncThumbPlate(overlay, l, NO);
+                if (!canvasActive) {
+                    overlay.thumb.transform = CGAffineTransformIdentity;
+                    overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
+                    syncThumbPlate(overlay, l, NO);
+                }
                 [CATransaction commit];
                 settled(YES);
                 if (info) [info layoutIfNeeded];
@@ -705,6 +756,12 @@ static void replace(void) {
 // Permanently hide Spotify's "Switch to video" pill button & collapse its height to 0pt so it never
 // clutters above the track title.
 %hook _TtC20NowPlaying_ModesImpl20FloatingElementsUnit
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    sg_floating = (UIViewController *)self;
+    suppressFloatingChips(((UIViewController *)self).viewIfLoaded);
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_floating = (UIViewController *)self;

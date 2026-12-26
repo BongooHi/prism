@@ -229,6 +229,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 - (void)syncMiniBarCanvas {
     BOOL visible = (self.window != nil && !self.hidden && self.alpha > 0.01);
     [[SGCanvasManager shared] setSurfaceVisible:visible role:SGCanvasSurfaceMiniBar];
+    SGCanvasLayoutSquareLayer(_miniCanvasLayer, _artworkView, _artworkView.layer.cornerRadius);
     BOOL show = visible && [[SGCanvasManager shared] isRoleActiveAndReady:SGCanvasSurfaceMiniBar];
     float target = show ? 1.0f : 0.0f;
     if (fabsf(_miniCanvasLayer.opacity - target) > 0.01f) {
@@ -444,10 +445,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
     if (fabs(_artworkView.layer.cornerRadius - artRadius) > 0.01) {
         _artworkView.layer.cornerRadius = artRadius;
     }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _miniCanvasLayer.frame = _artworkView.bounds;
-    [CATransaction commit];
+    SGCanvasLayoutSquareLayer(_miniCanvasLayer, _artworkView, artRadius);
     [self syncMiniBarCanvas];
 
     CGFloat btnW = _compact ? 30.0 : 34.0;
@@ -598,6 +596,34 @@ static void roundView(UIView *view, CGFloat radius) {
     view.layer.cornerCurve = kCACornerCurveContinuous;
 }
 
+static char kClassicCanvasLayerKey;
+
+static void syncClassicBarCanvas(UIView *artView) {
+    if (!artView || SGRUsesAppleMusicBars()) return;
+    AVPlayerLayer *layer = objc_getAssociatedObject(artView, &kClassicCanvasLayerKey);
+    if (!layer) {
+        layer = [AVPlayerLayer layer];
+        layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+        layer.opacity = 0.0f;
+        [artView.layer addSublayer:layer];
+        objc_setAssociatedObject(artView, &kClassicCanvasLayerKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [[SGCanvasManager shared] registerSurface:layer role:SGCanvasSurfaceMiniBar];
+    } else if (layer.superlayer != artView.layer) {
+        [artView.layer addSublayer:layer];
+    }
+    SGCanvasLayoutSquareLayer(layer, artView, artView.layer.cornerRadius);
+    BOOL visible = (artView.window != nil && !artView.hidden && artView.alpha > 0.01);
+    [[SGCanvasManager shared] setSurfaceVisible:visible role:SGCanvasSurfaceMiniBar];
+    BOOL show = visible && [[SGCanvasManager shared] isRoleActiveAndReady:SGCanvasSurfaceMiniBar];
+    float target = show ? 1.0f : 0.0f;
+    if (fabsf(layer.opacity - target) > 0.01f) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.opacity = target;
+        [CATransaction commit];
+    }
+}
+
 static void restyleSpotifyCardContent(UIView *card) {
     SGForEachView(card, ^(UIView *v) {
         CGSize size = v.bounds.size;
@@ -615,6 +641,7 @@ static void restyleSpotifyCardContent(UIView *card) {
         }
         sg_cardArtwork = outer;
     });
+    if (sg_cardArtwork) syncClassicBarCanvas(sg_cardArtwork);
     SGForEachView(card, ^(UIView *v) {
         CGRect f = v.frame;
         if (f.size.height > 3 || f.size.width < 200 || v.superview.bounds.size.height < 40) return;
@@ -786,6 +813,12 @@ UIView *SGRNowPlayingBarHitTest(UIView *fromView, CGPoint point, UIEvent *event)
                                                      queue:nil
                                                 usingBlock:^(__unused NSNotification *note) {
         sg_cachedAppleBars = readAppleMusicBarsFromDefaults() ? 1 : 0;
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:SGCanvasDidUpdateNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        if (!SGRUsesAppleMusicBars() && sg_cardArtwork) syncClassicBarCanvas(sg_cardArtwork);
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification
                                                     object:nil

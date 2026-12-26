@@ -42,7 +42,7 @@ static void sgr_publishFluidTelemetry(void) {
     BOOL anyPausedForCanvas = NO;
     BOOL canvasFS = SGTelemetryCanvasIsFullScreenActive();
     for (SGRFluidArtworkView *v in sgr_liveFluidViews().allObjects) {
-        if (!v.isFullscreenOverlay && !v.ignoresMotionToggle && canvasFS && v.window != nil) {
+        if (!v.ignoresMotionToggle && canvasFS && v.window != nil) {
             anyPausedForCanvas = YES;
         }
         MTKView *mv = [v valueForKey:@"_mtkView"];
@@ -1141,7 +1141,7 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
     BOOL front = fluidAppIsActive();
     BOOL visible = fluidHierarchyIsVisible(self) && !_renderingSuspended;
     BOOL featureOn = _ignoresMotionToggle || SGEnabled(SGRKeyPlayerMotion);
-    BOOL canvasOccluded = !_isFullscreenOverlay && !_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive();
+    BOOL canvasOccluded = !_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive();
     BOOL occluded = canvasOccluded || (!_isFullscreenOverlay && sgr_hasVisibleFluidOverlay());
     BOOL throttled = !_ignoresPowerThrottle && SGPowerIsThrottled();
     BOOL transitioning = !_ignoresPowerThrottle && SGRPlayerIsTransitioning();
@@ -1170,7 +1170,7 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 - (void)requestSingleFrame {
     if (!_mtkView || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)) return;
     if (!(_ignoresMotionToggle || SGEnabled(SGRKeyPlayerMotion))) return;
-    if (!_isFullscreenOverlay && !_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive()) return;
+    if (!_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive()) return;
     if (!_isFullscreenOverlay && sgr_hasVisibleFluidOverlay()) return;
     if (_mtkView.drawableSize.width < 1 || _mtkView.drawableSize.height < 1) return;
     if (_mtkView.paused) [_mtkView draw];
@@ -1234,7 +1234,7 @@ static BOOL fluidHierarchyIsVisible(UIView *view) {
 
 - (void)drawInMTKView:(MTKView *)view {
     if (!_ctx || _renderingSuspended || !fluidAppIsActive() || !fluidHierarchyIsVisible(self)
-        || (!_isFullscreenOverlay && !_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive())) {
+        || (!_ignoresMotionToggle && SGTelemetryCanvasIsFullScreenActive())) {
         _drifting = NO;
         _lastFrameTime = 0;
         if (_mtkView) _mtkView.paused = YES;

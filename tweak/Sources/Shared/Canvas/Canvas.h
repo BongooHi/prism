@@ -2,17 +2,28 @@
 //
 // Thermal & memory architecture:
 //   - Single shared AVQueuePlayer + AVPlayerLooper process-wide (zero duplicate decoders).
-//   - Lightweight AVPlayerLayers attached only to the currently visible eligible surface.
-//   - 720p / 2 Mbps cap for Now Playing, 360p / 600 kbps cap for thumbnail-only playback; audio disabled.
-//   - Pauses SGRFluidArtwork Metal shader automatically while full-bleed Now Playing Canvas renders.
-//   - Off-main cover similarity check gates Spotify Canvas in Mini Bar & Queue thumbnails.
+//   - Lightweight AVPlayerLayers attached only to the currently visible eligible surface (plus an
+//     optional companion mirror layer on Now Playing referencing the exact same AVQueuePlayer).
+//   - 720p / 2 Mbps cap for Now Playing & Blurred Canvas Lyrics, 360p / 600 kbps cap for thumbnail-only
+//     playback; audio disabled.
+//   - Pauses SGRFluidArtwork Metal shader automatically while full-bleed Canvas renders (Now Playing
+//     or Lyrics Blurred Canvas).
+//   - Off-main cover similarity check gates Spotify Canvas in Mini Bar & Queue thumbnails in Strict mode.
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 
-#define SGKeyCanvasEnabled        @"spotifyglass.canvas.enabled"
-#define SGKeyCanvasSourcePriority @"spotifyglass.canvas.sourcePriority"
-#define SGKeyCanvasMiniBar        @"spotifyglass.canvas.miniBar"
-#define SGKeyCanvasQueue          @"spotifyglass.canvas.queue"
+@class SGModRow;
+
+#define SGKeyCanvasEnabled          @"spotifyglass.canvas.enabled"
+#define SGKeyCanvasSourcePriority   @"spotifyglass.canvas.sourcePriority"   // legacy int; migrated to SGKeyCanvasSourceOrder
+#define SGKeyCanvasSourceOrder      @"spotifyglass.canvas.sourceOrder"      // NSArray<NSString *> of enabled keys
+#define SGKeyCanvasMiniBar          @"spotifyglass.canvas.miniBar"
+#define SGKeyCanvasQueue            @"spotifyglass.canvas.queue"
+#define SGKeyCanvasThumbnailMode    @"spotifyglass.canvas.thumbnailMode"
+#define SGKeyCanvasLyricsBackground @"spotifyglass.canvas.lyricsBackground"
+
+extern NSString *const SGCanvasSourceKeyAppleMusic;
+extern NSString *const SGCanvasSourceKeySpotify;
 
 typedef NS_ENUM(NSInteger, SGCanvasSourcePriority) {
     SGCanvasPriorityAppleFirst   = 0,
@@ -28,9 +39,20 @@ typedef NS_ENUM(NSInteger, SGCanvasSourceKind) {
 };
 
 typedef NS_ENUM(NSInteger, SGCanvasSurfaceRole) {
-    SGCanvasSurfaceNowPlaying = 0,
-    SGCanvasSurfaceMiniBar    = 1,
-    SGCanvasSurfaceQueue      = 2,
+    SGCanvasSurfaceNowPlaying       = 0,
+    SGCanvasSurfaceMiniBar          = 1,
+    SGCanvasSurfaceQueue            = 2,
+    SGCanvasSurfaceFullscreenLyrics = 3,
+};
+
+typedef NS_ENUM(NSInteger, SGCanvasThumbnailMode) {
+    SGCanvasThumbnailStrict = 0, // Cover-matched only (Apple 1:1 auto; Spotify must pass visual check)
+    SGCanvasThumbnailAlways = 1, // Always animate any available Canvas/animated artwork
+};
+
+typedef NS_ENUM(NSInteger, SGCanvasLyricsBackgroundMode) {
+    SGCanvasLyricsBackgroundMoving        = 0, // SGRFluidArtwork Metal shader behind lyrics
+    SGCanvasLyricsBackgroundBlurredCanvas = 1, // Active Canvas video with full-screen blur + dark scrim
 };
 
 extern NSNotificationName const SGCanvasDidUpdateNotification;
@@ -51,11 +73,21 @@ extern NSNotificationName const SGCanvasSettingsDidChangeNotification;
 @end
 
 BOOL SGCanvasEnabled(void);
-SGCanvasSourcePriority SGCanvasCurrentPriority(void);
+NSArray<NSString *> *SGCanvasEnabledSourceOrder(void);
+void SGCanvasSetSourceOrder(NSArray<NSString *> *enabledOrder);
 BOOL SGCanvasMiniBarEnabled(void);
 BOOL SGCanvasQueueEnabled(void);
+SGCanvasThumbnailMode SGCanvasCurrentThumbnailMode(void);
+SGCanvasLyricsBackgroundMode SGCanvasCurrentLyricsBackgroundMode(void);
 NSString *SGCanvasSummary(void);
+NSString *SGCanvasSourceOrderSummary(void);
 UIViewController *SGCanvasSettingsPage(void);
+UIViewController *SGCanvasSourcesPage(void);
+SGModRow *SGCanvasLyricsBackgroundRow(void);
+
+// Applies centered aspect-fill square framing (identity transform, 0.5/0.5 anchor, exact bounds & center)
+// so compact thumbnails (Mini Bar, Queue) never appear offset, stretched, or letterboxed.
+void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat cornerRadius);
 
 @interface SGCanvasManager : NSObject
 + (instancetype)shared;
@@ -64,9 +96,14 @@ UIViewController *SGCanvasSettingsPage(void);
 @property (nonatomic, readonly) BOOL isReadyToDisplay;
 @property (nonatomic, readonly) BOOL isPlaying;
 @property (nonatomic, readonly) BOOL isFullScreenNowPlayingActive;
+@property (nonatomic, readonly) BOOL hasActiveCanvasForCurrentTrack;
 
 - (void)registerSurface:(AVPlayerLayer *)layer role:(SGCanvasSurfaceRole)role;
 - (void)unregisterSurfaceForRole:(SGCanvasSurfaceRole)role;
+// Optional companion layer (e.g. Now Playing stretched bottom edge mirror) bound to the exact same
+// single AVQueuePlayer whenever `role` is attached. Never spawns a second decoder.
+- (void)registerCompanionLayer:(AVPlayerLayer *)layer forRole:(SGCanvasSurfaceRole)role;
+- (void)unregisterCompanionLayerForRole:(SGCanvasSurfaceRole)role;
 - (void)setSurfaceVisible:(BOOL)visible role:(SGCanvasSurfaceRole)role;
 
 - (void)setFullscreenLyricsOccluding:(BOOL)occluding;
@@ -74,7 +111,7 @@ UIViewController *SGCanvasSettingsPage(void);
 - (void)setPlayerTransitioning:(BOOL)transitioning;
 
 // Supplies the static cover art for the current track so Spotify Canvas can be verified off-main
-// for Mini Bar / Queue thumbnail eligibility.
+// for Mini Bar / Queue thumbnail eligibility in Strict mode.
 - (void)provideStaticCoverImage:(UIImage *)image forTrackURI:(NSString *)trackURI;
 
 - (BOOL)isRoleActiveAndReady:(SGCanvasSurfaceRole)role;

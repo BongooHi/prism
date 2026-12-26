@@ -99,6 +99,7 @@ static UIViewController *lyricsPage(void) {
         [sections addObject:SGLyricsChoreographySection()];
         [sections addObject:SGLyricsCustomizationSection()];
         [sections addObject:SGSection(@"Display", @[
+            SGCanvasLyricsBackgroundRow(),
             SGRLyricsTextSizesRow(),
             SGLyricsTranslationLanguageRow(),
             SGLyricsTargetLanguageRow(),

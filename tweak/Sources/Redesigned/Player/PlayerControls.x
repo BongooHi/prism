@@ -125,14 +125,50 @@ static UIView *commonHorizontalStackFor(UIView *a, UIView *b, UIView *c, UIView 
     return nil;
 }
 
+static void enforceNonCompressedView(UIView *v) {
+    if (!v) return;
+    [v setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [v setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    // Strip any accidental non-uniform or residual scale/rotation while keeping pure translations intact.
+    CGAffineTransform t = v.transform;
+    if (fabs(t.a - 1.0) > 0.001 || fabs(t.d - 1.0) > 0.001 || fabs(t.b) > 0.001 || fabs(t.c) > 0.001) {
+        v.transform = CGAffineTransformMakeTranslation(t.tx, t.ty);
+    }
+}
+
+static void layoutControlRow(UIView *host) {
+    UIStackView *row = SGRowIn(host);
+    if (!row) {
+        __block UIStackView *fallback = nil;
+        SGForEachView(host, ^(UIView *v) {
+            if (!fallback && [v isKindOfClass:UIStackView.class] &&
+                ((UIStackView *)v).axis == UILayoutConstraintAxisHorizontal &&
+                ((UIStackView *)v).arrangedSubviews.count >= 3) {
+                fallback = (UIStackView *)v;
+            }
+        });
+        row = fallback;
+    }
+    if (row) [row layoutIfNeeded];
+}
+
 static void applyTransportSideControls(UIView *host) {
     if (!host) return;
+    [host setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     UIView *prev = SGRFindByIdentifier(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey);
     UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
     UIView *next = SGRFindByIdentifier(host, @"SPTNowPlayingNextTrackButton", &kNextKey);
     UIView *prevArr = nil, *playArr = nil, *nextArr = nil;
     UIStackView *stack = (UIStackView *)commonHorizontalStackFor(prev, play, next, host, &prevArr, &playArr, &nextArr);
     if (!stack || !prevArr || !playArr || !nextArr) return;
+    enforceNonCompressedView(stack);
+    enforceNonCompressedView(prevArr);
+    enforceNonCompressedView(playArr);
+    enforceNonCompressedView(nextArr);
+    enforceNonCompressedView(prev);
+    enforceNonCompressedView(play);
+    enforceNonCompressedView(next);
+    if (!CGAffineTransformIsIdentity(playArr.transform)) playArr.transform = CGAffineTransformIdentity;
 
     BOOL hideSide = SGFlag(SGRKeyHideShuffleRepeat, NO);
     SPTPlayerState *state = SGPlayerState();
@@ -243,14 +279,14 @@ static void applyTransportSideControls(UIView *host) {
             }
         });
 
-        UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:20.0
-                                                                                           weight:(active ? UIImageSymbolWeightSemibold : UIImageSymbolWeightMedium)];
-        UIImage *img = [UIImage systemImageNamed:symbol withConfiguration:symCfg];
-        if (img) glyph.image = img;
-        if (![glyph.symbol isEqualToString:symbol]) [glyph setSymbol:symbol animated:NO];
+        enforceNonCompressedView(arr);
+        enforceNonCompressedView(btn);
+        if (!CGAffineTransformIsIdentity(arr.transform)) arr.transform = CGAffineTransformIdentity;
+
+        UIImageSymbolWeight symWeight = active ? UIImageSymbolWeightSemibold : UIImageSymbolWeightMedium;
+        [glyph setSymbol:symbol pointSize:20.0 weight:symWeight animated:NO];
         glyph.tintColor = tint;
         glyph.alpha = 1.0;
-        [glyph sizeToFit];
         keepOnTop(glyph, btn);
     }
 
@@ -306,12 +342,27 @@ static void applyTransportSideControls(UIView *host) {
     }
 }
 
+static void alignScrubBarToEdgeMargin(UIView *host);
+static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, NSString *symbol);
+static void playGlyph(UIView *host);
+static char kAlignedWidthsKey;
+
 void SGRPlayerRefreshControlsLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!sg_controlsHost) return;
-        applyTransportSideControls(sg_controlsHost);
-        [sg_controlsHost setNeedsLayout];
-        [sg_controlsHost layoutIfNeeded];
+        if (sg_controlsHost) {
+            layoutControlRow(sg_controlsHost);
+            skipGlyph(sg_controlsHost, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
+            skipGlyph(sg_controlsHost, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
+            playGlyph(sg_controlsHost);
+            applyTransportSideControls(sg_controlsHost);
+            [sg_controlsHost setNeedsLayout];
+            [sg_controlsHost layoutIfNeeded];
+        }
+        if (sg_durationHost) {
+            UIView *slider = SGRFindByIdentifier(sg_durationHost, @"SPTNowPlayingSliderV2", &kSliderKey);
+            if (slider) objc_setAssociatedObject(slider, &kAlignedWidthsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            alignScrubBarToEdgeMargin(sg_durationHost);
+        }
     });
 }
 
@@ -343,6 +394,8 @@ static SGRGlyphView *glyphFor(UIView *owner, NSString *symbol, CGFloat size) {
 // have a size, so a centre set then is the middle of nothing, (0, 0), and no later pass of the unit's
 // comes to move it (trees/continuous/1.txt, 2026-09-17: glyphs at {-23.7, -14.7} in 56pt buttons).
 static void keepOnTop(UIView *view, UIView *host) {
+    if (!view || !host) return;
+    if (host.clipsToBounds) host.clipsToBounds = NO;
     if (view.superview != host) {
         view.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin
                               | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
@@ -350,7 +403,13 @@ static void keepOnTop(UIView *view, UIView *host) {
     } else if (host.subviews.lastObject != view) {
         [host bringSubviewToFront:view];
     }
-    view.center = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetMidY(host.bounds));
+    if ([view isKindOfClass:SGRGlyphView.class]) {
+        [(SGRGlyphView *)view resetToNativeSize];
+    } else if (!CGAffineTransformIsIdentity(view.transform)) {
+        view.transform = CGAffineTransformIdentity;
+    }
+    CGPoint mid = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetMidY(host.bounds));
+    if (!CGPointEqualToPoint(view.center, mid)) view.center = mid;
 }
 
 #pragma mark - previous and next
@@ -472,8 +531,9 @@ static void playGlyph(UIView *host) {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
+    [host setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     // The unit lays out before its row does, and the glyphs are centred on the buttons in it.
-    [SGRowIn(host) layoutIfNeeded];
+    layoutControlRow(host);
     sg_controlsHost = host;
     skipGlyph(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
     skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
@@ -894,9 +954,18 @@ static BOOL isTrailingAttrCtrl(NSLayoutAttribute a) {
 }
 
 static void alignScrubBarToEdgeMargin(UIView *host) {
-    if (!host || host.bounds.size.width < 120.0) return;
+    if (!host || host.bounds.size.width < 120.0 || SGRPlayerIsTransitioning()) return;
     UIView *slider = SGRFindByIdentifier(host, @"SPTNowPlayingSliderV2", &kSliderKey);
-    if (!slider) return;
+    if (!slider || slider.bounds.size.width < 40.0) return;
+
+    // Skip redundant transform measurement/re-assignment once cleanly aligned for current host+slider width.
+    CGSize curPair = CGSizeMake(round(host.bounds.size.width * 2.0), round(slider.bounds.size.width * 2.0));
+    NSValue *prevPair = objc_getAssociatedObject(slider, &kAlignedWidthsKey);
+    if (prevPair && CGSizeEqualToSize(prevPair.CGSizeValue, curPair)) return;
+
+    // Always reset transform to identity BEFORE measuring track bounds so overhang never compounds!
+    CGAffineTransform prevTx = slider.transform;
+    slider.transform = CGAffineTransformIdentity;
 
     // Locate the outermost non-full-width row/wrapper containing the slider inside DurationElementUnit.
     UIView *target = slider;
@@ -993,16 +1062,8 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     }
     if (updatedConstraint) [host layoutIfNeeded];
 
-    // Skip redundant transform measurement/re-assignment once aligned for the current host+slider width.
-    static char kAlignedWidthsKey;
-    CGSize curPair = CGSizeMake(round(host.bounds.size.width * 2.0), round(slider.bounds.size.width * 2.0));
-    NSValue *prevPair = objc_getAssociatedObject(slider, &kAlignedWidthsKey);
-    if (!updatedConstraint && prevPair && CGSizeEqualToSize(prevPair.CGSizeValue, curPair)) return;
-
     // Measure the true final untransformed visual track edges and eliminate any remaining 2-6pt
     // cap/thumb overhang via a precise horizontal transform on `slider` (survives Auto Layout).
-    CGAffineTransform prevTx = slider.transform;
-    slider.transform = CGAffineTransformIdentity;
     CGRect finalTrack = CGRectNull;
     __block CGRect found = CGRectNull;
     SGForEachView(slider, ^(UIView *v) {
@@ -1036,7 +1097,10 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     if (!CGAffineTransformEqualToTransform(prevTx, nextTx) || !CGAffineTransformEqualToTransform(slider.transform, nextTx)) {
         slider.transform = nextTx;
     }
-    objc_setAssociatedObject(slider, &kAlignedWidthsKey, [NSValue valueWithCGSize:curPair], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!CGRectIsNull(found) || slider.bounds.size.width > 120.0) {
+        CGSize finalPair = CGSizeMake(round(host.bounds.size.width * 2.0), round(slider.bounds.size.width * 2.0));
+        objc_setAssociatedObject(slider, &kAlignedWidthsKey, [NSValue valueWithCGSize:finalPair], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -1079,6 +1143,9 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     %init;
     sg_controlsWatcher = [SGRPlayerControlsWatcher new];
     SGAddPlayerStateObserver(sg_controlsWatcher);
+    SGRObservePlayerTransition(sg_controlsWatcher, nil, ^(__unused id owner) {
+        SGRPlayerRefreshControlsLayout();
+    });
     SGRequireClasses(@[
         @"_TtC20NowPlaying_ModesImpl28PlaybackControlsElementsUnit",
         @"_TtC20NowPlaying_ModesImpl19DurationElementUnit",

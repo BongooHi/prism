@@ -2,10 +2,11 @@
 //
 // Strict thermal & memory guardrails:
 //   - Strictly ONE AVQueuePlayer + AVPlayerLooper process-wide; lightweight AVPlayerLayers are
-//     attached only to the single currently visible eligible surface (Now Playing OR Queue OR Mini Bar).
-//   - Caps HLS/MP4 resolution (max 720p Now Playing, 360p thumbnail) and peak bitrate (2 Mbps / 600 kbps).
+//     attached only to the single currently visible eligible role (Fullscreen Lyrics OR Now Playing
+//     OR Queue OR Mini Bar), plus an optional companion mirror layer referencing the exact same player.
+//   - Caps HLS/MP4 resolution (max 720p Now Playing / Lyrics, 360p thumbnail) and peak bitrate (2 Mbps / 600 kbps).
 //   - Audio tracks explicitly disabled + player muted + preventsDisplaySleepDuringVideoPlayback = NO.
-//   - Immediately pauses / tears down on audio pause, background, screen lock, Lyrics occlusion,
+//   - Immediately pauses / tears down on audio pause, background, screen lock, Moving Background Lyrics,
 //     or SGPowerIsThrottled().
 //   - Publishes SGTelemetryCanvasSetState(..., fullScreenActive, ...) so SGRFluidArtworkView
 //     immediately pauses its Metal shader whenever full-bleed Canvas video is actively rendering.
@@ -17,8 +18,15 @@
 #import "SGCanvasFetcher.h"
 #import "SGCanvasCoverMatcher.h"
 
+NSString *const SGCanvasSourceKeyAppleMusic = @"apple_music";
+NSString *const SGCanvasSourceKeySpotify    = @"spotify";
+
 NSNotificationName const SGCanvasDidUpdateNotification = @"spotifyglass.canvas.didUpdate";
 NSNotificationName const SGCanvasSettingsDidChangeNotification = @"spotifyglass.canvas.settingsDidChange";
+
+enum {
+    kCanvasSurfaceCount = 4,
+};
 
 static void *kPlayerCurrentItemCtx = &kPlayerCurrentItemCtx;
 static void *kItemStatusCtx = &kItemStatusCtx;
@@ -30,10 +38,47 @@ BOOL SGCanvasEnabled(void) {
     return SGFlag(SGKeyCanvasEnabled, YES);
 }
 
-SGCanvasSourcePriority SGCanvasCurrentPriority(void) {
-    NSInteger v = SGInt(SGKeyCanvasSourcePriority, SGCanvasPriorityAppleFirst);
-    if (v < SGCanvasPriorityAppleFirst || v > SGCanvasPrioritySpotifyOnly) return SGCanvasPriorityAppleFirst;
-    return (SGCanvasSourcePriority)v;
+static NSArray<NSString *> *sanitizeSourceOrder(id raw) {
+    if (![raw isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:2];
+    for (id item in (NSArray *)raw) {
+        if (![item isKindOfClass:NSString.class]) continue;
+        NSString *s = (NSString *)item;
+        if (([s isEqualToString:SGCanvasSourceKeyAppleMusic] || [s isEqualToString:SGCanvasSourceKeySpotify]) &&
+            ![clean containsObject:s]) {
+            [clean addObject:s];
+        }
+    }
+    return clean;
+}
+
+NSArray<NSString *> *SGCanvasEnabledSourceOrder(void) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    id stored = [ud objectForKey:SGKeyCanvasSourceOrder];
+    if (stored != nil) {
+        NSArray<NSString *> *clean = sanitizeSourceOrder(stored);
+        if (clean != nil) return clean;
+    }
+    // Migrate legacy 4-choice SGKeyCanvasSourcePriority once so existing preferences carry over cleanly.
+    NSInteger legacy = SGInt(SGKeyCanvasSourcePriority, SGCanvasPriorityAppleFirst);
+    NSArray<NSString *> *migrated = nil;
+    if (legacy == SGCanvasPrioritySpotifyFirst) {
+        migrated = @[SGCanvasSourceKeySpotify, SGCanvasSourceKeyAppleMusic];
+    } else if (legacy == SGCanvasPriorityAppleOnly) {
+        migrated = @[SGCanvasSourceKeyAppleMusic];
+    } else if (legacy == SGCanvasPrioritySpotifyOnly) {
+        migrated = @[SGCanvasSourceKeySpotify];
+    } else {
+        migrated = @[SGCanvasSourceKeyAppleMusic, SGCanvasSourceKeySpotify];
+    }
+    [ud setObject:migrated forKey:SGKeyCanvasSourceOrder];
+    return migrated;
+}
+
+void SGCanvasSetSourceOrder(NSArray<NSString *> *enabledOrder) {
+    NSArray<NSString *> *clean = sanitizeSourceOrder(enabledOrder) ?: @[];
+    [NSUserDefaults.standardUserDefaults setObject:clean forKey:SGKeyCanvasSourceOrder];
+    [[SGCanvasManager shared] settingsDidChange];
 }
 
 BOOL SGCanvasMiniBarEnabled(void) {
@@ -44,15 +89,55 @@ BOOL SGCanvasQueueEnabled(void) {
     return SGCanvasEnabled() && SGFlag(SGKeyCanvasQueue, YES);
 }
 
+SGCanvasThumbnailMode SGCanvasCurrentThumbnailMode(void) {
+    NSInteger v = SGInt(SGKeyCanvasThumbnailMode, SGCanvasThumbnailStrict);
+    return (v == SGCanvasThumbnailAlways) ? SGCanvasThumbnailAlways : SGCanvasThumbnailStrict;
+}
+
+SGCanvasLyricsBackgroundMode SGCanvasCurrentLyricsBackgroundMode(void) {
+    NSInteger v = SGInt(SGKeyCanvasLyricsBackground, SGCanvasLyricsBackgroundMoving);
+    return (v == SGCanvasLyricsBackgroundBlurredCanvas)
+        ? SGCanvasLyricsBackgroundBlurredCanvas
+        : SGCanvasLyricsBackgroundMoving;
+}
+
+NSString *SGCanvasSourceOrderSummary(void) {
+    NSArray<NSString *> *order = SGCanvasEnabledSourceOrder();
+    if (order.count == 0) return @"None";
+    if (order.count == 1) {
+        return [order[0] isEqualToString:SGCanvasSourceKeyAppleMusic] ? @"Apple Music only" : @"Spotify only";
+    }
+    return [order[0] isEqualToString:SGCanvasSourceKeyAppleMusic] ? @"Apple → Spotify" : @"Spotify → Apple";
+}
+
 NSString *SGCanvasSummary(void) {
     if (!SGCanvasEnabled()) return @"Off";
-    switch (SGCanvasCurrentPriority()) {
-        case SGCanvasPriorityAppleFirst:   return @"Apple first";
-        case SGCanvasPrioritySpotifyFirst: return @"Spotify first";
-        case SGCanvasPriorityAppleOnly:    return @"Apple only";
-        case SGCanvasPrioritySpotifyOnly:  return @"Spotify only";
+    return SGCanvasSourceOrderSummary();
+}
+
+void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat cornerRadius) {
+    if (!layer || !hostView) return;
+    CGRect b = hostView.bounds;
+    if (b.size.width < 1.0 || b.size.height < 1.0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (![layer.videoGravity isEqualToString:AVLayerVideoGravityResizeAspectFill]) {
+        layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
     }
-    return @"On";
+    if (!CGPointEqualToPoint(layer.anchorPoint, CGPointMake(0.5, 0.5))) {
+        layer.anchorPoint = CGPointMake(0.5, 0.5);
+    }
+    if (!CATransform3DIsIdentity(layer.transform)) {
+        layer.transform = CATransform3DIdentity;
+    }
+    CGRect targetBounds = CGRectMake(0.0, 0.0, b.size.width, b.size.height);
+    CGPoint targetPos = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+    if (!CGRectEqualToRect(layer.bounds, targetBounds)) layer.bounds = targetBounds;
+    if (!CGPointEqualToPoint(layer.position, targetPos)) layer.position = targetPos;
+    layer.masksToBounds = YES;
+    if (fabs(layer.cornerRadius - cornerRadius) > 0.01) layer.cornerRadius = cornerRadius;
+    layer.cornerCurve = kCACornerCurveContinuous;
+    [CATransaction commit];
 }
 
 @interface SGCanvasManager () <SGPlayerStateObserver>
@@ -67,14 +152,16 @@ NSString *SGCanvasSummary(void) {
     NSURL *_loadedURL;
     BOOL _loadedFullScreenCap;
 
-    // Registered surface layers (weak) + visibility flags indexed by SGCanvasSurfaceRole (0..2).
-    __weak AVPlayerLayer *_surfaceLayers[3];
-    BOOL _surfaceVisible[3];
-    BOOL _surfaceAttached[3];
+    // Registered surface layers (weak) + optional companion mirror layer + visibility flags indexed by role (0..3).
+    __weak AVPlayerLayer *_surfaceLayers[kCanvasSurfaceCount];
+    __weak AVPlayerLayer *_companionLayers[kCanvasSurfaceCount];
+    BOOL _surfaceVisible[kCanvasSurfaceCount];
+    BOOL _surfaceAttached[kCanvasSurfaceCount];
     __weak AVPlayerLayer *_observedReadyLayer;
 
     SGCanvasAsset *_currentAsset;
     NSString *_currentTrackURI;
+    NSArray<NSString *> *_lastFetchedSourceOrder;
     UIImage *_currentStaticCover;
     NSString *_currentStaticCoverURI;
 
@@ -122,18 +209,34 @@ NSString *SGCanvasSummary(void) {
 - (BOOL)isReadyToDisplay { return _playerItemReady && (_layerReadyForDisplay || _videoSize.width > 0); }
 
 - (BOOL)isFullScreenNowPlayingActive {
-    return _isPlaying && _surfaceAttached[SGCanvasSurfaceNowPlaying] && [self isReadyToDisplay];
+    BOOL attachedFS = _surfaceAttached[SGCanvasSurfaceNowPlaying] || _surfaceAttached[SGCanvasSurfaceFullscreenLyrics];
+    return _isPlaying && attachedFS && [self isReadyToDisplay];
+}
+
+- (BOOL)hasActiveCanvasForCurrentTrack {
+    SPTPlayerState *state = SGPlayerState();
+    BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && !_screenLocked;
+    BOOL audioPlaying = (state != nil && !state.isPaused && state.isPlaying);
+    BOOL featureOK = SGCanvasEnabled() && SGCanvasEnabledSourceOrder().count > 0
+                  && !SGPowerIsThrottled() && !UIAccessibilityIsReduceMotionEnabled();
+    return front && audioPlaying && featureOK && _currentAsset != nil && (_currentAsset.tallURL != nil || _currentAsset.squareURL != nil);
 }
 
 - (BOOL)isRoleActiveAndReady:(SGCanvasSurfaceRole)role {
-    if (role < 0 || role > 2) return NO;
+    if (role < 0 || role >= kCanvasSurfaceCount) return NO;
     return _isPlaying && _surfaceAttached[role] && [self isReadyToDisplay];
+}
+
+- (BOOL)assetEligibleForThumbnail:(SGCanvasAsset *)asset {
+    if (!asset) return NO;
+    if (SGCanvasCurrentThumbnailMode() == SGCanvasThumbnailAlways) return YES;
+    return asset.coverMatched;
 }
 
 #pragma mark - Surface Registration & Occlusion State
 
 - (void)registerSurface:(AVPlayerLayer *)layer role:(SGCanvasSurfaceRole)role {
-    if (role < 0 || role > 2) return;
+    if (role < 0 || role >= kCanvasSurfaceCount) return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self registerSurface:layer role:role]; });
         return;
@@ -150,7 +253,7 @@ NSString *SGCanvasSummary(void) {
 }
 
 - (void)unregisterSurfaceForRole:(SGCanvasSurfaceRole)role {
-    if (role < 0 || role > 2) return;
+    if (role < 0 || role >= kCanvasSurfaceCount) return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self unregisterSurfaceForRole:role]; });
         return;
@@ -160,14 +263,43 @@ NSString *SGCanvasSummary(void) {
         if (old == _observedReadyLayer) [self stopObservingReadyLayer];
         old.player = nil;
     }
+    AVPlayerLayer *comp = _companionLayers[role];
+    if (comp) comp.player = nil;
     _surfaceLayers[role] = nil;
+    _companionLayers[role] = nil;
     _surfaceVisible[role] = NO;
     _surfaceAttached[role] = NO;
     [self reconcilePlaybackState];
 }
 
+- (void)registerCompanionLayer:(AVPlayerLayer *)layer forRole:(SGCanvasSurfaceRole)role {
+    if (role < 0 || role >= kCanvasSurfaceCount) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self registerCompanionLayer:layer forRole:role]; });
+        return;
+    }
+    AVPlayerLayer *old = _companionLayers[role];
+    if (old && old != layer) old.player = nil;
+    _companionLayers[role] = layer;
+    layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    if (_surfaceAttached[role] && _queuePlayer) {
+        layer.player = _queuePlayer;
+    }
+}
+
+- (void)unregisterCompanionLayerForRole:(SGCanvasSurfaceRole)role {
+    if (role < 0 || role >= kCanvasSurfaceCount) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self unregisterCompanionLayerForRole:role]; });
+        return;
+    }
+    AVPlayerLayer *old = _companionLayers[role];
+    if (old) old.player = nil;
+    _companionLayers[role] = nil;
+}
+
 - (void)setSurfaceVisible:(BOOL)visible role:(SGCanvasSurfaceRole)role {
-    if (role < 0 || role > 2) return;
+    if (role < 0 || role >= kCanvasSurfaceCount) return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self setSurfaceVisible:visible role:role]; });
         return;
@@ -224,19 +356,27 @@ NSString *SGCanvasSummary(void) {
         return;
     }
     [NSNotificationCenter.defaultCenter postNotificationName:SGCanvasSettingsDidChangeNotification object:nil];
-    if (!SGCanvasEnabled()) {
+    NSArray<NSString *> *order = SGCanvasEnabledSourceOrder();
+    if (!SGCanvasEnabled() || order.count == 0) {
         [[SGCanvasFetcher shared] cancelCurrentFetch];
         [[SGCanvasCoverMatcher shared] cancelPending];
         _currentAsset = nil;
+        _lastFetchedSourceOrder = nil;
         [self teardownDecoder];
         [self publishTelemetryAndNotify];
         return;
     }
-    // Re-fetch current track under updated source priority if needed.
-    SPTPlayerState *state = SGPlayerState();
-    _currentTrackURI = nil;
-    if (state) [self playerStateDidChange:state];
-    else [self reconcilePlaybackState];
+    BOOL orderChanged = !_lastFetchedSourceOrder || ![_lastFetchedSourceOrder isEqualToArray:order];
+    if (orderChanged || !_currentAsset) {
+        SPTPlayerState *state = SGPlayerState();
+        _currentTrackURI = nil;
+        if (state) {
+            [self playerStateDidChange:state];
+            return;
+        }
+    }
+    [self evaluateCoverMatchIfNeeded];
+    [self reconcilePlaybackState];
 }
 
 #pragma mark - Lifecycle & Guardrails
@@ -249,7 +389,6 @@ NSString *SGCanvasSummary(void) {
 
 - (void)appDidBackground {
     dispatch_async(dispatch_get_main_queue(), ^{
-        // Full decoder teardown on background so iOS reclaims VideoToolbox memory immediately.
         [self teardownDecoder];
         [self publishTelemetryAndNotify];
     });
@@ -304,7 +443,8 @@ NSString *SGCanvasSummary(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self playerStateDidChange:state]; });
         return;
     }
-    if (!SGCanvasEnabled()) {
+    NSArray<NSString *> *order = SGCanvasEnabledSourceOrder();
+    if (!SGCanvasEnabled() || order.count == 0) {
         if (_queuePlayer || _currentAsset) {
             _currentAsset = nil;
             [self teardownDecoder];
@@ -320,13 +460,14 @@ NSString *SGCanvasSummary(void) {
     if (trackChanged) {
         _currentTrackURI = [uri copy];
         _currentAsset = nil;
+        _lastFetchedSourceOrder = [order copy];
         [[SGCanvasCoverMatcher shared] cancelPending];
         [self teardownDecoder];
         [self publishTelemetryAndNotify];
 
         if (!SGAppIsBackgrounded() && !_screenLocked && !SGPowerIsThrottled()) {
             NSString *wantedURI = [uri copy];
-            [[SGCanvasFetcher shared] fetchForTrack:track priority:SGCanvasCurrentPriority() completion:^(SGCanvasAsset *asset) {
+            [[SGCanvasFetcher shared] fetchForTrack:track sourceOrder:order completion:^(SGCanvasAsset *asset) {
                 if (![wantedURI isEqualToString:self->_currentTrackURI]) return;
                 self->_currentAsset = asset;
                 [self evaluateCoverMatchIfNeeded];
@@ -338,12 +479,12 @@ NSString *SGCanvasSummary(void) {
 
     // Track stayed same, but playback may have paused/resumed or metadata arrived after cold start.
     if (uri.length && !_currentAsset && !state.isPaused && !SGAppIsBackgrounded() && !_screenLocked && !SGPowerIsThrottled()) {
-        // Retry once if spclient headers arrived after the first track event.
         static NSString *retriedURI;
         if (![retriedURI isEqualToString:uri]) {
             retriedURI = [uri copy];
+            _lastFetchedSourceOrder = [order copy];
             NSString *wantedURI = [uri copy];
-            [[SGCanvasFetcher shared] fetchForTrack:track priority:SGCanvasCurrentPriority() completion:^(SGCanvasAsset *asset) {
+            [[SGCanvasFetcher shared] fetchForTrack:track sourceOrder:order completion:^(SGCanvasAsset *asset) {
                 if (![wantedURI isEqualToString:self->_currentTrackURI]) return;
                 if (asset) {
                     self->_currentAsset = asset;
@@ -366,6 +507,7 @@ NSString *SGCanvasSummary(void) {
         asset.coverMatchPercent = 100;
         return;
     }
+    if (SGCanvasCurrentThumbnailMode() == SGCanvasThumbnailAlways) return;
     if (asset.coverMatchEvaluated) return;
     if (!SGCanvasMiniBarEnabled() && !SGCanvasQueueEnabled()) return;
     if (!_currentStaticCover || ![_currentStaticCoverURI isEqualToString:asset.trackURI]) return;
@@ -426,9 +568,11 @@ NSString *SGCanvasSummary(void) {
 
 - (void)detachAllSurfaces {
     [self stopObservingReadyLayer];
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < kCanvasSurfaceCount; i++) {
         AVPlayerLayer *layer = _surfaceLayers[i];
         if (layer && layer.player != nil) layer.player = nil;
+        AVPlayerLayer *comp = _companionLayers[i];
+        if (comp && comp.player != nil) comp.player = nil;
         _surfaceAttached[i] = NO;
     }
     _layerReadyForDisplay = NO;
@@ -472,7 +616,6 @@ NSString *SGCanvasSummary(void) {
         return;
     }
     if (_queuePlayer && _loadedURL && [_loadedURL isEqual:url]) {
-        // Update resolution/bitrate caps live if switching between Now Playing and Thumbnail mode.
         if (_loadedFullScreenCap != fullScreen && _templateItem) {
             _loadedFullScreenCap = fullScreen;
             CGSize maxRes = fullScreen ? CGSizeMake(720.0, 1280.0) : CGSizeMake(360.0, 360.0);
@@ -488,7 +631,6 @@ NSString *SGCanvasSummary(void) {
         return;
     }
 
-    // Tear down any previous looper/item cleanly before creating the new single-decoder stream.
     [self teardownDecoder];
 
     AVURLAsset *avAsset = [AVURLAsset URLAssetWithURL:url options:@{
@@ -526,32 +668,39 @@ NSString *SGCanvasSummary(void) {
     SPTPlayerState *state = SGPlayerState();
     BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && !_screenLocked;
     BOOL audioPlaying = (state != nil && !state.isPaused && state.isPlaying);
-    BOOL featureOK = SGCanvasEnabled() && !SGPowerIsThrottled() && !UIAccessibilityIsReduceMotionEnabled();
-    BOOL occludedByLyrics = _fullscreenLyricsOccluding || _inlineLyricsOccluding;
+    BOOL featureOK = SGCanvasEnabled() && SGCanvasEnabledSourceOrder().count > 0
+                  && !SGPowerIsThrottled() && !UIAccessibilityIsReduceMotionEnabled();
 
-    // Hard stop & teardown when feature is off, backgrounded, locked, or thermally throttled.
     if (!featureOK || !front) {
         [self teardownDecoder];
         [self publishTelemetryAndNotify];
         return;
     }
 
-    // Immediate pause when audio pauses, Lyrics occlude player, or no asset is available.
+    BOOL wantsBlurredLyrics = (SGCanvasCurrentLyricsBackgroundMode() == SGCanvasLyricsBackgroundBlurredCanvas) && _currentAsset != nil;
+    BOOL occludedByLyrics = !wantsBlurredLyrics && (_fullscreenLyricsOccluding || _inlineLyricsOccluding);
+
     if (!audioPlaying || occludedByLyrics || !_currentAsset) {
         [self detachAllSurfaces];
         [self pausePlaybackOnly];
         return;
     }
 
-    // Determine the SINGLE active visible surface by priority (never decode multiple streams).
+    // Determine the SINGLE active visible surface role by priority (never decode multiple streams).
     NSInteger chosenRole = -1;
-    if (_surfaceVisible[SGCanvasSurfaceNowPlaying] && _surfaceLayers[SGCanvasSurfaceNowPlaying] && !_transitioning) {
+    if (_fullscreenLyricsOccluding && wantsBlurredLyrics &&
+        _surfaceVisible[SGCanvasSurfaceFullscreenLyrics] && _surfaceLayers[SGCanvasSurfaceFullscreenLyrics]) {
+        chosenRole = SGCanvasSurfaceFullscreenLyrics;
+    } else if (!_fullscreenLyricsOccluding &&
+               _surfaceVisible[SGCanvasSurfaceNowPlaying] && _surfaceLayers[SGCanvasSurfaceNowPlaying] && !_transitioning) {
         chosenRole = SGCanvasSurfaceNowPlaying;
-    } else if (_surfaceVisible[SGCanvasSurfaceQueue] && _surfaceLayers[SGCanvasSurfaceQueue] &&
-               SGCanvasQueueEnabled() && _currentAsset.coverMatched) {
+    } else if (!_fullscreenLyricsOccluding &&
+               _surfaceVisible[SGCanvasSurfaceQueue] && _surfaceLayers[SGCanvasSurfaceQueue] &&
+               SGCanvasQueueEnabled() && [self assetEligibleForThumbnail:_currentAsset]) {
         chosenRole = SGCanvasSurfaceQueue;
-    } else if (_surfaceVisible[SGCanvasSurfaceMiniBar] && _surfaceLayers[SGCanvasSurfaceMiniBar] &&
-               SGCanvasMiniBarEnabled() && _currentAsset.coverMatched) {
+    } else if (!_fullscreenLyricsOccluding &&
+               _surfaceVisible[SGCanvasSurfaceMiniBar] && _surfaceLayers[SGCanvasSurfaceMiniBar] &&
+               SGCanvasMiniBarEnabled() && [self assetEligibleForThumbnail:_currentAsset]) {
         chosenRole = SGCanvasSurfaceMiniBar;
     }
 
@@ -561,9 +710,7 @@ NSString *SGCanvasSummary(void) {
         return;
     }
 
-    BOOL fullScreen = (chosenRole == SGCanvasSurfaceNowPlaying);
-    // Use 3:4 motionDetailTall for Now Playing when available; use 1:1 motionDetailSquare for thumbnails
-    // (preserving an already-loaded stream across NP <-> MiniBar switches to avoid rebuffer flashes).
+    BOOL fullScreen = (chosenRole == SGCanvasSurfaceNowPlaying || chosenRole == SGCanvasSurfaceFullscreenLyrics);
     NSURL *targetURL = nil;
     if (fullScreen) {
         targetURL = _currentAsset.tallURL ?: _currentAsset.squareURL;
@@ -583,15 +730,18 @@ NSString *SGCanvasSummary(void) {
 
     [self ensureDecoderLoadedForURL:targetURL fullScreen:fullScreen];
 
-    // Attach shared player ONLY to `chosenRole` and detach all others.
-    for (int i = 0; i < 3; i++) {
+    // Attach shared player ONLY to `chosenRole` (and its optional lightweight mirror companion) and detach all others.
+    for (int i = 0; i < kCanvasSurfaceCount; i++) {
         AVPlayerLayer *layer = _surfaceLayers[i];
+        AVPlayerLayer *comp = _companionLayers[i];
         if (i == chosenRole && layer) {
             if (layer.player != _queuePlayer) layer.player = _queuePlayer;
+            if (comp && comp.player != _queuePlayer) comp.player = _queuePlayer;
             _surfaceAttached[i] = YES;
             [self observeReadyLayer:layer];
         } else {
             if (layer && layer.player != nil) layer.player = nil;
+            if (comp && comp.player != nil) comp.player = nil;
             _surfaceAttached[i] = NO;
         }
     }
@@ -670,7 +820,7 @@ NSString *SGCanvasSummary(void) {
 
 - (void)publishTelemetryAndNotify {
     int32_t surfaces = 0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < kCanvasSurfaceCount; i++) {
         if (_surfaceAttached[i]) surfaces++;
     }
     BOOL active = _isPlaying && surfaces > 0;

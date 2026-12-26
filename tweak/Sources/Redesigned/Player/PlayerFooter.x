@@ -39,7 +39,8 @@ static const CGFloat kControlsShare = 0.56;
 
 static char kConnectKey, kConnectGlyphKey, kShareKey, kTrimmerKey, kQueueKey, kLyricsGlyphKey, kQueueGlyphKey, kReachKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph, *sg_queueGlyph;
-static __weak UIView *sg_connectView;
+static __weak UIView *sg_connectView, *sg_footerHost;
+static id sg_footerTransitionToken;
 static UIView *connectGlyphIn(UIView *holder);
 
 static NSString *symbolForActiveAudioRoute(void) {
@@ -93,11 +94,13 @@ static void applyDynamicRouteIconOnConnect(UIView *connect, UIView *nativeGlyph)
     if (![routeGlyph.symbol isEqualToString:sym]) {
         [routeGlyph setSymbol:sym animated:NO];
     }
+    [routeGlyph resetToNativeSize];
     // Always lock strictly to the same muted Apple Music grey/white as Lyrics and Queue.
     routeGlyph.tintColor = SGRSecondary();
     routeGlyph.alpha = 1.0;
 
     UIView *anchorHost = nativeGlyph.superview ?: connect;
+    if (anchorHost.clipsToBounds) anchorHost.clipsToBounds = NO;
     if (routeGlyph.superview != anchorHost) [anchorHost addSubview:routeGlyph];
     [anchorHost bringSubviewToFront:routeGlyph];
     if (nativeGlyph && nativeGlyph.bounds.size.width > 0) {
@@ -274,6 +277,12 @@ static void lowerRow(UIView *row) {
             break;
         }
     }
+    // Protect footer & playback controls from vertical compression inside npv.bottomStackView.
+    [arranged setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    UIView *aboveCheck = rowAbove(arranged);
+    if (aboveCheck && [NSStringFromClass(unitOf(aboveCheck).class) containsString:@"PlaybackControlsElementsUnit"]) {
+        [aboveCheck setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    }
     UIView *player = container.superview;
     if (!player) return;
     // Walk up to the full-height player view so geometry stays in the player's own coordinates
@@ -284,6 +293,9 @@ static void lowerRow(UIView *row) {
             break;
         }
     }
+    // Never bake in coordinates measured while PlayerMorph has scaled overlay.layer.sublayerTransform;
+    // the post-transition relayout runs as soon as sublayerTransform returns to identity.
+    if (SGRPlayerIsTransitioning() || !CATransform3DIsIdentity(player.layer.sublayerTransform)) return;
 
     // Where the container put `arranged`, `arranged`'s own transform left out, and where it belongs.
     CGFloat middle = [container convertPoint:arranged.center toView:player].y;
@@ -319,20 +331,46 @@ static void lowerRow(UIView *row) {
     });
 }
 
+void SGRPlayerRefreshFooterLayout(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *host = sg_footerHost;
+        if (!host || !host.window) return;
+        [host setNeedsLayout];
+        [host layoutIfNeeded];
+        lowerRow(host);
+    });
+}
+
 %hook _TtC20NowPlaying_ModesImpl18FooterElementsUnit
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
-    if (host) lowerRow(host);
+    if (host) {
+        sg_footerHost = host;
+        lowerRow(host);
+    }
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
+    sg_footerHost = host;
+    [host setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     // The unit lays out before its row does, and the moves are measured from where the row put things.
-    [SGRowIn(host) layoutIfNeeded];
+    UIStackView *row = SGRowIn(host);
+    if (!row) {
+        __block UIStackView *fallback = nil;
+        SGForEachView(host, ^(UIView *v) {
+            if (!fallback && [v isKindOfClass:UIStackView.class] && ((UIStackView *)v).axis == UILayoutConstraintAxisHorizontal) {
+                fallback = (UIStackView *)v;
+            }
+        });
+        row = fallback;
+    }
+    [row layoutIfNeeded];
     CGFloat width = host.bounds.size.width, middleY = CGRectGetMidY(host.bounds);
+    if (width < 100.0) return;
     BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
 
     UIView *share = SGRFindByIdentifier(host, @"ShareButtonNowPlayingView", &kShareKey);
@@ -345,6 +383,8 @@ static void lowerRow(UIView *row) {
     SGRPlayerVanish(arrangedAround(trimmer, host));
 
     SGRGlyphButton *lyrics = lyricsGlyphIn(host);
+    if (!CGAffineTransformIsIdentity(lyrics.transform)) lyrics.transform = CGAffineTransformIdentity;
+    if (!lyrics.highlighted) [lyrics.glyph resetToNativeSize];
     CGRect lBounds = CGRectMake(0, 0, 36, 36);
     CGPoint lCenter = CGPointMake(round(width * (rtl ? kTrailing : kLeading)), middleY);
     if (!CGRectEqualToRect(lyrics.bounds, lBounds)) lyrics.bounds = lBounds;
@@ -371,6 +411,8 @@ static void lowerRow(UIView *row) {
         SGRPlayerVanish(queue);
         SGRPlayerVanish(arrangedAround(queue, host));
         SGRGlyphButton *queueBtn = queueGlyphIn(host);
+        if (!CGAffineTransformIsIdentity(queueBtn.transform)) queueBtn.transform = CGAffineTransformIdentity;
+        if (!queueBtn.highlighted) [queueBtn.glyph resetToNativeSize];
         CGRect qBounds = CGRectMake(0, 0, 36, 36);
         CGPoint qCenter = CGPointMake(round(width * (rtl ? kLeading : kTrailing)), middleY);
         if (!CGRectEqualToRect(queueBtn.bounds, qBounds)) queueBtn.bounds = qBounds;
@@ -394,6 +436,10 @@ static void lowerRow(UIView *row) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    sg_footerTransitionToken = [NSObject new];
+    SGRObservePlayerTransition(sg_footerTransitionToken, nil, ^(__unused id owner) {
+        SGRPlayerRefreshFooterLayout();
+    });
     [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         SGRPlayerRefreshFooterTint();
     }];

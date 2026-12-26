@@ -234,6 +234,16 @@ static CGFloat screenRadius(void) {
     [CATransaction commit];
     if (_coverHidden) SGRPlayerSetCoverHidden(NO);
     _coverHidden = NO;
+    // Once sublayerTransform returns to identity, trigger a clean untransformed relayout of all
+    // player control units so nothing keeps measurements taken while the sheet was scaled down.
+    if (overlay && overlay.window) {
+        [overlay setNeedsLayout];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGRPlayerRefreshHeaderLayout();
+            SGRPlayerRefreshControlsLayout();
+            SGRPlayerRefreshFooterLayout();
+        });
+    }
     _overlay = nil;
     _container = nil;
 }

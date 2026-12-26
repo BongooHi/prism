@@ -11,9 +11,15 @@
 @interface SGRGlyphView : UIImageView
 - (instancetype)initWithSymbol:(NSString *)symbol pointSize:(CGFloat)size weight:(UIImageSymbolWeight)weight;
 @property (nonatomic, readonly) NSString *symbol;
+@property (nonatomic, readonly) CGFloat pointSize;
+@property (nonatomic, readonly) UIImageSymbolWeight symbolWeight;
 // A swap replaces the glyph with the symbol transition on iOS 17 (none under Reduce Motion); the same
 // symbol again is a no-op.
 - (void)setSymbol:(NSString *)symbol animated:(BOOL)animated;
+// Updates symbol pointSize/weight cleanly and resizes bounds to exact native proportions.
+- (void)setSymbol:(NSString *)symbol pointSize:(CGFloat)size weight:(UIImageSymbolWeight)weight animated:(BOOL)animated;
+// Resets transform to identity, enforces UIViewContentModeCenter, and sizes bounds to exact intrinsic glyph dimensions.
+- (void)resetToNativeSize;
 @end
 
 // A glyph that is a button: at least 44pt to touch whatever the glyph's size, dims and springs back

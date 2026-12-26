@@ -387,11 +387,53 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
     if (json.length) SGMediaCacheWriteData(space, key, json);
 }
 
+- (void)runSourceOrder:(NSArray<NSString *> *)order
+                 index:(NSUInteger)idx
+              trackURI:(NSString *)trackURI
+               trackID:(NSString *)trackID
+                 title:(NSString *)title
+                artist:(NSString *)artist
+                 album:(NSString *)album
+           durationSec:(NSInteger)durationSec
+                  isrc:(NSString *)isrc
+              metadata:(NSDictionary *)meta
+                   gen:(NSUInteger)gen
+               deliver:(void (^)(SGCanvasAsset *asset))deliver {
+    if (gen != _generation) return;
+    if (idx >= order.count) {
+        deliver(nil);
+        return;
+    }
+    NSString *srcKey = order[idx];
+    __weak typeof(self) weakSelf = self;
+    void (^nextOrDeliver)(SGCanvasAsset *) = ^(SGCanvasAsset *hit) {
+        if (hit) {
+            deliver(hit);
+            return;
+        }
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        dispatch_async(strongSelf->_queue, ^{
+            [strongSelf runSourceOrder:order index:idx + 1 trackURI:trackURI trackID:trackID
+                                 title:title artist:artist album:album durationSec:durationSec
+                                  isrc:isrc metadata:meta gen:gen deliver:deliver];
+        });
+    };
+    if ([srcKey isEqualToString:SGCanvasSourceKeyAppleMusic]) {
+        [self fetchAppleMusicForTrackURI:trackURI trackID:trackID title:title artist:artist album:album
+                             durationSec:durationSec isrc:isrc gen:gen completion:nextOrDeliver];
+    } else if ([srcKey isEqualToString:SGCanvasSourceKeySpotify]) {
+        [self fetchSpotifyForTrackURI:trackURI trackID:trackID metadata:meta gen:gen completion:nextOrDeliver];
+    } else {
+        nextOrDeliver(nil);
+    }
+}
+
 - (void)fetchForTrack:(SPTPlayerTrack *)track
-             priority:(SGCanvasSourcePriority)priority
+          sourceOrder:(NSArray<NSString *> *)sourceOrder
            completion:(void (^)(SGCanvasAsset *asset))completion {
     if (!completion) return;
-    if (!track) {
+    if (!track || !sourceOrder.count) {
         dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
         return;
     }
@@ -402,6 +444,7 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
         return;
     }
 
+    NSArray<NSString *> *orderCopy = [sourceOrder copy];
     NSDictionary *meta = [track respondsToSelector:@selector(metadata)] && [track.metadata isKindOfClass:NSDictionary.class]
         ? [track.metadata copy] : @{};
     NSString *title = [track.trackTitle copy] ?: @"";
@@ -426,30 +469,9 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
             });
         };
 
-        void (^runApple)(void (^)(SGCanvasAsset *)) = ^(void (^doneApple)(SGCanvasAsset *)) {
-            [self fetchAppleMusicForTrackURI:trackURI trackID:trackID title:title artist:artist album:album
-                                 durationSec:durationSec isrc:isrc gen:gen completion:doneApple];
-        };
-
-        void (^runSpotify)(void (^)(SGCanvasAsset *)) = ^(void (^doneSpotify)(SGCanvasAsset *)) {
-            [self fetchSpotifyForTrackURI:trackURI trackID:trackID metadata:meta gen:gen completion:doneSpotify];
-        };
-
-        if (priority == SGCanvasPriorityAppleOnly) {
-            runApple(deliver);
-        } else if (priority == SGCanvasPrioritySpotifyOnly) {
-            runSpotify(deliver);
-        } else if (priority == SGCanvasPrioritySpotifyFirst) {
-            runSpotify(^(SGCanvasAsset *sp) {
-                if (sp) { deliver(sp); return; }
-                runApple(deliver);
-            });
-        } else {
-            runApple(^(SGCanvasAsset *am) {
-                if (am) { deliver(am); return; }
-                runSpotify(deliver);
-            });
-        }
+        [self runSourceOrder:orderCopy index:0 trackURI:trackURI trackID:trackID
+                       title:title artist:artist album:album durationSec:durationSec
+                        isrc:isrc metadata:meta gen:gen deliver:deliver];
     });
 }
 

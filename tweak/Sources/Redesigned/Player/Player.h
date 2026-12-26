@@ -52,8 +52,12 @@ void SGRPlayerSetCoverHidden(BOOL hidden);
 // Smoothly fades only the inner static cover image + shadow plate while full-bleed Canvas renders,
 // keeping the paging collection view interactive for swipe-to-skip and double-tap gestures.
 void SGRPlayerSetCoverHiddenForCanvas(BOOL hidden);
+void SGRPlayerSetCoverHiddenForCanvasImmediate(BOOL hidden);
 // Refreshes Now Playing Canvas visibility after inline Lyrics / Queue open or close.
 void SGRPlayerCanvasRefreshVisibility(void);
+// YES while Canvas is active or eligible to cover the static Now Playing album artwork,
+// so Lyrics/Queue transitions suppress the static cover card with zero flash.
+BOOL SGRPlayerCanvasSuppressesStaticCover(void);
 
 #pragma mark - the lyrics & inline queue in the player (PlayerLyrics.x)
 
@@ -89,6 +93,7 @@ void SGRPlayerUpdateHeaderRowConstraints(UIView *host, BOOL inlineOpen);
 void SGRPlayerSetHeaderTransitioning(BOOL moving);
 void SGRPlayerRefreshHeaderLayout(void);
 void SGRPlayerRefreshControlsLayout(void);
+void SGRPlayerRefreshFooterLayout(void);
 void SGRPlayerRefreshFooterTint(void);
 // Reads Spotify's real playback context name (playlist/album/artist) from the hidden header unit.
 NSString *SGRPlayerNativeContextTitle(void);

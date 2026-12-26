@@ -1,12 +1,18 @@
 // Redesigned Now Playing Animated Artwork / Canvas backdrop:
-//   - Upper section (~top 62%): unobstructed, full-bleed animated artwork/canvas.
-//   - Lower controls section: smooth progressive gradient + native frosted blur (masked with a
-//     multi-stop vertical alpha gradient) so title, scrubber, playback buttons, and footer remain
-//     crisp and readable with zero harsh cut line.
-//   - Shares the single process-wide AVQueuePlayer from Shared/Canvas/Canvas.h and automatically
-//     pauses SGRFluidArtwork's Metal shader while full-bleed video is actively rendering.
+//   - Upper section (~top 62%): unobstructed, full-bleed sharp animated artwork/canvas.
+//   - Lower controls section: vertically mirrored & stretched bottom edge of the live video
+//     referencing the EXACT same single AVQueuePlayer (companion AVPlayerLayer, zero second decoder),
+//     so live canvas colors flow seamlessly behind all controls with zero dark dead gap.
+//   - Layered progressive native blur (thin pre-feather + thick frosted lower controls blur) with
+//     multi-stop vertical alpha masks so the upper portion stays sharp while controls sit over
+//     strong frosted blur with zero harsh cut line.
+//   - Adaptive luminance-aware contrast scrim sampling dominant palette & cover bottom luminance so
+//     bright/vivid/white canvases never wash out white titles, scrubber, audio badge, or icons.
+//   - Inline Lyrics Blurred Canvas mode: smoothly blurs the live full-screen canvas behind inline
+//     lyrics while keeping SGRFluidArtwork's Metal shader strictly paused (zero dual GPU/decoder load).
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#import <string.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Canvas/Canvas.h"
@@ -15,30 +21,96 @@
 static char kCanvasBackdropKey;
 static const CGFloat kBottomBleed = 320.0;
 
+static CGFloat colorRelativeLuminance(UIColor *color) {
+    if (!color) return 0.18;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if ([color getWhite:&w alpha:&a]) r = g = b = w;
+        else return 0.18;
+    }
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 static UIColor *deepControlBackdropTint(UIColor *raw) {
-    if (!raw) return [UIColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:1.0];
+    if (!raw) return [UIColor colorWithRed:0.04 green:0.05 blue:0.07 alpha:1.0];
     CGFloat h = 0, s = 0, b = 0, a = 1;
     if ([raw getHue:&h saturation:&s brightness:&b alpha:&a]) {
-        return [UIColor colorWithHue:h saturation:MIN(0.65, s * 0.85) brightness:MIN(0.16, MAX(0.05, b * 0.42)) alpha:1.0];
+        // Keep a rich hue hint while ensuring deep dark contrast behind white foreground controls.
+        return [UIColor colorWithHue:h saturation:MIN(0.55, s * 0.72) brightness:MIN(0.11, MAX(0.03, b * 0.26)) alpha:1.0];
     }
-    return [UIColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:1.0];
+    return [UIColor colorWithRed:0.04 green:0.05 blue:0.07 alpha:1.0];
+}
+
+// Fast 8x8 downsampled luminance estimate of the artwork's top and bottom halves so bright/white
+// canvases dynamically strengthen contrast scrims without blocking the main thread.
+static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CGFloat *bottomLumaOut) {
+    if (topLumaOut) *topLumaOut = 0.25;
+    if (bottomLumaOut) *bottomLumaOut = 0.25;
+    CGImageRef cg = image.CGImage;
+    if (!cg) return;
+    enum { kDim = 8 };
+    uint8_t px[kDim * kDim * 4];
+    memset(px, 0, sizeof(px));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, kDim, kDim, 8, kDim * 4, cs,
+                                             (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(cs);
+    if (!ctx) return;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, kDim, kDim), cg);
+    CGContextRelease(ctx);
+
+    double topSum = 0.0, botSum = 0.0;
+    int topCnt = 0, botCnt = 0;
+    for (int y = 0; y < kDim; y++) {
+        for (int x = 0; x < kDim; x++) {
+            const uint8_t *p = px + (y * kDim + x) * 4;
+            double l = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
+            // CoreGraphics bitmap row 0 is bottom of image, row kDim-1 is top of image.
+            if (y >= kDim / 2) { topSum += l; topCnt++; }
+            else { botSum += l; botCnt++; }
+        }
+    }
+    if (topLumaOut && topCnt > 0) *topLumaOut = (CGFloat)(topSum / topCnt);
+    if (bottomLumaOut && botCnt > 0) *bottomLumaOut = (CGFloat)(botSum / botCnt);
 }
 
 @interface SGRPlayerCanvasView : UIView
 @property (nonatomic, readonly) AVPlayerLayer *playerLayer;
+@property (nonatomic, readonly) BOOL showingVideo;
+@property (nonatomic, readonly) BOOL hasShownCurrentTrack;
 - (void)setBaseTintColor:(UIColor *)color;
+- (void)updateLuminanceFromCover:(UIImage *)image trackURI:(NSString *)uri;
 - (void)syncActiveVisualState;
 @end
 
 @implementation SGRPlayerCanvasView {
     UIView *_videoHost;
     AVPlayerLayer *_playerLayer;
+    UIView *_mirrorHost;
+    AVPlayerLayer *_mirrorPlayerLayer;
     CAGradientLayer *_topScrim;
-    UIVisualEffectView *_lowerBlur;
-    CAGradientLayer *_lowerBlurMask;
+
+    // Progressive dual-stage frosted blur over the lower controls region (sharp upper canvas -> heavy blur below).
+    UIVisualEffectView *_lowerBlurSoft;
+    CAGradientLayer *_lowerBlurSoftMask;
+    UIVisualEffectView *_lowerBlurStrong;
+    CAGradientLayer *_lowerBlurStrongMask;
     CAGradientLayer *_lowerGradient;
+
+    // Full-screen blur + dark contrast scrim shown smoothly when Inline Lyrics uses Blurred Canvas mode.
+    UIVisualEffectView *_lyricsFullBlur;
+    UIView *_lyricsFullScrim;
+
     UIColor *_tintColor;
+    CGFloat _colorLuma;
+    CGFloat _coverTopLuma;
+    CGFloat _coverBottomLuma;
+    NSString *_lumaTrackURI;
+    NSString *_readyTrackURI;
     BOOL _showingVideo;
+    BOOL _showingBlurredLyrics;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -51,8 +123,11 @@ static UIColor *deepControlBackdropTint(UIColor *raw) {
     self.layer.zPosition = 2.0;
 
     _tintColor = deepControlBackdropTint(nil);
+    _colorLuma = 0.25;
+    _coverTopLuma = 0.25;
+    _coverBottomLuma = 0.25;
 
-    // Upper full-bleed video plane (extends into the progressive blur zone so the blur samples real canvas colors).
+    // 1. Upper unobstructed full-bleed Canvas video plane.
     _videoHost = [[UIView alloc] initWithFrame:CGRectZero];
     _videoHost.clipsToBounds = YES;
     _videoHost.userInteractionEnabled = NO;
@@ -62,70 +137,158 @@ static UIColor *deepControlBackdropTint(UIColor *raw) {
     _playerLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
     [_videoHost.layer addSublayer:_playerLayer];
 
-    // Whisper-subtle top scrim so status bar & pull-down grabber remain legible over bright frames.
+    // 2. Lower mirrored & stretched bottom-edge continuation sharing the EXACT same AVQueuePlayer
+    //    (lightweight companion AVPlayerLayer — zero second decoder, zero dark dead cutoff).
+    _mirrorHost = [[UIView alloc] initWithFrame:CGRectZero];
+    _mirrorHost.clipsToBounds = YES;
+    _mirrorHost.userInteractionEnabled = NO;
+    [self addSubview:_mirrorHost];
+
+    _mirrorPlayerLayer = [AVPlayerLayer layer];
+    _mirrorPlayerLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    _mirrorPlayerLayer.anchorPoint = CGPointMake(0.5, 0.5);
+    [_mirrorHost.layer addSublayer:_mirrorPlayerLayer];
+
+    // 3. Adaptive top scrim so status bar & pull-down grabber remain crisp over bright frames.
     _topScrim = [CAGradientLayer layer];
-    _topScrim.colors = @[
-        (id)[UIColor colorWithWhite:0 alpha:0.34].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.12].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-    ];
-    _topScrim.locations = @[@0.0, @0.45, @1.0];
     [self.layer addSublayer:_topScrim];
 
-    // Native frosted blur seated under lower controls with a smooth vertical fade-in mask (no hard seam).
-    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-    _lowerBlur = [[UIVisualEffectView alloc] initWithEffect:blur];
-    _lowerBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _lowerBlur.userInteractionEnabled = NO;
-    _lowerBlurMask = [CAGradientLayer layer];
-    _lowerBlurMask.colors = @[
+    // 4a. Progressive pre-feather blur (smooth ramp starting below the unobstructed upper canvas).
+    _lowerBlurSoft = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    _lowerBlurSoft.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _lowerBlurSoft.userInteractionEnabled = NO;
+    _lowerBlurSoftMask = [CAGradientLayer layer];
+    _lowerBlurSoftMask.colors = @[
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.12].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.50].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.90].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.24].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.72].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
     ];
-    _lowerBlurMask.locations = @[@0.0, @0.16, @0.38, @0.62, @0.84];
-    _lowerBlur.layer.mask = _lowerBlurMask;
-    [self addSubview:_lowerBlur];
+    _lowerBlurSoftMask.locations = @[@0.00, @0.16, @0.38, @0.60, @1.00];
+    _lowerBlurSoft.layer.mask = _lowerBlurSoftMask;
+    [self addSubview:_lowerBlurSoft];
 
-    // Progressive color-matched scrim over the blur so controls stay ultra-crisp against any canvas brightness.
+    // 4b. Strong frosted controls blur seated behind track info, scrubber, badge, transport, and footer.
+    _lowerBlurStrong = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
+    _lowerBlurStrong.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _lowerBlurStrong.userInteractionEnabled = NO;
+    _lowerBlurStrongMask = [CAGradientLayer layer];
+    _lowerBlurStrongMask.colors = @[
+        (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.10].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.52].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.92].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
+    ];
+    _lowerBlurStrongMask.locations = @[@0.00, @0.14, @0.32, @0.50, @0.66];
+    _lowerBlurStrong.layer.mask = _lowerBlurStrongMask;
+    [self addSubview:_lowerBlurStrong];
+
+    // 5. Adaptive luminance-aware contrast scrim over the blur so white icons & text stay ultra-crisp.
     _lowerGradient = [CAGradientLayer layer];
-    [self applyGradientColors];
     [self.layer addSublayer:_lowerGradient];
 
-    [[SGCanvasManager shared] registerSurface:_playerLayer role:SGCanvasSurfaceNowPlaying];
+    // 6. Full-screen blur + dark contrast scrim for Inline Lyrics Blurred Canvas mode.
+    _lyricsFullBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
+    _lyricsFullBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _lyricsFullBlur.userInteractionEnabled = NO;
+    _lyricsFullBlur.alpha = 0.0;
+    [self addSubview:_lyricsFullBlur];
+
+    _lyricsFullScrim = [[UIView alloc] initWithFrame:CGRectZero];
+    _lyricsFullScrim.userInteractionEnabled = NO;
+    _lyricsFullScrim.alpha = 0.0;
+    [self addSubview:_lyricsFullScrim];
+
+    [self applyAdaptiveScrims];
+
+    SGCanvasManager *mgr = [SGCanvasManager shared];
+    [mgr registerSurface:_playerLayer role:SGCanvasSurfaceNowPlaying];
+    [mgr registerCompanionLayer:_mirrorPlayerLayer forRole:SGCanvasSurfaceNowPlaying];
     return self;
 }
 
 - (void)dealloc {
-    [[SGCanvasManager shared] unregisterSurfaceForRole:SGCanvasSurfaceNowPlaying];
+    SGCanvasManager *mgr = [SGCanvasManager shared];
+    [mgr unregisterCompanionLayerForRole:SGCanvasSurfaceNowPlaying];
+    [mgr unregisterSurfaceForRole:SGCanvasSurfaceNowPlaying];
 }
 
 - (AVPlayerLayer *)playerLayer {
     return _playerLayer;
 }
 
-- (void)applyGradientColors {
-    UIColor *c = _tintColor ?: deepControlBackdropTint(nil);
+- (BOOL)showingVideo {
+    return _showingVideo;
+}
+
+- (BOOL)hasShownCurrentTrack {
+    SGCanvasManager *mgr = [SGCanvasManager shared];
+    NSString *curURI = mgr.currentAsset.trackURI;
+    return mgr.hasActiveCanvasForCurrentTrack && curURI.length > 0 && [_readyTrackURI isEqualToString:curURI];
+}
+
+- (void)applyAdaptiveScrims {
+    UIColor *tint = _tintColor ?: deepControlBackdropTint(nil);
+    // Combine dominant color luminance with sampled artwork bottom-half luminance (0 = dark, 1 = bright white).
+    CGFloat botLuma = MAX(_colorLuma, _coverBottomLuma);
+    CGFloat topLuma = MAX(_colorLuma * 0.85, _coverTopLuma);
+    // Normalized brightness boost in [0, 1] starting above dark threshold (0.18).
+    CGFloat boost = MIN(1.0, MAX(0.0, (botLuma - 0.16) / 0.54));
+
+    CGFloat a1 = 0.08 + 0.14 * boost;  // gentle entry over lower edge of canvas
+    CGFloat a2 = 0.28 + 0.24 * boost;  // title/artist zone
+    CGFloat a3 = 0.44 + 0.24 * boost;  // scrubber + audio badge zone
+    CGFloat a4 = 0.56 + 0.22 * boost;  // transport controls zone
+    CGFloat a5 = 0.64 + 0.20 * boost;  // footer & bottom safe area (lets live canvas hues glow through!)
+
+    UIColor *deep = [UIColor colorWithRed:0.02 green:0.02 blue:0.03 alpha:1.0];
     _lowerGradient.colors = @[
-        (id)[c colorWithAlphaComponent:0.00].CGColor,
-        (id)[c colorWithAlphaComponent:0.18].CGColor,
-        (id)[c colorWithAlphaComponent:0.56].CGColor,
-        (id)[c colorWithAlphaComponent:0.84].CGColor,
-        (id)[c colorWithAlphaComponent:0.95].CGColor,
-        (id)[c colorWithAlphaComponent:0.98].CGColor,
+        (id)[tint colorWithAlphaComponent:0.00].CGColor,
+        (id)[tint colorWithAlphaComponent:a1].CGColor,
+        (id)[deep colorWithAlphaComponent:a2].CGColor,
+        (id)[deep colorWithAlphaComponent:a3].CGColor,
+        (id)[deep colorWithAlphaComponent:a4].CGColor,
+        (id)[deep colorWithAlphaComponent:a5].CGColor,
     ];
-    _lowerGradient.locations = @[@0.00, @0.16, @0.36, @0.56, @0.76, @1.00];
+    _lowerGradient.locations = @[@0.00, @0.14, @0.32, @0.50, @0.72, @1.00];
+
+    CGFloat topBoost = MIN(1.0, MAX(0.0, (topLuma - 0.20) / 0.55));
+    _topScrim.colors = @[
+        (id)[UIColor colorWithWhite:0 alpha:0.32 + 0.22 * topBoost].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.12 + 0.12 * topBoost].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
+    ];
+    _topScrim.locations = @[@0.0, @0.46, @1.0];
+
+    CGFloat lyricsAlpha = 0.46 + 0.18 * boost;
+    _lyricsFullScrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:lyricsAlpha];
 }
 
 - (void)setBaseTintColor:(UIColor *)color {
+    CGFloat nextLuma = colorRelativeLuminance(color);
     UIColor *deep = deepControlBackdropTint(color);
-    if (_tintColor && CGColorEqualToColor(_tintColor.CGColor, deep.CGColor)) return;
+    BOOL sameColor = _tintColor && CGColorEqualToColor(_tintColor.CGColor, deep.CGColor);
+    if (sameColor && fabs(_colorLuma - nextLuma) < 0.02) return;
     _tintColor = deep;
+    _colorLuma = nextLuma;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    [self applyGradientColors];
+    [self applyAdaptiveScrims];
+    [CATransaction commit];
+}
+
+- (void)updateLuminanceFromCover:(UIImage *)image trackURI:(NSString *)uri {
+    if (!image || (uri.length && [uri isEqualToString:_lumaTrackURI])) return;
+    _lumaTrackURI = [uri copy];
+    CGFloat topL = 0.25, botL = 0.25;
+    estimateImageRegionLuminance(image, &topL, &botL);
+    _coverTopLuma = topL;
+    _coverBottomLuma = botL;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self applyAdaptiveScrims];
     [CATransaction commit];
 }
 
@@ -136,30 +299,49 @@ static UIColor *deepControlBackdropTint(UIColor *raw) {
     CGFloat screenH = self.window ? self.window.bounds.size.height : b.size.height;
     if (w < 100 || screenH < 200) return;
 
-    // Video spans full width across upper ~76% so the progressive blur zone samples real canvas edges
-    // seamlessly, while upper ~56% stays completely unobstructed pure canvas.
-    CGFloat videoH = round(screenH * 0.76);
-    CGFloat blurTop = round(screenH * 0.44);
-    CGFloat gradTop = round(screenH * 0.40);
+    // Upper primary video spans 0 .. 62% of screen height (unobstructed sharp upper ~50% canvas).
+    // Mirror layer sits flush at y = videoH and flips + stretches the bottom edge seamlessly down
+    // through the entire lower controls area + overscroll bleed (zero seam, zero black gap).
+    CGFloat videoH = round(screenH * 0.62);
     CGFloat totalH = MAX(b.size.height, screenH) + kBottomBleed;
+    CGFloat mirrorH = MAX(1.0, totalH - videoH);
+    CGFloat stretchY = MAX(1.28, mirrorH / MAX(1.0, videoH));
+
+    CGFloat softBlurTop = round(screenH * 0.40);
+    CGFloat strongBlurTop = round(screenH * 0.44);
+    CGFloat gradTop = round(screenH * 0.39);
 
     _videoHost.frame = CGRectMake(0, 0, w, videoH);
-    _lowerBlur.frame = CGRectMake(0, blurTop, w, totalH - blurTop);
+    _mirrorHost.frame = CGRectMake(0, videoH, w, mirrorH);
+    _lowerBlurSoft.frame = CGRectMake(0, softBlurTop, w, totalH - softBlurTop);
+    _lowerBlurStrong.frame = CGRectMake(0, strongBlurTop, w, totalH - strongBlurTop);
+    _lyricsFullBlur.frame = CGRectMake(0, 0, w, totalH);
+    _lyricsFullScrim.frame = CGRectMake(0, 0, w, totalH);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _playerLayer.frame = _videoHost.bounds;
-    _topScrim.frame = CGRectMake(0, 0, w, round(screenH * 0.13));
-    _lowerBlurMask.frame = _lowerBlur.bounds;
+
+    // Exact seamless mirror alignment: source bottom edge (y = videoH) maps to y = 0 of _mirrorHost.
+    _mirrorPlayerLayer.bounds = CGRectMake(0, 0, w, videoH);
+    _mirrorPlayerLayer.transform = CATransform3DMakeScale(1.0, -stretchY, 1.0);
+    _mirrorPlayerLayer.position = CGPointMake(w * 0.5, (videoH * stretchY) * 0.5);
+
+    _topScrim.frame = CGRectMake(0, 0, w, round(screenH * 0.14));
+    _lowerBlurSoftMask.frame = _lowerBlurSoft.bounds;
+    _lowerBlurStrongMask.frame = _lowerBlurStrong.bounds;
     _lowerGradient.frame = CGRectMake(0, gradTop, w, totalH - gradTop);
     [CATransaction commit];
 }
 
 - (void)syncActiveVisualState {
     SGCanvasManager *mgr = [SGCanvasManager shared];
+    BOOL inlineLyrics = SGRPlayerLyricsOpen();
+    BOOL inlineQueue = SGRPlayerQueueOpen();
+    BOOL blurredLyricsMode = inlineLyrics && (SGCanvasCurrentLyricsBackgroundMode() == SGCanvasLyricsBackgroundBlurredCanvas);
     BOOL ready = [mgr isRoleActiveAndReady:SGCanvasSurfaceNowPlaying]
-              && !SGRPlayerLyricsOpen()
-              && !SGRPlayerQueueOpen()
+              && !inlineQueue
+              && (!inlineLyrics || blurredLyricsMode)
               && self.window != nil;
 
     if (mgr.currentAsset.bgColor) {
@@ -167,17 +349,54 @@ static UIColor *deepControlBackdropTint(UIColor *raw) {
     } else if (SGRPlayerField().fieldColor) {
         [self setBaseTintColor:SGRPlayerField().fieldColor];
     }
+    NSString *artURI = nil;
+    UIImage *art = SGRNowPlayingArtwork(&artURI, NULL);
+    if (art) [self updateLuminanceFromCover:art trackURI:artURI];
+
+    NSString *curAssetURI = mgr.currentAsset.trackURI;
+    if (ready && curAssetURI.length) {
+        _readyTrackURI = [curAssetURI copy];
+    } else if (!mgr.hasActiveCanvasForCurrentTrack || !curAssetURI.length || ![curAssetURI isEqualToString:_readyTrackURI]) {
+        _readyTrackURI = nil;
+    }
+
+    // Keep the static cover strictly suppressed whenever Canvas is active OR has already been shown
+    // for the playing track (preventing any ~100ms-1s static cover flash during Lyrics/Queue open or close).
+    BOOL keepStaticHidden = ready || [self hasShownCurrentTrack];
+    if (keepStaticHidden) {
+        if (inlineLyrics || inlineQueue || [self hasShownCurrentTrack]) {
+            SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
+        } else {
+            SGRPlayerSetCoverHiddenForCanvas(YES);
+        }
+    } else {
+        SGRPlayerSetCoverHiddenForCanvas(NO);
+    }
+
+    BOOL wantBlurredLyricsOverlay = ready && blurredLyricsMode;
+    if (wantBlurredLyricsOverlay != _showingBlurredLyrics) {
+        _showingBlurredLyrics = wantBlurredLyricsOverlay;
+        void (^applyBlur)(void) = ^{
+            self->_lyricsFullBlur.alpha = wantBlurredLyricsOverlay ? 1.0 : 0.0;
+            self->_lyricsFullScrim.alpha = wantBlurredLyricsOverlay ? 1.0 : 0.0;
+        };
+        if (self.window && !SGRReduceMotion()) {
+            [UIView animateWithDuration:0.34 delay:0
+                                options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
+                             animations:applyBlur completion:nil];
+        } else {
+            applyBlur();
+        }
+    }
 
     if (ready == _showingVideo) return;
     _showingVideo = ready;
-
-    SGRPlayerSetCoverHiddenForCanvas(ready);
 
     void (^apply)(void) = ^{
         self.alpha = ready ? 1.0 : 0.0;
     };
     if (self.window && !SGRReduceMotion()) {
-        [UIView animateWithDuration:0.36 delay:0
+        [UIView animateWithDuration:0.32 delay:0
                             options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
                          animations:apply completion:nil];
     } else {
@@ -202,14 +421,22 @@ static SGRPlayerCanvasView *canvasViewIn(UIView *plane) {
     return view;
 }
 
+BOOL SGRPlayerCanvasSuppressesStaticCover(void) {
+    if (sg_npCanvasView.showingVideo || sg_npCanvasView.hasShownCurrentTrack) return YES;
+    return NO;
+}
+
 void SGRPlayerCanvasRefreshVisibility(void) {
+    BOOL inlineLyrics = SGRPlayerLyricsOpen();
+    BOOL inlineQueue = SGRPlayerQueueOpen();
+    BOOL blurredLyrics = inlineLyrics && (SGCanvasCurrentLyricsBackgroundMode() == SGCanvasLyricsBackgroundBlurredCanvas);
     BOOL wantVisible = sg_npPlaneOnScreen
                     && sg_npPlane.window != nil
-                    && !SGRPlayerLyricsOpen()
-                    && !SGRPlayerQueueOpen();
+                    && !inlineQueue
+                    && (!inlineLyrics || blurredLyrics);
     [[SGCanvasManager shared] setSurfaceVisible:wantVisible role:SGCanvasSurfaceNowPlaying];
     [sg_npCanvasView syncActiveVisualState];
-    if (!wantVisible) {
+    if (!wantVisible && !SGRPlayerCanvasSuppressesStaticCover()) {
         SGRPlayerSetCoverHiddenForCanvas(NO);
     }
 }
@@ -275,6 +502,9 @@ static id sg_canvasTransitionToken;
     [nc addObserverForName:SGCanvasDidUpdateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         [sg_npCanvasView syncActiveVisualState];
     }];
+    [nc addObserverForName:SGCanvasSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        SGRPlayerCanvasRefreshVisibility();
+    }];
     [nc addObserverForName:SGRFieldColorDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         if (note.object == SGRPlayerField()) {
             UIColor *c = note.userInfo[@"color"];
@@ -286,6 +516,7 @@ static id sg_canvasTransitionToken;
         NSString *uri = note.userInfo[@"trackURI"];
         if ([img isKindOfClass:UIImage.class] && [uri isKindOfClass:NSString.class] && uri.length) {
             [[SGCanvasManager shared] provideStaticCoverImage:img forTrackURI:uri];
+            [sg_npCanvasView updateLuminanceFromCover:img trackURI:uri];
         }
     }];
 

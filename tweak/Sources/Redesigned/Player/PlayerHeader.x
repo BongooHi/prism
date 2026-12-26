@@ -132,14 +132,15 @@ static void styleAddButtonAppearance(UIView *addContainer, BOOL visible) {
         if (star.superview != addContainer) [addContainer addSubview:star];
         [addContainer bringSubviewToFront:star];
         star.alpha = 1.0;
+        NSString *wantSym = liked ? @"star.fill" : @"star";
+        if (![star.symbol isEqualToString:wantSym]) [star setSymbol:wantSym animated:YES];
+        [star resetToNativeSize];
+        star.tintColor = liked ? UIColor.whiteColor : SGRSecondary();
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         CGPoint mid = CGPointMake(CGRectGetMidX(addContainer.bounds), CGRectGetMidY(addContainer.bounds));
         if (!CGPointEqualToPoint(star.center, mid)) star.center = mid;
         [CATransaction commit];
-        NSString *wantSym = liked ? @"star.fill" : @"star";
-        if (![star.symbol isEqualToString:wantSym]) [star setSymbol:wantSym animated:YES];
-        star.tintColor = liked ? UIColor.whiteColor : SGRSecondary();
     } else {
         if (star) {
             star.alpha = 0.0;
@@ -675,8 +676,12 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
 
     for (UIView *actionBtn in @[moreBtn, quickQueueBtn, quickLyricsBtn]) {
         if (actionBtn.hidden) continue;
+        if (!CGAffineTransformIsIdentity(actionBtn.transform)) actionBtn.transform = CGAffineTransformIdentity;
         CGRect f = CGRectMake(cursorRight - kHeaderButtonSide, centerY, kHeaderButtonSide, kHeaderButtonSide);
         if (!CGRectEqualToRect(actionBtn.frame, f)) actionBtn.frame = f;
+        if ([actionBtn isKindOfClass:SGRGlyphButton.class] && !((SGRGlyphButton *)actionBtn).highlighted) {
+            [((SGRGlyphButton *)actionBtn).glyph resetToNativeSize];
+        }
         actionBtn.layer.zPosition = 2;
         cursorRight = CGRectGetMinX(f) - kHeaderActionGap;
         visibleCustomCount++;
@@ -727,6 +732,8 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
         });
     }
     if (add) {
+        [add setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [add setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
         if (showAdd) {
             restoreViewVisibility(add);
             styleAddButtonAppearance(add, YES);
@@ -735,6 +742,9 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
         }
     }
     if (addArranged && addArranged != moreBtn) {
+        [addArranged setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [addArranged setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+        [addArranged setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         if (showAdd) {
             restoreViewVisibility(addArranged);
             if (addArranged.clipsToBounds) addArranged.clipsToBounds = NO;
@@ -823,6 +833,21 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
             CGFloat targetW = MAX(80.0, (pinParent.bounds.size.width - localTrailing) - f.origin.x);
             f.size.width = targetW;
             outerRow.frame = f;
+        }
+
+        // Pre-clamp titleElement width BEFORE laying out outerRow so a long title can never squeeze
+        // the native Like/Add button horizontally inside Spotify's horizontal UIStackView.
+        if (titleElement) {
+            CGFloat addReserve = (showAdd && addArranged && addArranged != moreBtn) ? (kHeaderButtonSide + kHeaderActionGap) : 0.0;
+            CGFloat preAllowed = MAX(80.0, wantVisRight - addReserve - kHeaderTitleToActionsGap - wantLeading);
+            NSLayoutConstraint *preMaxW = objc_getAssociatedObject(titleElement, &kMaxWidthKey);
+            if (!preMaxW) {
+                preMaxW = [titleElement.widthAnchor constraintLessThanOrEqualToConstant:preAllowed];
+                preMaxW.priority = UILayoutPriorityRequired - 1;
+                objc_setAssociatedObject(titleElement, &kMaxWidthKey, preMaxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (fabs(preMaxW.constant - preAllowed) > 0.5) preMaxW.constant = preAllowed;
+            if (!preMaxW.active) preMaxW.active = YES;
         }
 
         if (layoutNow) {
@@ -1086,6 +1111,9 @@ static SGRPlayerHeaderMarqueeWatcher *sg_marqueeWatcher;
     %init;
     sg_marqueeWatcher = [SGRPlayerHeaderMarqueeWatcher new];
     SGAddPlayerStateObserver(sg_marqueeWatcher);
+    SGRObservePlayerTransition(sg_marqueeWatcher, nil, ^(__unused id owner) {
+        SGRPlayerRefreshHeaderLayout();
+    });
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification,
                                       UIApplicationWillResignActiveNotification,

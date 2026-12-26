@@ -160,6 +160,23 @@ static void applyCanvasCoverAlpha(UIView *tilt) {
     if (plate && fabs(plate.alpha - target) > 0.01) plate.alpha = target;
 }
 
+void SGRPlayerSetCoverHiddenForCanvasImmediate(BOOL hidden) {
+    sg_canvasDimmingCover = hidden;
+    NSArray<UIView *> *tilts = sg_tilts.allObjects;
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (UIView *tilt in tilts) {
+            UIView *cover = coverIn(tilt);
+            SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
+            [cover.layer removeAnimationForKey:@"opacity"];
+            [plate.layer removeAnimationForKey:@"opacity"];
+            applyCanvasCoverAlpha(tilt);
+        }
+        [CATransaction commit];
+    }];
+}
+
 void SGRPlayerSetCoverHiddenForCanvas(BOOL hidden) {
     if (sg_canvasDimmingCover == hidden) return;
     sg_canvasDimmingCover = hidden;
