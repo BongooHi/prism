@@ -206,7 +206,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 
 - (SGCanvasAsset *)currentAsset { return _currentAsset; }
 - (BOOL)isPlaying { return _isPlaying; }
-- (BOOL)isReadyToDisplay { return _playerItemReady && (_layerReadyForDisplay || _videoSize.width > 0); }
+- (BOOL)isReadyToDisplay { return _playerItemReady && _layerReadyForDisplay; }
 
 - (BOOL)isFullScreenNowPlayingActive {
     BOOL attachedFS = _surfaceAttached[SGCanvasSurfaceNowPlaying] || _surfaceAttached[SGCanvasSurfaceFullscreenLyrics];
@@ -529,12 +529,15 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 }
 
 - (void)observeReadyLayer:(AVPlayerLayer *)layer {
-    if (_observedReadyLayer == layer) return;
+    if (_observedReadyLayer == layer) {
+        _layerReadyForDisplay = layer ? layer.isReadyForDisplay : NO;
+        return;
+    }
     [self stopObservingReadyLayer];
     if (!layer) return;
     _observedReadyLayer = layer;
     _layerReadyForDisplay = layer.isReadyForDisplay;
-    [layer addObserver:self forKeyPath:@"readyForDisplay" options:NSKeyValueObservingOptionNew context:kLayerReadyCtx];
+    [layer addObserver:self forKeyPath:@"readyForDisplay" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionInitial context:kLayerReadyCtx];
 }
 
 - (void)stopObservingCurrentItem {

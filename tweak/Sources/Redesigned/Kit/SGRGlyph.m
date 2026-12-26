@@ -166,7 +166,6 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
     if (self.window && !self.highlighted) {
         [_glyph resetToNativeSize];
         _glyph.alpha = 1.0;
-        [self setNeedsLayout];
     }
 }
 

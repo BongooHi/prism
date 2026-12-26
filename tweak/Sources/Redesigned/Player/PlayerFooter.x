@@ -30,7 +30,7 @@ static const CGFloat kLyricsGlyphSize = 17;
 static NSString *const kLyricsSymbol = @"quote.bubble", *const kLyricsSymbolOpen = @"quote.bubble.fill";
 // Where the three glyphs sit, as parts of the footer's width.
 static const CGFloat kLeading = 0.2, kMiddle = 0.5, kTrailing = 0.8;
-static const CGFloat kGlyphMaxWidth = 30;
+static const CGFloat kGlyphMaxWidth = 36;
 
 // Rebalance vertical rhythm on Now Playing: pull the bottom utility row cleanly above the home indicator
 // and let the transport controls follow with generous separation below the scrub bar & audio quality badge.
@@ -68,21 +68,16 @@ static NSString *symbolForActiveAudioRoute(void) {
     return @"airplayaudio";
 }
 
+static Class encoreIconClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"SPTEncoreIconView"); });
+    return cls;
+}
+
 static void applyDynamicRouteIconOnConnect(UIView *connect, UIView *nativeGlyph) {
     if (!connect) return;
-    // Hide Spotify's native Connect device glyph & any tiny green active dot, keeping the button interactive.
-    SGForEachView(connect, ^(UIView *v) {
-        if (v == objc_getAssociatedObject(connect, &kConnectGlyphKey)) return;
-        if ([v isKindOfClass:UIImageView.class] && v.bounds.size.width > 0 && v.bounds.size.width <= kGlyphMaxWidth) {
-            if (v.alpha != 0.0) v.alpha = 0.0;
-        }
-        if (v.bounds.size.width <= 10.0 && v.bounds.size.height <= 10.0 && v.backgroundColor) {
-            CGFloat r = 0, g = 0, b = 0, a = 0;
-            if ([v.backgroundColor getRed:&r green:&g blue:&b alpha:&a] && a > 0.1 && g > 0.45 && g > r * 1.40) {
-                if (v.alpha != 0.0) v.alpha = 0.0;
-            }
-        }
-    });
+    if ([nativeGlyph isKindOfClass:SGRGlyphView.class]) nativeGlyph = nil;
 
     NSString *sym = symbolForActiveAudioRoute();
     SGRGlyphView *routeGlyph = objc_getAssociatedObject(connect, &kConnectGlyphKey);
@@ -91,6 +86,37 @@ static void applyDynamicRouteIconOnConnect(UIView *connect, UIView *nativeGlyph)
         routeGlyph.userInteractionEnabled = NO;
         objc_setAssociatedObject(connect, &kConnectGlyphKey, routeGlyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+
+    // Permanently suppress EVERY native Connect icon (UIImageView via SGRSuppress so Spotify cannot
+    // un-hide it on route/state updates, plus SPTEncoreIconView via SGRPlayerVanish) and strip any
+    // duplicate/orphaned SGRGlyphView so only our single routeGlyph is ever visible.
+    Class iconCls = encoreIconClass();
+    __block NSMutableArray<UIView *> *orphans = nil;
+    SGForEachView(connect, ^(UIView *v) {
+        if (v == routeGlyph) return;
+        if ([v isKindOfClass:SGRGlyphView.class]) {
+            if (!orphans) orphans = [NSMutableArray array];
+            [orphans addObject:v];
+            return;
+        }
+        if ([v isKindOfClass:UIImageView.class]) {
+            SGRSuppress(v);
+            SGRPlayerVanish(v);
+            return;
+        }
+        if (iconCls && [v isKindOfClass:iconCls]) {
+            SGRPlayerVanish(v);
+            return;
+        }
+        if (v.bounds.size.width <= 10.0 && v.bounds.size.height <= 10.0 && v.backgroundColor) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([v.backgroundColor getRed:&r green:&g blue:&b alpha:&a] && a > 0.1 && g > 0.45 && g > r * 1.40) {
+                SGRPlayerVanish(v);
+            }
+        }
+    });
+    for (UIView *orphan in orphans) [orphan removeFromSuperview];
+
     if (![routeGlyph.symbol isEqualToString:sym]) {
         [routeGlyph setSymbol:sym animated:NO];
     }
@@ -99,7 +125,7 @@ static void applyDynamicRouteIconOnConnect(UIView *connect, UIView *nativeGlyph)
     routeGlyph.tintColor = SGRSecondary();
     routeGlyph.alpha = 1.0;
 
-    UIView *anchorHost = nativeGlyph.superview ?: connect;
+    UIView *anchorHost = (nativeGlyph && nativeGlyph.superview) ? nativeGlyph.superview : connect;
     if (anchorHost.clipsToBounds) anchorHost.clipsToBounds = NO;
     if (routeGlyph.superview != anchorHost) [anchorHost addSubview:routeGlyph];
     [anchorHost bringSubviewToFront:routeGlyph];
@@ -113,14 +139,7 @@ static void applyDynamicRouteIconOnConnect(UIView *connect, UIView *nativeGlyph)
 void SGRPlayerRefreshFooterTint(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (sg_connectView) {
-            UIView *nativeGlyph = nil;
-            for (UIView *sub in sg_connectView.subviews) {
-                if ([sub isKindOfClass:UIImageView.class] && sub.bounds.size.width > 0 && sub.bounds.size.width <= kGlyphMaxWidth) {
-                    nativeGlyph = sub;
-                    break;
-                }
-            }
-            applyDynamicRouteIconOnConnect(sg_connectView, nativeGlyph ?: connectGlyphIn(sg_connectView));
+            applyDynamicRouteIconOnConnect(sg_connectView, connectGlyphIn(sg_connectView));
         }
     });
 }
@@ -218,11 +237,23 @@ static SGRGlyphButton *lyricsGlyphIn(UIView *host) {
 #pragma mark - the row
 
 static UIView *connectGlyphIn(UIView *holder) {
+    if (!holder) return nil;
+    Class iconCls = encoreIconClass();
     __block UIView *glyph = nil;
+    __block UIView *unsizedFallback = nil;
     SGForEachView(holder, ^(UIView *view) {
-        if (!glyph && [view isKindOfClass:UIImageView.class] && view.bounds.size.width > 0 && view.bounds.size.width <= kGlyphMaxWidth) glyph = view;
+        if (glyph) return;
+        if ([view isKindOfClass:SGRGlyphView.class]) return;
+        BOOL isNativeIcon = [view isKindOfClass:UIImageView.class] || (iconCls && [view isKindOfClass:iconCls]);
+        if (!isNativeIcon) return;
+        CGFloat w = view.bounds.size.width;
+        if (w > 0 && w <= kGlyphMaxWidth) {
+            glyph = view;
+        } else if (!unsizedFallback && w <= kGlyphMaxWidth) {
+            unsizedFallback = view;
+        }
     });
-    return glyph;
+    return glyph ?: unsizedFallback;
 }
 
 #pragma mark - lower down
@@ -277,12 +308,6 @@ static void lowerRow(UIView *row) {
             break;
         }
     }
-    // Protect footer & playback controls from vertical compression inside npv.bottomStackView.
-    [arranged setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-    UIView *aboveCheck = rowAbove(arranged);
-    if (aboveCheck && [NSStringFromClass(unitOf(aboveCheck).class) containsString:@"PlaybackControlsElementsUnit"]) {
-        [aboveCheck setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-    }
     UIView *player = container.superview;
     if (!player) return;
     // Walk up to the full-height player view so geometry stays in the player's own coordinates
@@ -334,10 +359,11 @@ static void lowerRow(UIView *row) {
 void SGRPlayerRefreshFooterLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *host = sg_footerHost;
-        if (!host || !host.window) return;
-        [host setNeedsLayout];
-        [host layoutIfNeeded];
+        if (!host || !host.window || SGRPlayerIsTransitioning()) return;
         lowerRow(host);
+        if (sg_connectView) {
+            applyDynamicRouteIconOnConnect(sg_connectView, connectGlyphIn(sg_connectView));
+        }
     });
 }
 
@@ -356,7 +382,6 @@ void SGRPlayerRefreshFooterLayout(void) {
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
     sg_footerHost = host;
-    [host setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     // The unit lays out before its row does, and the moves are measured from where the row put things.
     UIStackView *row = SGRowIn(host);
     if (!row) {

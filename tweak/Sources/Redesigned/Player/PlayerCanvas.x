@@ -120,7 +120,9 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     self.accessibilityElementsHidden = YES;
     self.clipsToBounds = NO;
     self.alpha = 0.0;
-    self.layer.zPosition = 2.0;
+    // Keep zPosition at 0 so view-tree order inside NPVBackgroundViewController's background plane
+    // strictly places Canvas above SGRArtworkField and strictly behind all foreground player UI.
+    self.layer.zPosition = 0.0;
 
     _tintColor = deepControlBackdropTint(nil);
     _colorLuma = 0.25;
@@ -157,6 +159,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _lowerBlurSoft = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
     _lowerBlurSoft.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _lowerBlurSoft.userInteractionEnabled = NO;
+    _lowerBlurSoft.contentView.userInteractionEnabled = NO;
     _lowerBlurSoftMask = [CAGradientLayer layer];
     _lowerBlurSoftMask.colors = @[
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
@@ -173,6 +176,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _lowerBlurStrong = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
     _lowerBlurStrong.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _lowerBlurStrong.userInteractionEnabled = NO;
+    _lowerBlurStrong.contentView.userInteractionEnabled = NO;
     _lowerBlurStrongMask = [CAGradientLayer layer];
     _lowerBlurStrongMask.colors = @[
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
@@ -193,6 +197,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _lyricsFullBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
     _lyricsFullBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _lyricsFullBlur.userInteractionEnabled = NO;
+    _lyricsFullBlur.contentView.userInteractionEnabled = NO;
     _lyricsFullBlur.alpha = 0.0;
     [self addSubview:_lyricsFullBlur];
 
@@ -213,6 +218,15 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     SGCanvasManager *mgr = [SGCanvasManager shared];
     [mgr unregisterCompanionLayerForRole:SGCanvasSurfaceNowPlaying];
     [mgr unregisterSurfaceForRole:SGCanvasSurfaceNowPlaying];
+}
+
+// Strictly non-interactive backdrop: never intercept taps or Spotify's pan-to-dismiss gestures.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return NO;
 }
 
 - (AVPlayerLayer *)playerLayer {
@@ -360,9 +374,10 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
         _readyTrackURI = nil;
     }
 
-    // Keep the static cover strictly suppressed whenever Canvas is active OR has already been shown
-    // for the playing track (preventing any ~100ms-1s static cover flash during Lyrics/Queue open or close).
-    BOOL keepStaticHidden = ready || [self hasShownCurrentTrack];
+    // Only suppress the static cover once AVPlayerLayer is actually readyForDisplay & playing
+    // (or while an inline Lyrics/Queue overlay is open over an already-shown Canvas track so
+    // transitions never flash the static card). Never leave bare Now Playing black when !ready.
+    BOOL keepStaticHidden = ready || ((inlineLyrics || inlineQueue) && [self hasShownCurrentTrack]);
     if (keepStaticHidden) {
         if (inlineLyrics || inlineQueue || [self hasShownCurrentTrack]) {
             SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
@@ -422,7 +437,8 @@ static SGRPlayerCanvasView *canvasViewIn(UIView *plane) {
 }
 
 BOOL SGRPlayerCanvasSuppressesStaticCover(void) {
-    if (sg_npCanvasView.showingVideo || sg_npCanvasView.hasShownCurrentTrack) return YES;
+    if (sg_npCanvasView.showingVideo) return YES;
+    if ((SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) && sg_npCanvasView.hasShownCurrentTrack) return YES;
     return NO;
 }
 

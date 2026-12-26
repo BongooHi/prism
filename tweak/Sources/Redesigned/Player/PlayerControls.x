@@ -125,11 +125,10 @@ static UIView *commonHorizontalStackFor(UIView *a, UIView *b, UIView *c, UIView 
     return nil;
 }
 
-static void enforceNonCompressedView(UIView *v) {
+static void normalizeControlTransform(UIView *v) {
     if (!v) return;
-    [v setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [v setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     // Strip any accidental non-uniform or residual scale/rotation while keeping pure translations intact.
+    // Never mutate Auto Layout compression resistance priorities on Spotify's stack/Encore views here.
     CGAffineTransform t = v.transform;
     if (fabs(t.a - 1.0) > 0.001 || fabs(t.d - 1.0) > 0.001 || fabs(t.b) > 0.001 || fabs(t.c) > 0.001) {
         v.transform = CGAffineTransformMakeTranslation(t.tx, t.ty);
@@ -154,20 +153,19 @@ static void layoutControlRow(UIView *host) {
 
 static void applyTransportSideControls(UIView *host) {
     if (!host) return;
-    [host setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     UIView *prev = SGRFindByIdentifier(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey);
     UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
     UIView *next = SGRFindByIdentifier(host, @"SPTNowPlayingNextTrackButton", &kNextKey);
     UIView *prevArr = nil, *playArr = nil, *nextArr = nil;
     UIStackView *stack = (UIStackView *)commonHorizontalStackFor(prev, play, next, host, &prevArr, &playArr, &nextArr);
     if (!stack || !prevArr || !playArr || !nextArr) return;
-    enforceNonCompressedView(stack);
-    enforceNonCompressedView(prevArr);
-    enforceNonCompressedView(playArr);
-    enforceNonCompressedView(nextArr);
-    enforceNonCompressedView(prev);
-    enforceNonCompressedView(play);
-    enforceNonCompressedView(next);
+    normalizeControlTransform(stack);
+    normalizeControlTransform(prevArr);
+    normalizeControlTransform(playArr);
+    normalizeControlTransform(nextArr);
+    normalizeControlTransform(prev);
+    normalizeControlTransform(play);
+    normalizeControlTransform(next);
     if (!CGAffineTransformIsIdentity(playArr.transform)) playArr.transform = CGAffineTransformIdentity;
 
     BOOL hideSide = SGFlag(SGRKeyHideShuffleRepeat, NO);
@@ -279,8 +277,8 @@ static void applyTransportSideControls(UIView *host) {
             }
         });
 
-        enforceNonCompressedView(arr);
-        enforceNonCompressedView(btn);
+        normalizeControlTransform(arr);
+        normalizeControlTransform(btn);
         if (!CGAffineTransformIsIdentity(arr.transform)) arr.transform = CGAffineTransformIdentity;
 
         UIImageSymbolWeight symWeight = active ? UIImageSymbolWeightSemibold : UIImageSymbolWeightMedium;
@@ -349,16 +347,15 @@ static char kAlignedWidthsKey;
 
 void SGRPlayerRefreshControlsLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_controlsHost) {
+        if (SGRPlayerIsTransitioning()) return;
+        if (sg_controlsHost && sg_controlsHost.window) {
             layoutControlRow(sg_controlsHost);
             skipGlyph(sg_controlsHost, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
             skipGlyph(sg_controlsHost, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
             playGlyph(sg_controlsHost);
             applyTransportSideControls(sg_controlsHost);
-            [sg_controlsHost setNeedsLayout];
-            [sg_controlsHost layoutIfNeeded];
         }
-        if (sg_durationHost) {
+        if (sg_durationHost && sg_durationHost.window) {
             UIView *slider = SGRFindByIdentifier(sg_durationHost, @"SPTNowPlayingSliderV2", &kSliderKey);
             if (slider) objc_setAssociatedObject(slider, &kAlignedWidthsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             alignScrubBarToEdgeMargin(sg_durationHost);
@@ -531,7 +528,6 @@ static void playGlyph(UIView *host) {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
-    [host setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     // The unit lays out before its row does, and the glyphs are centred on the buttons in it.
     layoutControlRow(host);
     sg_controlsHost = host;
@@ -953,7 +949,10 @@ static BOOL isTrailingAttrCtrl(NSLayoutAttribute a) {
     return a == NSLayoutAttributeTrailing || a == NSLayoutAttributeRight;
 }
 
+static BOOL sg_inAlignScrub = NO;
+
 static void alignScrubBarToEdgeMargin(UIView *host) {
+    if (sg_inAlignScrub) return;
     if (!host || host.bounds.size.width < 120.0 || SGRPlayerIsTransitioning()) return;
     UIView *slider = SGRFindByIdentifier(host, @"SPTNowPlayingSliderV2", &kSliderKey);
     if (!slider || slider.bounds.size.width < 40.0) return;
@@ -962,6 +961,8 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     CGSize curPair = CGSizeMake(round(host.bounds.size.width * 2.0), round(slider.bounds.size.width * 2.0));
     NSValue *prevPair = objc_getAssociatedObject(slider, &kAlignedWidthsKey);
     if (prevPair && CGSizeEqualToSize(prevPair.CGSizeValue, curPair)) return;
+
+    sg_inAlignScrub = YES;
 
     // Always reset transform to identity BEFORE measuring track bounds so overhang never compounds!
     CGAffineTransform prevTx = slider.transform;
@@ -1107,6 +1108,7 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
         SGLog(@"redesign player: scrub aligned to %.1f..%.1f (raw track %.1f..%.1f, tx %.1f)",
               wantLead, wantMaxX, CGRectGetMinX(finalTrack), CGRectGetMaxX(finalTrack), nextTx.tx);
     });
+    sg_inAlignScrub = NO;
 }
 
 // The action the play button's own UIButton sends (objc-methods.txt: -[PlayButtonView uiButtonTapped]).

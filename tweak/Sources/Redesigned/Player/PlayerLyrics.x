@@ -473,15 +473,17 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             [overlay syncQueueCanvas];
             return;
         }
+        SGRPlayerCanvasRefreshVisibility();
         if (SGRPlayerCanvasSuppressesStaticCover()) {
             SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
+        } else {
+            SGRPlayerSetCoverHiddenForCanvas(NO);
         }
         SGRPlayerCoverList().alpha = 1;
         sg_snapshotCover = CGRectZero;
         sg_snapshotHostSize = CGSizeZero;
         overlay.thumb.alpha = 1.0;
         [overlay removeFromSuperview];
-        SGRPlayerCanvasRefreshVisibility();
     };
 
     if (!animated || SGRReduceMotion()) {
@@ -756,12 +758,6 @@ static void replace(void) {
 // Permanently hide Spotify's "Switch to video" pill button & collapse its height to 0pt so it never
 // clutters above the track title.
 %hook _TtC20NowPlaying_ModesImpl20FloatingElementsUnit
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    sg_floating = (UIViewController *)self;
-    suppressFloatingChips(((UIViewController *)self).viewIfLoaded);
-}
-
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_floating = (UIViewController *)self;

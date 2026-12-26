@@ -39,6 +39,7 @@ static NSHashTable<UIView *> *sg_lyricsPages;
     _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
     _blurView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _blurView.userInteractionEnabled = NO;
+    _blurView.contentView.userInteractionEnabled = NO;
     [self addSubview:_blurView];
 
     _scrimView = [[UIView alloc] initWithFrame:CGRectZero];
@@ -52,6 +53,14 @@ static NSHashTable<UIView *> *sg_lyricsPages;
 
 - (void)dealloc {
     [[SGCanvasManager shared] unregisterSurfaceForRole:SGCanvasSurfaceFullscreenLyrics];
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return NO;
 }
 
 - (BOOL)showingCanvas {

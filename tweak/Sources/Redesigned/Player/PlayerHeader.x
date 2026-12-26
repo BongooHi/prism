@@ -732,8 +732,6 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
         });
     }
     if (add) {
-        [add setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-        [add setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
         if (showAdd) {
             restoreViewVisibility(add);
             styleAddButtonAppearance(add, YES);
@@ -742,9 +740,6 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
         }
     }
     if (addArranged && addArranged != moreBtn) {
-        [addArranged setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-        [addArranged setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-        [addArranged setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         if (showAdd) {
             restoreViewVisibility(addArranged);
             if (addArranged.clipsToBounds) addArranged.clipsToBounds = NO;
@@ -833,21 +828,6 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
             CGFloat targetW = MAX(80.0, (pinParent.bounds.size.width - localTrailing) - f.origin.x);
             f.size.width = targetW;
             outerRow.frame = f;
-        }
-
-        // Pre-clamp titleElement width BEFORE laying out outerRow so a long title can never squeeze
-        // the native Like/Add button horizontally inside Spotify's horizontal UIStackView.
-        if (titleElement) {
-            CGFloat addReserve = (showAdd && addArranged && addArranged != moreBtn) ? (kHeaderButtonSide + kHeaderActionGap) : 0.0;
-            CGFloat preAllowed = MAX(80.0, wantVisRight - addReserve - kHeaderTitleToActionsGap - wantLeading);
-            NSLayoutConstraint *preMaxW = objc_getAssociatedObject(titleElement, &kMaxWidthKey);
-            if (!preMaxW) {
-                preMaxW = [titleElement.widthAnchor constraintLessThanOrEqualToConstant:preAllowed];
-                preMaxW.priority = UILayoutPriorityRequired - 1;
-                objc_setAssociatedObject(titleElement, &kMaxWidthKey, preMaxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            if (fabs(preMaxW.constant - preAllowed) > 0.5) preMaxW.constant = preAllowed;
-            if (!preMaxW.active) preMaxW.active = YES;
         }
 
         if (layoutNow) {
@@ -994,7 +974,7 @@ static void placeMoreInTitleRow(UIViewController *infoUnit) {
 
 void SGRPlayerRefreshHeaderLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_infoHost && !sg_headerTransitioning) {
+        if (sg_infoHost && sg_infoHost.window && !sg_headerTransitioning && !SGRPlayerIsTransitioning()) {
             SGRPlayerLayoutHeaderRow(sg_infoHost, SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
         }
     });
