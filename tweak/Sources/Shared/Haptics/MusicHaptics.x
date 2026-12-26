@@ -296,16 +296,24 @@ static void checkAppleAvailabilityForISRC(NSString *isrc) {
     }];
 }
 
+static NSString *nowPlayingISRCKey(void) {
+    if (@available(iOS 18.0, *)) {
+        return MPNowPlayingInfoPropertyInternationalStandardRecordingCode;
+    }
+    return nil;
+}
+
 static void injectCurrentISRCIntoNowPlayingOnMain(NSString *isrc) {
-    if (!isrc.length) return;
+    NSString *key = nowPlayingISRCKey();
+    if (!isrc.length || !key.length) return;
     dispatch_block_t apply = ^{
         MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
         NSDictionary *existing = center.nowPlayingInfo;
         if (!existing.count) return;
-        NSString *already = existing[MPNowPlayingInfoPropertyInternationalStandardRecordingCode];
+        NSString *already = existing[key];
         if ([already isKindOfClass:NSString.class] && [already caseInsensitiveCompare:isrc] == NSOrderedSame) return;
         NSMutableDictionary *updated = [existing mutableCopy];
-        updated[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc;
+        updated[key] = isrc;
         sg_injectingNowPlaying = YES;
         center.nowPlayingInfo = updated;
         sg_injectingNowPlaying = NO;
@@ -518,11 +526,12 @@ static SGMusicHapticsPlayerBridge *sg_playerBridge;
 
 %hook MPNowPlayingInfoCenter
 - (void)setNowPlayingInfo:(NSDictionary<NSString *, id> *)nowPlayingInfo {
-    if (sg_injectingNowPlaying || !nowPlayingInfo.count) {
+    NSString *key = nowPlayingISRCKey();
+    if (sg_injectingNowPlaying || !nowPlayingInfo.count || !key.length) {
         %orig;
         return;
     }
-    NSString *existing = normalizeISRCString(nowPlayingInfo[MPNowPlayingInfoPropertyInternationalStandardRecordingCode]);
+    NSString *existing = normalizeISRCString(nowPlayingInfo[key]);
     if (existing.length) {
         os_unfair_lock_lock(&sg_isrcLock);
         NSString *tid = sg_currentTrackID;
@@ -547,7 +556,7 @@ static SGMusicHapticsPlayerBridge *sg_playerBridge;
     }
     if (isrc.length) {
         NSMutableDictionary *augmented = [nowPlayingInfo mutableCopy];
-        augmented[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc;
+        augmented[key] = isrc;
         %orig(augmented);
         return;
     }
