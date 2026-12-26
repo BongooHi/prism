@@ -26,6 +26,7 @@
 #import <stdatomic.h>
 #import "Core/SGCore.h"
 #import "Core/SGRebind.h"
+#import "Shared/Haptics/Haptics.h"
 #import "AudioEffects.h"
 #import "AudioEffectsApply.h"
 #import "SGDSPEngine.h"
@@ -167,11 +168,35 @@ static void processBuffer(SGDSPEngine *engine, AudioUnitRenderActionFlags *flags
 static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *timestamp, UInt32 bus,
                          UInt32 frames, AudioBufferList *data) {
     if (!(*flags & kAudioUnitRenderAction_PostRender) || bus != 0 || !data || !data->mNumberBuffers || !frames) return noErr;
-    if (!atomic_load_explicit(&sg_running, memory_order_acquire)) return noErr;
-    SGDSPEngine *engine = atomic_load_explicit(&sg_engine, memory_order_acquire);
-    // A new rate is being set up on the queue: until then the sound passes as it is.
-    if (!engine || SGDSPEngineSampleRate(engine) != loadDouble(&sg_rateBits)) return noErr;
-    processBuffer(engine, flags, frames, data);
+    if (atomic_load_explicit(&sg_running, memory_order_acquire)) {
+        SGDSPEngine *engine = atomic_load_explicit(&sg_engine, memory_order_acquire);
+        // A new rate is being set up on the queue: until then the sound passes as it is.
+        if (engine && SGDSPEngineSampleRate(engine) == loadDouble(&sg_rateBits)) {
+            processBuffer(engine, flags, frames, data);
+        }
+    }
+    // Share the proven RemoteIO post-render PCM stream with Music Haptics (1 atomic load when off).
+    uint64_t layout = atomic_load_explicit(&sg_layout, memory_order_relaxed);
+    AudioStreamBasicDescription fmt = {0};
+    const AudioStreamBasicDescription *fmtPtr = NULL;
+    double rate = loadDouble(&sg_rateBits);
+    if (layout && rate >= 8000.0 && rate <= 192000.0) {
+        UInt32 fFlags = (UInt32)layout;
+        UInt32 ch = (UInt32)(layout >> 32) & 0xffff;
+        UInt32 bytes = (UInt32)(layout >> 48);
+        if (ch >= 1 && (bytes == 2 || bytes == 4)) {
+            fmt.mSampleRate = rate;
+            fmt.mFormatID = kAudioFormatLinearPCM;
+            fmt.mFormatFlags = fFlags;
+            fmt.mChannelsPerFrame = ch;
+            fmt.mBitsPerChannel = bytes * 8;
+            fmt.mFramesPerPacket = 1;
+            BOOL split = (fFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+            fmt.mBytesPerFrame = fmt.mBytesPerPacket = split ? bytes : bytes * ch;
+            fmtPtr = &fmt;
+        }
+    }
+    SGMusicHapticsObserveAudio((AudioUnit)refCon, flags, timestamp, frames, data, fmtPtr, "AudioEffects.RemoteIO");
     return noErr;
 }
 
@@ -240,14 +265,15 @@ static void formatChanged(void *refCon, AudioUnit unit, AudioUnitPropertyID prop
 }
 
 static void listenTo(AudioUnit unit) {
+    AudioUnitRemoveRenderNotify(unit, rendered, (void *)unit);
     AudioUnitRemoveRenderNotify(unit, rendered, NULL);
     AudioUnitRemovePropertyListenerWithUserData(unit, kAudioUnitProperty_StreamFormat, formatChanged, NULL);
     AudioUnitAddPropertyListener(unit, kAudioUnitProperty_StreamFormat, formatChanged, NULL);
-    if (!readFormat(unit)) return;
+    readFormat(unit);
     // The sound held from before the output stopped would play first; the stream starts over instead.
     SGDSPEngine *engine = atomic_load(&sg_engine);
     if (engine) SGDSPEngineRestart(engine);
-    OSStatus status = AudioUnitAddRenderNotify(unit, rendered, NULL);
+    OSStatus status = AudioUnitAddRenderNotify(unit, rendered, (void *)unit);
     if (status != noErr) SGLog(@"dsp: the render notify could not be added (%d)", (int)status);
 }
 

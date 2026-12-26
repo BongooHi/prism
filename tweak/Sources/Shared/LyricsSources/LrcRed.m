@@ -78,18 +78,22 @@ static NSString *bestISRCHit(id root, SGLyricsQuery *query) {
     return bestISRC;
 }
 
-static void fetchTTMLForISRC(SGLyricsQuery *query, NSString *isrc, void (^done)(SGLyricsResult *result)) {
+static void fetchTTMLForISRC(SGLyricsQuery *query, NSString *isrc, void (^done)(SGLyricsResult *result, BOOL cancelled)) {
     NSString *cleanISRC = [[isrc stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] uppercaseString];
     if (!cleanISRC.length) {
-        done(nil);
+        done(nil, NO);
         return;
     }
     NSString *escaped = [cleanISRC stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@%@.ttml", kLrcRedBase, escaped]];
     NSString *trackID = query.trackID;
-    SGLyricsGetTextForTrack(trackID, url, lrcRedHeaders(), NO, ^(NSString *xml, __unused NSInteger statusCode) {
+    SGLyricsGetTextForTrack(trackID, url, lrcRedHeaders(), NO, ^(NSString *xml, NSInteger statusCode) {
+        if (statusCode == NSURLErrorCancelled) {
+            done(nil, YES);
+            return;
+        }
         if (!xml.length || ![xml containsString:@"<tt"]) {
-            done(nil);
+            done(nil, NO);
             return;
         }
         SGLyricsRunOffMain(^{
@@ -100,7 +104,7 @@ static void fetchTTMLForISRC(SGLyricsQuery *query, NSString *isrc, void (^done)(
                 SGLog(@"lrcred: %@ (%@) yielded %lu %@ lines", trackID, cleanISRC,
                       (unsigned long)result.karaokeLines.count, result.wordTimed ? @"syllable" : @"line");
             }
-            dispatch_async(dispatch_get_main_queue(), ^{ done(result); });
+            dispatch_async(dispatch_get_main_queue(), ^{ done(result, NO); });
         });
     });
 }
@@ -114,19 +118,25 @@ SGLyricsAsk SGLrcRedAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
         NSString *leadArtist = [query.artist componentsSeparatedByString:@" feat"].firstObject ?: query.artist;
         NSString *q = [NSString stringWithFormat:@"%@ %@", query.title, leadArtist];
         NSURL *searchURL = SGLyricsURL(kLrcRedSearch, @{@"q": q});
-        SGLyricsGetJSONForTrack(query.trackID, searchURL, lrcRedHeaders(), NO, ^(id root, __unused NSInteger statusCode) {
+        SGLyricsGetJSONForTrack(query.trackID, searchURL, lrcRedHeaders(), NO, ^(id root, NSInteger statusCode) {
+            if (statusCode == NSURLErrorCancelled) {
+                done(nil);
+                return;
+            }
             NSString *matchedISRC = bestISRCHit(root, query);
             if (!matchedISRC.length || (query.isrc.length && [matchedISRC caseInsensitiveCompare:query.isrc] == NSOrderedSame)) {
                 done(nil);
                 return;
             }
-            fetchTTMLForISRC(query, matchedISRC, done);
+            fetchTTMLForISRC(query, matchedISRC, ^(SGLyricsResult *res, __unused BOOL cancelled) {
+                done(res);
+            });
         });
     };
 
     if (query.isrc.length) {
-        fetchTTMLForISRC(query, query.isrc, ^(SGLyricsResult *direct) {
-            if (direct) {
+        fetchTTMLForISRC(query, query.isrc, ^(SGLyricsResult *direct, BOOL cancelled) {
+            if (direct || cancelled) {
                 done(direct);
                 return;
             }

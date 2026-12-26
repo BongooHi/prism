@@ -140,6 +140,8 @@ void SGLyricsMigrateLegacyKeys(void);
 NSURL *SGLyricsURL(NSString *base, NSDictionary<NSString *, NSString *> *query);
 void SGLyricsGetJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, void (^done)(id root));
 void SGLyricsGetJSONForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(id root, NSInteger statusCode));
+// Calls `doneOffMain` directly on the background parse queue with raw HTTP NSData (zero main-thread hops or JSON re-serialization).
+void SGLyricsGetDataForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^doneOffMain)(NSData *body, NSInteger statusCode));
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text));
 void SGLyricsGetTextForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(NSString *text, NSInteger statusCode));
 void SGLyricsPostJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, id body, void (^done)(id root));

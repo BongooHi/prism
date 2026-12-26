@@ -9,6 +9,7 @@
 //
 // Everything applies at once, without a restart.
 // Threading: main thread only (except lock-free audio/haptics internals in MusicHaptics.x).
+#import <AudioToolbox/AudioToolbox.h>
 #import <UIKit/UIKit.h>
 
 #define SGKeyControlHaptics @"spotifyglass.haptics.controls"
@@ -73,11 +74,28 @@ typedef NS_ENUM(NSInteger, SGFeedback) {
 void SGPlayFeedback(SGFeedback feedback);
 // Wakes the Taptic Engine for feedback about to follow quickly (a finger on the scrubber).
 void SGPrepareFeedback(SGFeedback feedback);
+// Fast cached check whether UI touch haptics (Controls) are enabled.
+BOOL SGControlHapticsEnabled(void);
 
 // From the Music Haptics switch: starts or stops listening at once.
 void SGSetMusicHapticsEnabled(BOOL on);
 // From its master strength, cutoff, or per-element controls: reads them again live.
 void SGMusicHapticsSettingsChanged(void);
+
+// Shared zero-overhead read-only PCM tap called from AudioEffects.x / SpeedPitch.x / MusicHaptics.x.
+// Safe on Core Audio's real-time render thread (lock-free, zero allocations, atomic deduplication).
+void SGMusicHapticsObserveAudio(AudioUnit unit,
+                                const AudioUnitRenderActionFlags *flags,
+                                const AudioTimeStamp *timestamp,
+                                UInt32 frames,
+                                const AudioBufferList *data,
+                                const AudioStreamBasicDescription *format,
+                                const char *sourceTag);
+
+// Live Music Haptics diagnostics readout & on-demand CoreHaptics hardware test pulse.
+void SGMusicHapticsSetDiagnosticsVisible(BOOL visible);
+NSString *SGMusicHapticsDiagnosticsText(void);
+BOOL SGMusicHapticsFireTestPulse(NSString * __autoreleasing *errorOut);
 
 // A strength key's percentage as a factor, 1 for 100%, kept within its range.
 double SGHapticsStrength(NSString *key);

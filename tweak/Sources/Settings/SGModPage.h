@@ -25,8 +25,9 @@
 @property (nonatomic, copy) NSString *symbol;
 // A switch row that changes the whole app draws SGGlowSwitch instead of a UISwitch.
 @property (nonatomic) BOOL glows;
-// An ⓘ button beside the row's switch, whose tap reads this out under the row's title.
+// An ⓘ button beside the row's switch, whose tap reads `info` in an alert or runs `infoAction`.
 @property (nonatomic, copy) NSString *info;
+@property (nonatomic, copy) void (^infoAction)(UIViewController *presenter);
 // The row shows only while this answers YES, asked again whenever a switch on the page is flipped or the
 // page comes back from a choice's list: the row fades in or out where it sits. Nil shows it always.
 @property (nonatomic, copy) BOOL (^visible)(void);

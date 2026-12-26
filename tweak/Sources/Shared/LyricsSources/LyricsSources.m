@@ -150,7 +150,8 @@ static void sendOffMainTracked(NSString *trackID, NSURLRequest *request, BOOL si
             } else if (cacheKey && data.length) {
                 SGCacheWriteData(@"lyrics-http", cacheKey, data);
             }
-            doneOffMain((error || status >= 400) ? nil : data, status);
+            NSInteger outStatus = cancelled ? NSURLErrorCancelled : status;
+            doneOffMain((error || status >= 400) ? nil : data, outStatus);
         }];
         registerTaskForTrack(trackID, task);
         [task resume];
@@ -228,6 +229,10 @@ void SGLyricsGetJSONForTrack(NSString *trackID, NSURL *url, NSDictionary<NSStrin
         id parsed = jsonIn(body);
         dispatch_async(dispatch_get_main_queue(), ^{ done(parsed, statusCode); });
     });
+}
+
+void SGLyricsGetDataForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^doneOffMain)(NSData *body, NSInteger statusCode)) {
+    sendOffMainTracked(trackID, requestFor(url, headers), silentFailure, doneOffMain);
 }
 
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text)) {

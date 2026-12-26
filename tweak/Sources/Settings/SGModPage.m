@@ -119,7 +119,6 @@ SGModRow *SGPageRow(NSString *title, UIViewController *(^page)(void)) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.tableView.tableFooterView = _footer;
-    SGApplyTopScrollEdgeEffect(self.tableView);
 }
 
 - (void)viewWillLayoutSubviews {
@@ -518,7 +517,6 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         self.tableView.tableHeaderView = _intro;
     }
     self.tableView.tableFooterView = _footer;
-    SGApplyTopScrollEdgeEffect(self.tableView);
 }
 
 - (void)viewWillLayoutSubviews {
@@ -551,7 +549,6 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    SGApplyTopScrollEdgeEffect(self.tableView);
     SGInsetForBars(self.tableView);
     [self updateNavTitleAlpha];
 }
@@ -735,7 +732,7 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         // A disabled switch would swallow the tap; letting it through is what gets the row asked.
         toggle.userInteractionEnabled = !locked;
         [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = row.info ? [self infoButtonBeside:toggle] : toggle;
+        cell.accessoryView = (row.info || row.infoAction) ? [self infoButtonBeside:toggle] : toggle;
         cell.selectionStyle = locked ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     } else if (row.page || row.disclosure) {
         cell.accessoryView = row.value ? valueAndChevron(row.value()) : SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
@@ -785,6 +782,10 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     NSIndexPath *path = [self pathOf:button];
     if (!path) return;
     SGModRow *row = [self rowAt:path];
+    if (row.infoAction) {
+        row.infoAction(self);
+        return;
+    }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:row.title message:row.info preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];

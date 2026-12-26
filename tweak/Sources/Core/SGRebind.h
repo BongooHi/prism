@@ -1,12 +1,19 @@
-// Hooks a C function Spotify's executable imports, by pointing the executable's own import slot for it
-// (its __got, or __la_symbol_ptr in an older build) at a replacement. Only calls Spotify's own code
-// makes go through the new function; the system's frameworks keep calling the original. This is the
-// fishhook technique, kept to the main executable, for the few places no Objective-C method stands
-// between Spotify and a system call (the audio output unit Music Haptics listens to).
+// Hooks a C function imported by Spotify's binary and any loaded guest/app images (including
+// dynamically loaded MH_DYLIB guest executables under LiveContainer and embedded frameworks),
+// by pointing their GOT / lazy symbol pointer slots at a replacement. System frameworks in the
+// dyld shared cache and this tweak's own dylib are skipped.
 //
-// Threading: call from a %ctor, before Spotify has run; the slots are written without a lock.
+// Threading: safe to call from %ctor or later; newly loaded images are rebound automatically via
+// _dyld_register_func_for_add_image.
 #import <Foundation/Foundation.h>
 
-// Returns YES when at least one slot named `symbol` (without the leading underscore) was repointed.
-// `original` receives what the first slot held, which is what the replacement calls on.
+// Registers a rebinding for `symbol` (without the leading underscore) across all currently loaded
+// and future non-system dyld images. `original` receives the previous hook in the chain (if already
+// registered by another module), the first rebound slot's pointer, or dlsym(RTLD_DEFAULT, symbol).
+// Returns YES when at least one slot was rebound or when the hook was armed for dynamic images.
 BOOL SGRebindImport(const char *symbol, void *replacement, void **original);
+
+// Diagnostic helpers: how many GOT/lazy slots have been rebound for `symbol` so far, and a short
+// summary of the image basenames rebound (e.g. "Spotify (MH_DYLIB)").
+NSUInteger SGRebindHitCount(const char *symbol);
+NSString *SGRebindImageSummary(const char *symbol);

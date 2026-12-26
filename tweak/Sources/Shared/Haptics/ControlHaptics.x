@@ -22,6 +22,8 @@
 //
 // Gestures (Shared/Gestures) tell of each action a double tap performs; the lyrics page's tap to seek
 // plays its tap in Redesigned/Lyrics/SGRKaraokeView.m.
+#import <objc/runtime.h>
+#import <string.h>
 #import "Core/SGCore.h"
 #import "Shared/Gestures/Gestures.h"
 #import "Shared/Player/PlayerState.h"
@@ -64,24 +66,27 @@ static ControlKind kindOf(UIControl *control) {
     NSString *identifier = control.accessibilityIdentifier;
     NSNumber *kind = identifier.length ? kinds[identifier] : nil;
     // The play/add button's identifier can sit on an enclosing container view around the UIControl.
-    for (UIView *v = control.superview; !kind && v && v != control.superview.superview.superview; v = v.superview) {
+    // Check up to 2 ancestor levels using zero-allocation C class_getName checks.
+    UIView *v = control.superview;
+    for (int depth = 0; !kind && v && depth < 2; depth++, v = v.superview) {
         NSString *vid = v.accessibilityIdentifier;
         if (vid.length) kind = kinds[vid];
         if (!kind) {
-            NSString *cls = NSStringFromClass(v.class);
-            if ([cls containsString:@"CurationButtonElementUI"] ||
-                [cls containsString:@"AddButtonElementUI"] ||
-                [cls containsString:@"SkipAddButtonElementUI"]) {
+            const char *cls = class_getName(v.class);
+            if (cls && (strstr(cls, "CurationButtonElementUI") != NULL ||
+                        strstr(cls, "AddButtonElementUI") != NULL ||
+                        strstr(cls, "SkipAddButtonElementUI") != NULL)) {
                 kind = @(ControlAdd);
             }
         }
     }
     if (!kind && identifier.length) {
-        NSString *lower = identifier.lowercaseString;
-        if ([lower containsString:@"curation-button"] || [lower containsString:@"nowplaying-add"] ||
-            [lower containsString:@"add-to-button"]) {
+        if ([identifier rangeOfString:@"curation-button" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [identifier rangeOfString:@"nowplaying-add" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [identifier rangeOfString:@"add-to-button" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             kind = @(ControlAdd);
-        } else if ([lower containsString:@"lyrics"] && [lower containsString:@"button"]) {
+        } else if ([identifier rangeOfString:@"lyrics" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+                   [identifier rangeOfString:@"button" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             kind = @(ControlSheet);
         }
     }
@@ -122,8 +127,12 @@ static void controlActed(UIControl *control, ControlKind kind, BOOL wasPaused) {
 
 %hook UIControl
 - (void)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
+    if (!SGControlHapticsEnabled() || !isTap(event)) {
+        %orig;
+        return;
+    }
     ControlKind kind = kindOf(self);
-    if (kind == ControlNone || !isTap(event)) {
+    if (kind == ControlNone) {
         %orig;
         return;
     }
@@ -133,6 +142,10 @@ static void controlActed(UIControl *control, ControlKind kind, BOOL wasPaused) {
 }
 
 - (void)sendAction:(UIAction *)action {
+    if (!SGControlHapticsEnabled()) {
+        %orig;
+        return;
+    }
     ControlKind kind = kindOf(self);
     if (kind == ControlNone) {
         %orig;

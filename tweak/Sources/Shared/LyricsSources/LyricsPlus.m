@@ -1,6 +1,6 @@
 // Lyrics+ (KPOE syllable & word-synced lyrics aggregator via lyricsplus.binimum.org).
 // Keyless GET /v2/lyrics/get returning structured KPOE JSON with syllable timings, duet singer
-// tags, background vocals, and songwriter metadata.
+// tags, background vocals, and songwriter metadata. Parsed off-main directly from raw NSData.
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
 #import "Shared/Lyrics/SGSpicyBridge.h"
@@ -40,32 +40,29 @@ SGLyricsAsk SGLyricsPlusAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResul
     NSInteger wantSec = query.seconds;
     NSString *lang = SGLyricsTranslationLanguage();
 
-    SGLyricsGetJSONForTrack(trackID, url, lyricsPlusHeaders(), NO, ^(id root, __unused NSInteger statusCode) {
-        if (![root isKindOfClass:NSDictionary.class]) {
-            done(nil);
+    SGLyricsGetDataForTrack(trackID, url, lyricsPlusHeaders(), NO, ^(NSData *body, __unused NSInteger statusCode) {
+        if (!body.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
             return;
         }
-        NSDictionary *dict = (NSDictionary *)root;
-        NSDictionary *meta = [dict[@"metadata"] isKindOfClass:NSDictionary.class] ? dict[@"metadata"] : nil;
-        NSInteger totalSec = parseTotalDurationSec(meta[@"totalDuration"]);
-        if (wantSec > 0 && totalSec > 0 && labs(totalSec - wantSec) > kLyricsPlusLengthSlack) {
-            SGLog(@"lyricsplus: skipping duration mismatch (%lds vs %lds) for %@", (long)totalSec, (long)wantSec, query.title);
-            done(nil);
-            return;
-        }
-        SGLyricsRunOffMain(^{
-            NSData *rawData = [NSJSONSerialization isValidJSONObject:dict]
-                ? [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil] : nil;
-            NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
-            SGSpicyLyricDocument *doc = rawData.length
-                ? [SGSpicyLyricsParser parseJSON:rawData trackURI:trackURI sourceId:@"lyricsplus" sourceName:@"Lyrics+" preferredTranslationLang:lang]
-                : nil;
-            SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
-            if (result) {
-                SGLog(@"lyricsplus: %@ by %@ yielded %lu %@ lines", query.title, query.artist,
-                      (unsigned long)result.karaokeLines.count, result.wordTimed ? @"syllable" : @"line");
+        if (wantSec > 0) {
+            id root = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+            NSDictionary *dict = [root isKindOfClass:NSDictionary.class] ? (NSDictionary *)root : nil;
+            NSDictionary *meta = [dict[@"metadata"] isKindOfClass:NSDictionary.class] ? dict[@"metadata"] : nil;
+            NSInteger totalSec = parseTotalDurationSec(meta[@"totalDuration"]);
+            if (totalSec > 0 && labs(totalSec - wantSec) > kLyricsPlusLengthSlack) {
+                SGLog(@"lyricsplus: skipping duration mismatch (%lds vs %lds) for %@", (long)totalSec, (long)wantSec, query.title);
+                dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
+                return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{ done(result); });
-        });
+        }
+        NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
+        SGSpicyLyricDocument *doc = [SGSpicyLyricsParser parseJSON:body trackURI:trackURI sourceId:@"lyricsplus" sourceName:@"Lyrics+" preferredTranslationLang:lang];
+        SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
+        if (result) {
+            SGLog(@"lyricsplus: %@ by %@ yielded %lu %@ lines", query.title, query.artist,
+                  (unsigned long)result.karaokeLines.count, result.wordTimed ? @"syllable" : @"line");
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ done(result); });
     });
 };

@@ -38,6 +38,7 @@
 #import "Core/SGCore.h"
 #import "Core/SGRebind.h"
 #import "Headers/SPTPlayer.h"
+#import "Shared/Haptics/Haptics.h"
 #import "SpeedPitch.h"
 #import "SGTimePitch.h"
 
@@ -154,6 +155,28 @@ static OSStatus feed(void *refCon, AudioUnitRenderActionFlags *flags, const Audi
     if (atomic_load(&sg_engaged) && unit && fitsUnit(data, frames, unit)) status = SGTimePitchRender(unit, frames, data);
     if (status != noErr) status = pullSource(source, timestamp, frames, data);
     atomic_store(&sg_busy, false);
+    if (status == noErr && data && data->mNumberBuffers && frames) {
+        AudioStreamBasicDescription fmt = {0};
+        const AudioStreamBasicDescription *fmtPtr = NULL;
+        uint64_t rateBits = atomic_load_explicit(&sg_client.rateBits, memory_order_relaxed);
+        double rate = 0;
+        memcpy(&rate, &rateBits, sizeof rate);
+        UInt32 fFlags = atomic_load_explicit(&sg_client.flags, memory_order_relaxed);
+        UInt32 ch = atomic_load_explicit(&sg_client.channels, memory_order_relaxed);
+        UInt32 bytes = atomic_load_explicit(&sg_client.bytes, memory_order_relaxed);
+        if (rate >= 8000.0 && rate <= 192000.0 && ch >= 1 && (bytes == 2 || bytes == 4)) {
+            fmt.mSampleRate = rate;
+            fmt.mFormatID = kAudioFormatLinearPCM;
+            fmt.mFormatFlags = fFlags;
+            fmt.mChannelsPerFrame = ch;
+            fmt.mBitsPerChannel = bytes * 8;
+            fmt.mFramesPerPacket = 1;
+            BOOL split = (fFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+            fmt.mBytesPerFrame = fmt.mBytesPerPacket = split ? bytes : bytes * ch;
+            fmtPtr = &fmt;
+        }
+        SGMusicHapticsObserveAudio(NULL, flags, timestamp, frames, data, fmtPtr, "SpeedPitch.MakeConnection");
+    }
     return status;
 }
 

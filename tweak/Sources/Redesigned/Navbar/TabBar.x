@@ -791,11 +791,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
         if (_bottomBlur.layer.mask != _bottomBlurMask) _bottomBlur.layer.mask = _bottomBlurMask;
         if (!CGRectEqualToRect(_bottomBlurMask.frame, blurBounds)) {
             [CATransaction begin];
-            if (_inMorphAnim && UIView.inheritedAnimationDuration > 0.0) {
-                [CATransaction setAnimationDuration:UIView.inheritedAnimationDuration];
-            } else {
-                [CATransaction setDisableActions:YES];
-            }
+            [CATransaction setDisableActions:YES];
             _bottomBlurMask.frame = blurBounds;
             [CATransaction commit];
         }
@@ -835,11 +831,9 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     CGFloat expMargin = (platter.origin.x >= 10.0 && platter.origin.x <= 34.0) ? round(platter.origin.x) : kAppleFallbackMargin;
     CGFloat cmpY = round(expY + (expSide - kAppleCompactH) / 2.0);
 
-    // Gently shift _leftTabBar toward the compact circle when collapsing so the crossfade feels spatial
-    // without snapping or recreating its native UIGlassEffect platter.
-    CGPoint leftBarCenter = collapsed
-        ? CGPointMake(targetBarW / 2.0 + (kAppleCompactMargin - expMargin) * 0.5, h / 2.0 + (cmpY - expY) * 0.5)
-        : CGPointMake(targetBarW / 2.0, h / 2.0);
+    // Keep _leftTabBar resting cleanly at its expanded center without shifting its system UIGlassEffect
+    // platter mid-morph (avoids WindowServer backdrop re-sampling overhead on every 120Hz frame).
+    CGPoint leftBarCenter = CGPointMake(targetBarW / 2.0, h / 2.0);
     if (!CGPointEqualToPoint(_leftTabBar.center, leftBarCenter)) {
         _leftTabBar.center = leftBarCenter;
     }
@@ -918,8 +912,9 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     [self applyLayoutForCollapsed:_scrollCollapsed];
 }
 
-// Single gentle, interruptible spring driving frame + smooth alpha crossfade (never tearing down
-// UIGlassEffect, snapping cornerConfiguration, or toggling .hidden mid-flight).
+// Single gentle, interruptible spring driving frame transitions while ensuring only ONE left
+// UIGlassEffect view is ever unhidden at a time (never compositing two live glass views together,
+// never tearing down UIGlassEffect or snapping cornerConfiguration mid-animation).
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
 
@@ -940,14 +935,13 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         if (_animTargetContracted == collapsed) return;
         _animTargetContracted = collapsed;
         _scrollCollapsed = collapsed;
-        // Keep both views unhidden while reversing so the in-flight alpha & frame interpolation
-        // reverses smoothly without snapping glass.
-        _leftTabBar.userInteractionEnabled = !collapsed;
-        _compactLeftCircle.userInteractionEnabled = collapsed;
+        [UIView performWithoutAnimation:^{
+            [self applyRestingVisibilityForCollapsed:collapsed];
+        }];
         [_morphAnim pauseAnimation];
         _morphAnim.reversed = !_morphAnim.reversed;
-        UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.92 initialVelocity:CGVectorMake(0, 0)];
-        [_morphAnim continueAnimationWithTimingParameters:revTiming durationFactor:0.85];
+        UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
+        [_morphAnim continueAnimationWithTimingParameters:revTiming durationFactor:0.80];
         return;
     }
 
@@ -956,32 +950,19 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     _animTargetContracted = collapsed;
     _inMorphAnim = YES;
 
-    // Prepare the incoming left glass view at alpha 0 in its starting geometry before starting
-    // the animator so it crossfades smoothly without a hard pop or glass recreation.
+    // Swap active left glass visibility synchronously before starting the spring so two live
+    // UIGlassEffect views never stack or force nested WindowServer backdrop refraction passes.
     [UIView performWithoutAnimation:^{
-        if (collapsed) {
-            self->_compactLeftCircle.hidden = NO;
-            self->_compactLeftCircle.alpha = 0.0;
-            self->_compactLeftCircle.userInteractionEnabled = YES;
-            self->_leftTabBar.userInteractionEnabled = NO;
-        } else {
-            self->_leftTabBar.hidden = NO;
-            self->_leftTabBar.alpha = 0.0;
-            self->_leftTabBar.userInteractionEnabled = YES;
-            restoreTabBarPlatterVisibility(self->_leftTabBar);
-            self->_compactLeftCircle.userInteractionEnabled = NO;
-        }
+        [self applyRestingVisibilityForCollapsed:collapsed];
     }];
 
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.92 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.50 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.42 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
     [anim addAnimations:^{
         __strong typeof(weakSelf) strong = weakSelf;
         if (!strong) return;
         [strong applyGeometryForCollapsed:collapsed];
-        strong->_leftTabBar.alpha = collapsed ? 0.0 : 1.0;
-        strong->_compactLeftCircle.alpha = collapsed ? 1.0 : 0.0;
         SGRNowPlayingBarApplyCoordinatedState(collapsed);
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
@@ -1386,7 +1367,7 @@ static CFTimeInterval sg_lastTabBarFlipTime;
         anchor->valid = YES;
     }
 
-    if ((now - sg_lastTabBarFlipTime) < 0.20) {
+    if ((now - sg_lastTabBarFlipTime) < 0.25) {
         anchor->y = offset.y;
         return;
     }

@@ -1,3 +1,4 @@
+#import <objc/runtime.h>
 #import "SGPageStyle.h"
 #import "Core/SGCore.h"
 
@@ -94,12 +95,16 @@ static CGFloat barsHeight(UIView *view) {
 void SGApplyTopScrollEdgeEffect(UIScrollView *scrollView) {
     if (!scrollView) return;
     if (@available(iOS 26.0, *)) {
+        static char kTopEdgeAppliedKey;
         UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
+        id applied = objc_getAssociatedObject(scrollView, &kTopEdgeAppliedKey);
+        if (applied && top.style == applied && !top.hidden) return;
         if (top.hidden) top.hidden = NO;
         UIScrollEdgeEffectStyle *soft = UIScrollEdgeEffectStyle.softStyle;
         if (top.style != soft && ![top.style isEqual:soft]) {
             top.style = soft;
         }
+        objc_setAssociatedObject(scrollView, &kTopEdgeAppliedKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 

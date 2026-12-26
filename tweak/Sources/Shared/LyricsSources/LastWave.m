@@ -1,6 +1,7 @@
 // LastWave Lyrics API (clashgram.org/v1/lyrics): open catalog supporting Spotify Track ID, ISRC,
 // and title/artist lookups for word-synced JSON/TTML and line-synced LRC.
-// Identifies Prism via an explicit User-Agent header per LastWave guidelines.
+// Identifies Prism via an explicit User-Agent header per LastWave guidelines. Parsed off-main
+// directly from raw NSData (no double JSON roundtrip).
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
 #import "Shared/Lyrics/SGSpicyBridge.h"
@@ -15,46 +16,38 @@ static NSDictionary<NSString *, NSString *> *lastWaveHeaders(void) {
     };
 }
 
-static void parseLastWavePayload(id root, SGLyricsQuery *query, BOOL enforceDuration, void (^done)(SGLyricsResult *result)) {
-    if (![root isKindOfClass:NSDictionary.class]) {
-        done(nil);
-        return;
-    }
-    NSDictionary *dict = (NSDictionary *)root;
+static SGLyricsResult *parseLastWaveDataOffMain(NSData *body, SGLyricsQuery *query, BOOL enforceDuration, NSString *lang) {
+    if (!body.length) return nil;
     if (enforceDuration && query.seconds > 0) {
-        NSInteger durMs = SGLyricsInteger(dict[@"durationMs"]);
-        NSInteger durSec = durMs > 0 ? durMs / 1000 : (NSInteger)llround(SGLyricsDouble(dict[@"duration"]));
-        if (durSec > 0 && labs(durSec - query.seconds) > kLastWaveLengthSlack) {
-            SGLog(@"lastwave: skipping duration mismatch (%lds vs %lds) for %@", (long)durSec, (long)query.seconds, query.title);
-            done(nil);
-            return;
+        id root = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+        NSDictionary *dict = [root isKindOfClass:NSDictionary.class] ? (NSDictionary *)root : nil;
+        if (dict) {
+            NSInteger durMs = SGLyricsInteger(dict[@"durationMs"]);
+            NSInteger durSec = durMs > 0 ? durMs / 1000 : (NSInteger)llround(SGLyricsDouble(dict[@"duration"]));
+            if (durSec > 0 && labs(durSec - query.seconds) > kLastWaveLengthSlack) {
+                SGLog(@"lastwave: skipping duration mismatch (%lds vs %lds) for %@", (long)durSec, (long)query.seconds, query.title);
+                return nil;
+            }
         }
     }
-    NSString *trackID = query.trackID;
-    NSString *lang = SGLyricsTranslationLanguage();
-    SGLyricsRunOffMain(^{
-        NSData *rawData = [NSJSONSerialization isValidJSONObject:dict]
-            ? [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil] : nil;
-        NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
-        SGSpicyLyricDocument *doc = rawData.length
-            ? [SGSpicyLyricsParser parseJSON:rawData trackURI:trackURI sourceId:@"lastwave" sourceName:@"LastWave" preferredTranslationLang:lang]
-            : nil;
-        SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
-        if (result) {
-            SGLog(@"lastwave: %@ yielded %lu %@ lines", trackID ?: query.title,
-                  (unsigned long)result.karaokeLines.count, result.wordTimed ? @"word" : @"line");
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(result); });
-    });
+    NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:query.trackID ?: @""];
+    SGSpicyLyricDocument *doc = [SGSpicyLyricsParser parseJSON:body trackURI:trackURI sourceId:@"lastwave" sourceName:@"LastWave" preferredTranslationLang:lang];
+    SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
+    if (result) {
+        SGLog(@"lastwave: %@ yielded %lu %@ lines", query.trackID ?: query.title,
+              (unsigned long)result.karaokeLines.count, result.wordTimed ? @"word" : @"line");
+    }
+    return result;
 }
 
 SGLyricsAsk SGLastWaveAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
     NSDictionary<NSString *, NSString *> *headers = lastWaveHeaders();
     NSString *trackID = query.trackID;
+    NSString *lang = SGLyricsTranslationLanguage();
 
     void (^byMetadata)(void) = ^{
         if (!query.title.length || !query.artist.length) {
-            done(nil);
+            dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
             return;
         }
         NSMutableDictionary<NSString *, NSString *> *params = [NSMutableDictionary dictionaryWithDictionary:@{
@@ -62,8 +55,9 @@ SGLyricsAsk SGLastWaveAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult 
             @"artist": query.artist,
         }];
         if (query.seconds > 0) params[@"duration"] = @(query.seconds).stringValue;
-        SGLyricsGetJSONForTrack(trackID, SGLyricsURL(kLastWaveAPI, params), headers, NO, ^(id root, __unused NSInteger status) {
-            parseLastWavePayload(root, query, YES, done);
+        SGLyricsGetDataForTrack(trackID, SGLyricsURL(kLastWaveAPI, params), headers, NO, ^(NSData *body, __unused NSInteger status) {
+            SGLyricsResult *res = parseLastWaveDataOffMain(body, query, YES, lang);
+            dispatch_async(dispatch_get_main_queue(), ^{ done(res); });
         });
     };
 
@@ -73,21 +67,33 @@ SGLyricsAsk SGLastWaveAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult 
             return;
         }
         NSURL *url = SGLyricsURL(kLastWaveAPI, @{@"isrc": query.isrc});
-        SGLyricsGetJSONForTrack(trackID, url, headers, NO, ^(id root, __unused NSInteger status) {
-            parseLastWavePayload(root, query, NO, ^(SGLyricsResult *res) {
-                if (res) { done(res); return; }
-                byMetadata();
-            });
+        SGLyricsGetDataForTrack(trackID, url, headers, NO, ^(NSData *body, NSInteger status) {
+            if (status == NSURLErrorCancelled) {
+                dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
+                return;
+            }
+            SGLyricsResult *res = parseLastWaveDataOffMain(body, query, NO, lang);
+            if (res) {
+                dispatch_async(dispatch_get_main_queue(), ^{ done(res); });
+                return;
+            }
+            byMetadata();
         });
     };
 
     if (trackID.length) {
         NSURL *url = SGLyricsURL(kLastWaveAPI, @{@"spotify_id": trackID});
-        SGLyricsGetJSONForTrack(trackID, url, headers, NO, ^(id root, __unused NSInteger status) {
-            parseLastWavePayload(root, query, NO, ^(SGLyricsResult *res) {
-                if (res) { done(res); return; }
-                byISRC();
-            });
+        SGLyricsGetDataForTrack(trackID, url, headers, NO, ^(NSData *body, NSInteger status) {
+            if (status == NSURLErrorCancelled) {
+                dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
+                return;
+            }
+            SGLyricsResult *res = parseLastWaveDataOffMain(body, query, NO, lang);
+            if (res) {
+                dispatch_async(dispatch_get_main_queue(), ^{ done(res); });
+                return;
+            }
+            byISRC();
         });
         return;
     }

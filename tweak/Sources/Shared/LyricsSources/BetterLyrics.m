@@ -1,6 +1,6 @@
 // BetterLyrics public cache provider (api.betterlyrics.org/ttml/getLyrics & /getLyrics).
 // Strictly keyless cache hits only: skips HTTP 401 (cache miss requiring auth) and 429 (rate limit)
-// silently without marking the waterfall as failed.
+// silently without marking the waterfall as failed. Parsed off-main directly from raw NSData.
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
 #import "Shared/Lyrics/SGSpicyBridge.h"
@@ -15,28 +15,16 @@ static NSDictionary<NSString *, NSString *> *betterHeaders(void) {
     };
 }
 
-static void parseBetterPayload(id root, SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
-    if (![root isKindOfClass:NSDictionary.class]) {
-        done(nil);
-        return;
+static SGLyricsResult *parseBetterDataOffMain(NSData *body, SGLyricsQuery *query, NSString *lang) {
+    if (!body.length) return nil;
+    NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:query.trackID ?: @""];
+    SGSpicyLyricDocument *doc = [SGSpicyLyricsParser parseJSON:body trackURI:trackURI sourceId:@"betterlyrics" sourceName:@"BetterLyrics" preferredTranslationLang:lang];
+    SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
+    if (result) {
+        SGLog(@"betterlyrics: cache hit for %@ by %@ (%lu %@ lines)", query.title, query.artist,
+              (unsigned long)result.karaokeLines.count, result.wordTimed ? @"syllable" : @"line");
     }
-    NSDictionary *dict = (NSDictionary *)root;
-    NSString *trackID = query.trackID;
-    NSString *lang = SGLyricsTranslationLanguage();
-    SGLyricsRunOffMain(^{
-        NSData *rawData = [NSJSONSerialization isValidJSONObject:dict]
-            ? [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil] : nil;
-        NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
-        SGSpicyLyricDocument *doc = rawData.length
-            ? [SGSpicyLyricsParser parseJSON:rawData trackURI:trackURI sourceId:@"betterlyrics" sourceName:@"BetterLyrics" preferredTranslationLang:lang]
-            : nil;
-        SGLyricsResult *result = SGLyricsResultFromSpicyDocument(doc);
-        if (result) {
-            SGLog(@"betterlyrics: cache hit for %@ by %@ (%lu %@ lines)", query.title, query.artist,
-                  (unsigned long)result.karaokeLines.count, result.wordTimed ? @"syllable" : @"line");
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(result); });
-    });
+    return result;
 }
 
 SGLyricsAsk SGBetterLyricsAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
@@ -53,32 +41,26 @@ SGLyricsAsk SGBetterLyricsAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsRes
 
     NSString *trackID = query.trackID;
     NSDictionary<NSString *, NSString *> *headers = betterHeaders();
+    NSString *lang = SGLyricsTranslationLanguage();
 
-    SGLyricsGetJSONForTrack(trackID, SGLyricsURL(kBetterTTMLAPI, params), headers, YES, ^(id root, NSInteger statusCode) {
-        // Keyless cache hits only: immediately skip 401/429 without hitting secondary endpoint.
-        if (statusCode == 401 || statusCode == 429) {
-            done(nil);
+    SGLyricsGetDataForTrack(trackID, SGLyricsURL(kBetterTTMLAPI, params), headers, YES, ^(NSData *body, NSInteger statusCode) {
+        // Keyless cache hits only: immediately skip 401/429 or cancelled fetches without hitting secondary endpoint.
+        if (statusCode == 401 || statusCode == 429 || statusCode == NSURLErrorCancelled) {
+            dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
             return;
         }
-        if (root) {
-            parseBetterPayload(root, query, ^(SGLyricsResult *res) {
-                if (res) { done(res); return; }
-                SGLyricsGetJSONForTrack(trackID, SGLyricsURL(kBetterLegacyAPI, params), headers, YES, ^(id fallbackRoot, NSInteger fallbackStatus) {
-                    if (fallbackStatus == 401 || fallbackStatus == 429 || !fallbackRoot) {
-                        done(nil);
-                        return;
-                    }
-                    parseBetterPayload(fallbackRoot, query, done);
-                });
-            });
+        SGLyricsResult *res = parseBetterDataOffMain(body, query, lang);
+        if (res) {
+            dispatch_async(dispatch_get_main_queue(), ^{ done(res); });
             return;
         }
-        SGLyricsGetJSONForTrack(trackID, SGLyricsURL(kBetterLegacyAPI, params), headers, YES, ^(id fallbackRoot, NSInteger fallbackStatus) {
-            if (fallbackStatus == 401 || fallbackStatus == 429 || !fallbackRoot) {
-                done(nil);
+        SGLyricsGetDataForTrack(trackID, SGLyricsURL(kBetterLegacyAPI, params), headers, YES, ^(NSData *fallbackBody, NSInteger fallbackStatus) {
+            if (fallbackStatus == 401 || fallbackStatus == 429 || !fallbackBody.length) {
+                dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
                 return;
             }
-            parseBetterPayload(fallbackRoot, query, done);
+            SGLyricsResult *fallbackRes = parseBetterDataOffMain(fallbackBody, query, lang);
+            dispatch_async(dispatch_get_main_queue(), ^{ done(fallbackRes); });
         });
     });
 };

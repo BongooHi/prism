@@ -7,8 +7,29 @@
 // Controls' strength scales every impact's intensity. A selection tick has no intensity to scale, so under
 // 100% it becomes a rigid impact, the nearest thing UIKit has to it, at about a tick's weight times the
 // strength; at 100% it stays the system's own tick.
+#import <stdatomic.h>
 #import "Core/SGCore.h"
 #import "Haptics.h"
+
+static atomic_int sg_controlsCached = -1;
+
+BOOL SGControlHapticsEnabled(void) {
+    int v = atomic_load_explicit(&sg_controlsCached, memory_order_relaxed);
+    if (v < 0) {
+        v = SGEnabled(SGKeyControlHaptics) ? 1 : 0;
+        atomic_store_explicit(&sg_controlsCached, v, memory_order_relaxed);
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
+                                                            object:nil
+                                                             queue:nil
+                                                        usingBlock:^(__unused NSNotification *note) {
+                atomic_store_explicit(&sg_controlsCached, SGEnabled(SGKeyControlHaptics) ? 1 : 0, memory_order_relaxed);
+            }];
+        });
+    }
+    return v == 1;
+}
 
 typedef struct {
     NSInteger style;      // a UIImpactFeedbackStyle, or kSelection
@@ -56,7 +77,7 @@ static UIFeedbackGenerator *generatorFor(NSInteger style) {
 }
 
 void SGPlayFeedback(SGFeedback feedback) {
-    if (!SGEnabled(SGKeyControlHaptics) || SGPowerIsThrottled()) return;
+    if (!SGControlHapticsEnabled() || SGPowerIsThrottled()) return;
     Tap tap = tapAtStrength(feedback);
     UIFeedbackGenerator *generator = generatorFor(tap.style);
     if (tap.style == kSelection) [(UISelectionFeedbackGenerator *)generator selectionChanged];
@@ -64,6 +85,6 @@ void SGPlayFeedback(SGFeedback feedback) {
 }
 
 void SGPrepareFeedback(SGFeedback feedback) {
-    if (!SGEnabled(SGKeyControlHaptics) || SGPowerIsThrottled()) return;
+    if (!SGControlHapticsEnabled() || SGPowerIsThrottled()) return;
     [generatorFor(tapAtStrength(feedback).style) prepare];
 }

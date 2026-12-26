@@ -1,12 +1,14 @@
 // Vibrations > Music Haptics: real-time 5-band Taptic Engine feedback (Bass, Kicks, Drums, Melody, Vocals)
 // ported from ytkace's multi-band DSP + CoreHaptics lifecycle and wired into Spotify's Core Audio output
-// through a lock-free SPSC ring buffer with ARM64 acquire/release barriers and a detached player thread.
+// through a shared lock-free PCM tap, ARM64 acquire/release SPSC ring buffer, and detached worker thread.
 //
-// Coexists cleanly with SpeedPitch.x and AudioEffects.x:
-//   - Chains onto AudioOutputUnitStart, AudioUnitSetProperty, and AudioComponentInstanceDispose via SGRebindImport.
-//   - Attaches a strictly read-only PostRender notify on Spotify's output AudioUnit (never mutates ioData).
-//   - Tracks both Output and Input stream formats per unit in a seqlock table and adapts to sample-rate/route changes.
-//   - Zero CPU/haptic burn when toggled OFF, paused, backgrounded, interrupted, or power-throttled.
+// Audio tap architecture (works standalone AND sideloaded inside LiveContainer):
+//   - SGRebindImport rebinds ALL non-system dyld images (including LiveContainer MH_DYLIB guest binaries)
+//     and dynamically loaded images via _dyld_register_func_for_add_image.
+//   - Receives live PCM from AudioEffects.x's proven RemoteIO PostRender notify, SpeedPitch.x's
+//     MakeConnection feed callback, AND MusicHaptics' own AudioOutputUnitStart/SetProperty fallback,
+//     deduplicated atomically by (hostTime, frames) so every render buffer is analyzed exactly once.
+//   - Zero CPU/haptic burn when OFF, paused, backgrounded, interrupted, or power-throttled.
 #import <Accelerate/Accelerate.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
@@ -36,8 +38,9 @@ static const double kParamRefreshInterval = 0.10;
 // Silence gate (mutes continuous rumble) and idle shutdown (stops CHHapticEngine completely).
 static const double kSilenceGateAfter = 0.22;
 static const double kEngineStopAfter = 3.0;
-// Retry backoff after a CHHapticEngine start failure.
-static const double kStartRetryAfter = 0.5;
+// Exponential retry backoff after CHHapticEngine init/start failure (0.5s -> 1 -> 2 -> 4 -> 8 -> 15s).
+static const double kInitialRetryBackoff = 0.5;
+static const double kMaxRetryBackoff = 15.0;
 
 enum {
     kRingSize = 256,
@@ -46,17 +49,25 @@ enum {
     kTransientPoolSize = 8,
 };
 
-#pragma mark - shared state & atomics
+typedef enum {
+    SGEngineStateIdle = 0,
+    SGEngineStateRunning = 1,
+    SGEngineStateStopped = 2,
+    SGEngineStateResetting = 3,
+    SGEngineStateBackoff = 4,
+    SGEngineStateUnsupported = 5,
+} SGEngineState;
+
+#pragma mark - shared state, atomics & live diagnostics
 
 static atomic_bool sg_enabled;
 static atomic_bool sg_active;
 static atomic_bool sg_interrupted;
 static atomic_bool sg_listening;
+static atomic_bool sg_diagVisible;
 static atomic_uint sg_generation;
 static atomic_uint_fast64_t sg_latencyBits;
 static atomic_uint_fast64_t sg_fallbackRateBits;
-static atomic_uint sg_lastFrames;
-static atomic_uint_fast64_t sg_skipped;
 
 // Live user mixing controls (written on main thread, read lock-free on player/render threads).
 static atomic_uint_fast64_t sg_masterBits;
@@ -73,8 +84,40 @@ static atomic_uint sg_head;
 static atomic_uint sg_tail;
 static dispatch_semaphore_t sg_wake;
 
-// Non-blocking guard ensuring only one render callback updates DSP state at a time.
+// Render-thread guards & cross-tap deduplication.
 static atomic_flag sg_dspBusy = ATOMIC_FLAG_INIT;
+static atomic_uint_fast64_t sg_lastObservedHostTime;
+static atomic_uint sg_lastObservedFrames;
+
+// Live diagnostic counters & snapshots (lock-free atomic writes on hot paths).
+static atomic_uint_fast64_t sg_diagFramesIn;
+static atomic_uint_fast64_t sg_diagBuffersIn;
+static atomic_uint_fast64_t sg_diagRawCallbacks;
+static atomic_uint_fast64_t sg_diagRingPushed;
+static atomic_uint_fast64_t sg_diagRingDropped;
+static atomic_uint_fast64_t sg_diagSkippedFmt;
+static atomic_uint_fast64_t sg_diagWorkerTicks;
+static atomic_uint_fast64_t sg_diagSampleRateBits;
+static atomic_uint sg_diagChannels;
+static atomic_uint sg_diagFormatBits;
+static atomic_uint sg_diagFormatFlags;
+static atomic_uint sg_diagUnitCount;
+static _Atomic(const char *) sg_diagHookTag;
+
+static atomic_uint sg_diagInputRMSBits;
+static atomic_uint sg_diagBassBits;
+static atomic_uint sg_diagKicksBits;
+static atomic_uint sg_diagDrumsBits;
+static atomic_uint sg_diagMelodyBits;
+static atomic_uint sg_diagVocalsBits;
+static atomic_uint sg_diagMixIntBits;
+static atomic_uint sg_diagMixSharpBits;
+
+static atomic_int sg_diagEngineState;
+static atomic_bool sg_diagStandaloneMode;
+static atomic_uint sg_diagRetryCount;
+static os_unfair_lock sg_diagErrLock = OS_UNFAIR_LOCK_INIT;
+static NSString *sg_diagLastError;
 
 static double sg_secondsPerTick;
 
@@ -98,8 +141,43 @@ static inline double loadDouble(atomic_uint_fast64_t *slot) {
     return value;
 }
 
+static inline void storeFloat(atomic_uint *slot, float value) {
+    uint32_t bits = 0;
+    memcpy(&bits, &value, sizeof bits);
+    atomic_store_explicit(slot, bits, memory_order_relaxed);
+}
+
+static inline float loadFloat(atomic_uint *slot) {
+    uint32_t bits = atomic_load_explicit(slot, memory_order_relaxed);
+    float value = 0;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
 static inline double hostSeconds(uint64_t ticks) {
     return ticks * sg_secondsPerTick;
+}
+
+static void recordEngineError(NSString *context, NSError *error) {
+    NSString *msg = error
+        ? [NSString stringWithFormat:@"%@: %@ (%ld) %@", context, error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""]
+        : context;
+    os_unfair_lock_lock(&sg_diagErrLock);
+    sg_diagLastError = msg;
+    os_unfair_lock_unlock(&sg_diagErrLock);
+}
+
+static void clearEngineError(void) {
+    os_unfair_lock_lock(&sg_diagErrLock);
+    sg_diagLastError = nil;
+    os_unfair_lock_unlock(&sg_diagErrLock);
+}
+
+static NSString *copyEngineError(void) {
+    os_unfair_lock_lock(&sg_diagErrLock);
+    NSString *copy = [sg_diagLastError copy];
+    os_unfair_lock_unlock(&sg_diagErrLock);
+    return copy;
 }
 
 #pragma mark - seqlock-tracked output audio units
@@ -118,6 +196,14 @@ typedef struct {
 static os_unfair_lock sg_unitLock = OS_UNFAIR_LOCK_INIT;
 static SGUnitSlot sg_units[kMaxTrackedUnits];
 static uint64_t sg_unitCounter;
+
+static void updateUnitCountLocked(void) {
+    uint32_t count = 0;
+    for (size_t i = 0; i < kMaxTrackedUnits; i++) {
+        if (sg_units[i].unit) count++;
+    }
+    atomic_store_explicit(&sg_diagUnitCount, count, memory_order_relaxed);
+}
 
 static BOOL isOutputAudioUnit(AudioUnit unit) {
     if (!unit) return NO;
@@ -167,6 +253,19 @@ static BOOL readSlotSnapshot(size_t idx, AudioStreamBasicDescription *outASBD, B
             if (hasIn) *hasIn = hi;
             return YES;
         }
+    }
+    return NO;
+}
+
+static BOOL readUnitSnapshot(AudioUnit unit, AudioStreamBasicDescription *outASBD, BOOL *hasOut,
+                             AudioStreamBasicDescription *inASBD, BOOL *hasIn) {
+    if (!unit) return NO;
+    for (size_t i = 0; i < kMaxTrackedUnits; i++) {
+        SGUnitSlot *slot = &sg_units[i];
+        uint32_t s1 = atomic_load_explicit(&slot->seq, memory_order_acquire);
+        if (s1 & 1u) continue;
+        if (slot->unit != unit) continue;
+        return readSlotSnapshot(i, outASBD, hasOut, inASBD, hasIn);
     }
     return NO;
 }
@@ -320,53 +419,126 @@ static void pushBandFrame(const SGMusicBandFrame *frame, void *context) {
     (void)context;
     unsigned head = atomic_load_explicit(&sg_head, memory_order_relaxed);
     unsigned tail = atomic_load_explicit(&sg_tail, memory_order_acquire);
-    if (head - tail >= kRingSize) return;
+    if (head - tail >= kRingSize) {
+        atomic_fetch_add_explicit(&sg_diagRingDropped, 1, memory_order_relaxed);
+        return;
+    }
     sg_ring[head & (kRingSize - 1)] = *frame;
     atomic_store_explicit(&sg_head, head + 1, memory_order_release);
+    atomic_fetch_add_explicit(&sg_diagRingPushed, 1, memory_order_relaxed);
+
+    storeFloat(&sg_diagBassBits, frame->bass);
+    storeFloat(&sg_diagKicksBits, frame->kickTransient);
+    storeFloat(&sg_diagDrumsBits, fmaxf(frame->drumBody, frame->drumTransient));
+    storeFloat(&sg_diagMelodyBits, frame->melody);
+    storeFloat(&sg_diagVocalsBits, frame->vocals);
 }
 
-static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *timestamp,
-                         UInt32 bus, UInt32 frames, AudioBufferList *data) {
-    if (!flags || (*flags & kAudioUnitRenderAction_PostRender) == 0 || bus != 0 || !data || !data->mNumberBuffers || frames == 0) {
-        return noErr;
+static void recordUsedFormat(const AudioStreamBasicDescription *asbd, const char *sourceTag) {
+    if (asbd) {
+        storeDouble(&sg_diagSampleRateBits, asbd->mSampleRate);
+        atomic_store_explicit(&sg_diagChannels, asbd->mChannelsPerFrame, memory_order_relaxed);
+        atomic_store_explicit(&sg_diagFormatBits, asbd->mBitsPerChannel, memory_order_relaxed);
+        atomic_store_explicit(&sg_diagFormatFlags, asbd->mFormatFlags, memory_order_relaxed);
     }
-    if (!atomic_load_explicit(&sg_listening, memory_order_acquire)) return noErr;
-    if ((*flags & kAudioUnitRenderAction_OutputIsSilence) != 0) return noErr;
+    if (sourceTag) {
+        atomic_store_explicit(&sg_diagHookTag, sourceTag, memory_order_relaxed);
+    }
+}
 
-    if (atomic_flag_test_and_set_explicit(&sg_dspBusy, memory_order_acquire)) return noErr;
+static void observePCMInternal(AudioUnit unit,
+                               size_t knownSlotIndex,
+                               const AudioUnitRenderActionFlags *flags,
+                               const AudioTimeStamp *timestamp,
+                               UInt32 frames,
+                               const AudioBufferList *data,
+                               const AudioStreamBasicDescription *suppliedFormat,
+                               const char *sourceTag) {
+    if (!data || !data->mNumberBuffers || frames == 0) return;
 
-    size_t slotIndex = (size_t)(uintptr_t)refCon;
+    BOOL diagOpen = atomic_load_explicit(&sg_diagVisible, memory_order_relaxed);
+    if (diagOpen) {
+        atomic_fetch_add_explicit(&sg_diagRawCallbacks, 1, memory_order_relaxed);
+        if (sourceTag && !atomic_load_explicit(&sg_diagHookTag, memory_order_relaxed)) {
+            atomic_store_explicit(&sg_diagHookTag, sourceTag, memory_order_relaxed);
+        }
+    }
+
+    if (!atomic_load_explicit(&sg_listening, memory_order_acquire)) return;
+    if (flags && (*flags & kAudioUnitRenderAction_OutputIsSilence) != 0) return;
+
+    // Deduplicate across shared taps (AudioEffects.RemoteIO, SpeedPitch.MakeConnection, MusicHaptics.RemoteIO)
+    // so each rendered audio slice is analyzed at most once.
+    uint64_t hostTime = (timestamp && (timestamp->mFlags & kAudioTimeStampHostTimeValid)) ? timestamp->mHostTime : mach_absolute_time();
+    if (timestamp && (timestamp->mFlags & kAudioTimeStampHostTimeValid)) {
+        uint64_t prevTime = atomic_load_explicit(&sg_lastObservedHostTime, memory_order_relaxed);
+        UInt32 prevFrames = atomic_load_explicit(&sg_lastObservedFrames, memory_order_relaxed);
+        if (prevTime == hostTime && prevFrames == frames) return;
+    }
+
+    if (atomic_flag_test_and_set_explicit(&sg_dspBusy, memory_order_acquire)) return;
+
+    if (timestamp && (timestamp->mFlags & kAudioTimeStampHostTimeValid)) {
+        uint64_t prevTime = atomic_load_explicit(&sg_lastObservedHostTime, memory_order_relaxed);
+        UInt32 prevFrames = atomic_load_explicit(&sg_lastObservedFrames, memory_order_relaxed);
+        if (prevTime == hostTime && prevFrames == frames) {
+            atomic_flag_clear_explicit(&sg_dspBusy, memory_order_release);
+            return;
+        }
+        atomic_store_explicit(&sg_lastObservedHostTime, hostTime, memory_order_relaxed);
+        atomic_store_explicit(&sg_lastObservedFrames, frames, memory_order_relaxed);
+    }
+
     AudioStreamBasicDescription outASBD = {0}, inASBD = {0};
     BOOL hasOut = NO, hasIn = NO;
-    readSlotSnapshot(slotIndex, &outASBD, &hasOut, &inASBD, &hasIn);
+    if (knownSlotIndex < kMaxTrackedUnits) {
+        readSlotSnapshot(knownSlotIndex, &outASBD, &hasOut, &inASBD, &hasIn);
+    } else if (unit) {
+        readUnitSnapshot(unit, &outASBD, &hasOut, &inASBD, &hasIn);
+    }
 
     double fallbackRate = loadDouble(&sg_fallbackRateBits);
     if (fallbackRate < 8000.0 || fallbackRate > 192000.0) fallbackRate = 48000.0;
 
     UInt32 cappedFrames = frames < kMonoStackFrames ? frames : kMonoStackFrames;
     float mono[kMonoStackFrames];
-    double sampleRate = fallbackRate;
+    AudioStreamBasicDescription usedFormat = {0};
     BOOL extracted = NO;
 
-    // Try Output scope format first (hardware format), then Input scope (client format), then infer from buffer layout.
-    if (hasOut && extractMonoPCM(data, 0, cappedFrames, &outASBD, mono)) {
-        sampleRate = outASBD.mSampleRate;
+    if (suppliedFormat && isReadablePCM(suppliedFormat) && extractMonoPCM(data, 0, cappedFrames, suppliedFormat, mono)) {
+        usedFormat = *suppliedFormat;
+        extracted = YES;
+    } else if (hasOut && extractMonoPCM(data, 0, cappedFrames, &outASBD, mono)) {
+        usedFormat = outASBD;
         extracted = YES;
     } else if (hasIn && extractMonoPCM(data, 0, cappedFrames, &inASBD, mono)) {
-        sampleRate = inASBD.mSampleRate;
+        usedFormat = inASBD;
         extracted = YES;
     } else {
-        AudioStreamBasicDescription inferred = inferFormatFromBuffer(data, frames, hasOut ? outASBD.mSampleRate : (hasIn ? inASBD.mSampleRate : fallbackRate));
+        double guessRate = (suppliedFormat && suppliedFormat->mSampleRate >= 8000.0) ? suppliedFormat->mSampleRate
+            : (hasOut ? outASBD.mSampleRate : (hasIn ? inASBD.mSampleRate : fallbackRate));
+        AudioStreamBasicDescription inferred = inferFormatFromBuffer(data, frames, guessRate);
         if (extractMonoPCM(data, 0, cappedFrames, &inferred, mono)) {
-            sampleRate = inferred.mSampleRate;
+            usedFormat = inferred;
             extracted = YES;
         }
     }
 
     if (!extracted) {
-        atomic_fetch_add_explicit(&sg_skipped, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&sg_diagSkippedFmt, 1, memory_order_relaxed);
         atomic_flag_clear_explicit(&sg_dspBusy, memory_order_release);
-        return noErr;
+        return;
+    }
+
+    recordUsedFormat(&usedFormat, sourceTag);
+    atomic_fetch_add_explicit(&sg_diagFramesIn, cappedFrames, memory_order_relaxed);
+    atomic_fetch_add_explicit(&sg_diagBuffersIn, 1, memory_order_relaxed);
+
+    if (diagOpen) {
+        float sumSq = 0.0f;
+        vDSP_svesq(mono, 1, &sumSq, cappedFrames);
+        float rms = sqrtf(sumSq / (float)cappedFrames);
+        storeFloat(&sg_diagInputRMSBits, rms);
     }
 
     static double analyzedRate = 0.0;
@@ -375,16 +547,13 @@ static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const 
     double cutoffHz = loadDouble(&sg_cutoffHzBits);
     if (cutoffHz < 40.0 || cutoffHz > 400.0) cutoffHz = 120.0;
 
-    if (fabs(sampleRate - analyzedRate) >= 1.0 || gen != analyzedGen) {
-        SGMusicAnalyzerReset(&sg_analyzer, sampleRate, cutoffHz, 1.0 / sg_secondsPerTick);
-        analyzedRate = sampleRate;
+    if (fabs(usedFormat.mSampleRate - analyzedRate) >= 1.0 || gen != analyzedGen) {
+        SGMusicAnalyzerReset(&sg_analyzer, usedFormat.mSampleRate, cutoffHz, 1.0 / sg_secondsPerTick);
+        analyzedRate = usedFormat.mSampleRate;
         analyzedGen = gen;
     } else {
         SGMusicAnalyzerSetBassCutoff(&sg_analyzer, cutoffHz);
     }
-
-    atomic_store_explicit(&sg_lastFrames, cappedFrames, memory_order_relaxed);
-    uint64_t hostTime = (timestamp && (timestamp->mFlags & kAudioTimeStampHostTimeValid)) ? timestamp->mHostTime : mach_absolute_time();
 
     unsigned headBefore = atomic_load_explicit(&sg_head, memory_order_relaxed);
     SGMusicAnalyzerProcess(&sg_analyzer, mono, cappedFrames, hostTime, pushBandFrame, NULL);
@@ -395,6 +564,25 @@ static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const 
     if (headAfter != headBefore && sg_wake) {
         dispatch_semaphore_signal(sg_wake);
     }
+}
+
+void SGMusicHapticsObserveAudio(AudioUnit unit,
+                                const AudioUnitRenderActionFlags *flags,
+                                const AudioTimeStamp *timestamp,
+                                UInt32 frames,
+                                const AudioBufferList *data,
+                                const AudioStreamBasicDescription *format,
+                                const char *sourceTag) {
+    observePCMInternal(unit, kMaxTrackedUnits, flags, timestamp, frames, data, format, sourceTag);
+}
+
+static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *timestamp,
+                         UInt32 bus, UInt32 frames, AudioBufferList *data) {
+    if (!flags || (*flags & kAudioUnitRenderAction_PostRender) == 0 || bus != 0 || !data || !data->mNumberBuffers || frames == 0) {
+        return noErr;
+    }
+    size_t slotIndex = (size_t)(uintptr_t)refCon;
+    observePCMInternal(NULL, slotIndex, flags, timestamp, frames, data, NULL, "MusicHaptics.RemoteIO");
     return noErr;
 }
 
@@ -439,6 +627,7 @@ static size_t findOrAllocSlotLocked(AudioUnit unit, AudioUnit *evictedUnit, size
     slot->notifyAttached = NO;
     slot->lastUsed = ++sg_unitCounter;
     atomic_store_explicit(&slot->seq, s + 2u, memory_order_release);
+    updateUnitCountLocked();
     return target;
 }
 
@@ -484,7 +673,7 @@ static void formatChanged(void *refCon, AudioUnit unit, AudioUnitPropertyID prop
     }
 }
 
-static void attachOutputUnit(AudioUnit unit) {
+static void attachOutputUnit(AudioUnit unit, BOOL forceReattach) {
     if (!isOutputAudioUnit(unit)) return;
 
     AudioStreamBasicDescription outFmt = {0}, inFmt = {0};
@@ -503,7 +692,7 @@ static void attachOutputUnit(AudioUnit unit) {
     atomic_thread_fence(memory_order_release);
     if (hasOut) { slot->outASBD = outFmt; slot->hasOutFormat = YES; }
     if (hasIn) { slot->inASBD = inFmt; slot->hasInFormat = YES; }
-    needAttach = !slot->notifyAttached;
+    needAttach = forceReattach || !slot->notifyAttached;
     if (needAttach) slot->notifyAttached = YES;
     atomic_store_explicit(&slot->seq, s + 2u, memory_order_release);
     os_unfair_lock_unlock(&sg_unitLock);
@@ -514,6 +703,8 @@ static void attachOutputUnit(AudioUnit unit) {
     }
 
     if (needAttach) {
+        // Always remove first (matches AudioEffects.x) so a re-initialized unit never loses its notify.
+        AudioUnitRemoveRenderNotify(unit, rendered, (void *)(uintptr_t)slotIdx);
         AudioUnitRemovePropertyListenerWithUserData(unit, kAudioUnitProperty_StreamFormat, formatChanged, NULL);
         AudioUnitAddPropertyListener(unit, kAudioUnitProperty_StreamFormat, formatChanged, NULL);
         OSStatus st = AudioUnitAddRenderNotify(unit, rendered, (void *)(uintptr_t)slotIdx);
@@ -550,6 +741,7 @@ static void untrackUnit(AudioUnit unit) {
             memset(&slot->outASBD, 0, sizeof(slot->outASBD));
             memset(&slot->inASBD, 0, sizeof(slot->inASBD));
             atomic_store_explicit(&slot->seq, s + 2u, memory_order_release);
+            updateUnitCountLocked();
             break;
         }
     }
@@ -561,7 +753,7 @@ static void untrackUnit(AudioUnit unit) {
 }
 
 static OSStatus startOutput(AudioUnit unit) {
-    if (unit) attachOutputUnit(unit);
+    if (unit) attachOutputUnit(unit, YES);
     return sg_startOutput(unit);
 }
 
@@ -574,7 +766,7 @@ static OSStatus hookedSetProperty(AudioUnit unit, AudioUnitPropertyID property, 
             refreshUnitFormats(unit);
         } else if ((property == kAudioUnitProperty_SetRenderCallback || property == kAudioUnitProperty_MakeConnection) &&
                    scope == kAudioUnitScope_Input && isOutputAudioUnit(unit)) {
-            attachOutputUnit(unit);
+            attachOutputUnit(unit, NO);
         }
     }
     return status;
@@ -607,8 +799,6 @@ static SGMixedHaptic mixBandsLive(const SGMusicBandFrame *b) {
     float cMelody = b->melody * melodyGain;
     float cDrum = b->drumBody * drumsGain;
 
-    // Peak-preserving harmonic blend: strongest band leads while secondary bands add fullness
-    // without flattening dynamics into constant 1.0 saturation.
     float maxBand = fmaxf(fmaxf(cBass, cVocal), fmaxf(cMelody, cDrum));
     float sumOthers = (cBass + cVocal + cMelody + cDrum) - maxBand;
     float blended = maxBand + sumOthers * 0.35f;
@@ -617,9 +807,6 @@ static SGMixedHaptic mixBandsLive(const SGMusicBandFrame *b) {
         ? clampFloat((driven / (1.0f + 0.25f * driven)) * 1.25f, 0.0f, 1.0f)
         : 0.0f;
 
-    // Energy-weighted tactile sharpness so each musical element has a distinct texture:
-    // Bass = deep warm rumble (0.15), Vocals = silky mid (0.48),
-    // Melody = bright crystalline (0.72), Drums = crisp percussive (0.90).
     float totalWeight = cBass + cVocal + cMelody + cDrum;
     float sharpness = 0.30f;
     if (totalWeight > 0.001f) {
@@ -647,26 +834,51 @@ static SGMixedHaptic mixBandsLive(const SGMusicBandFrame *b) {
         tSharp = 0.92f;
     }
 
+    storeFloat(&sg_diagMixIntBits, intensity);
+    storeFloat(&sg_diagMixSharpBits, sharpness);
     return (SGMixedHaptic){intensity, sharpness, tInt, tSharp};
 }
 
 static CHHapticEngine *sg_engine;
 static BOOL sg_engineRunning;
+static BOOL sg_engineIsStandalone;
 static atomic_bool sg_engineStopped;
 static atomic_bool sg_engineResetNeeded;
+static atomic_bool sg_resetBackoff;
 static id<CHHapticAdvancedPatternPlayer> sg_continuousPlayer;
 static BOOL sg_continuousPlaying;
 static float sg_lastSentIntensity = -1.0f;
 static float sg_lastSentSharpness = -1.0f;
 static double sg_lastParamSentAt;
 static double sg_retryAt;
-// Retain recently started transient players so ARC never cancels in-flight scheduled hits.
+static double sg_backoffSec = kInitialRetryBackoff;
+static uint32_t sg_consecutiveFailures;
 static id<CHHapticPatternPlayer> sg_transientPool[kTransientPoolSize];
 static NSUInteger sg_transientSlot;
 
 static void clearTransientPool(void) {
     for (NSUInteger i = 0; i < kTransientPoolSize; i++) sg_transientPool[i] = nil;
     sg_transientSlot = 0;
+}
+
+static void scheduleBackoff(double now, NSString *context, NSError *error) {
+    sg_consecutiveFailures++;
+    double delay = sg_backoffSec;
+    sg_retryAt = now + delay;
+    sg_backoffSec = fmin(kMaxRetryBackoff, sg_backoffSec * 2.0);
+    atomic_store_explicit(&sg_diagRetryCount, sg_consecutiveFailures, memory_order_relaxed);
+    atomic_store_explicit(&sg_diagEngineState, SGEngineStateBackoff, memory_order_relaxed);
+    recordEngineError(context, error);
+    if (sg_consecutiveFailures <= 3) {
+        SGLog(@"music haptics: %@ (backoff %.1fs): %@", context, delay, error);
+    }
+}
+
+static void resetBackoffState(void) {
+    sg_retryAt = 0.0;
+    sg_backoffSec = kInitialRetryBackoff;
+    sg_consecutiveFailures = 0;
+    atomic_store_explicit(&sg_diagRetryCount, 0, memory_order_relaxed);
 }
 
 static void stopEngine(BOOL tearDownEngine) {
@@ -684,7 +896,50 @@ static void stopEngine(BOOL tearDownEngine) {
     if (tearDownEngine) {
         sg_continuousPlayer = nil;
         sg_engine = nil;
+        sg_engineIsStandalone = NO;
+        atomic_store_explicit(&sg_diagStandaloneMode, false, memory_order_relaxed);
     }
+    if (atomic_load_explicit(&sg_diagEngineState, memory_order_relaxed) != SGEngineStateUnsupported) {
+        atomic_store_explicit(&sg_diagEngineState, SGEngineStateIdle, memory_order_relaxed);
+    }
+}
+
+static CHHapticEngine *createConfiguredEngine(BOOL preferStandalone, NSError **outError) {
+    NSError *error = nil;
+    CHHapticEngine *engine = nil;
+    BOOL usedStandalone = preferStandalone;
+    if (!preferStandalone) {
+        engine = [[CHHapticEngine alloc] initWithAudioSession:AVAudioSession.sharedInstance error:&error];
+        if (!engine) {
+            error = nil;
+            engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+            usedStandalone = YES;
+        }
+    } else {
+        engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+        usedStandalone = YES;
+    }
+    if (!engine || error) {
+        if (outError) *outError = error;
+        return nil;
+    }
+    engine.playsHapticsOnly = YES;
+    engine.autoShutdownEnabled = NO;
+    engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+        atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
+        atomic_store_explicit(&sg_diagEngineState, SGEngineStateStopped, memory_order_relaxed);
+        recordEngineError([NSString stringWithFormat:@"stoppedHandler(reason=%ld)", (long)reason], nil);
+        SGLog(@"music haptics: engine stopped (reason %ld)", (long)reason);
+    };
+    engine.resetHandler = ^{
+        atomic_store_explicit(&sg_engineResetNeeded, true, memory_order_release);
+        atomic_store_explicit(&sg_diagEngineState, SGEngineStateResetting, memory_order_relaxed);
+        recordEngineError(@"resetHandler fired", nil);
+        SGLog(@"music haptics: engine reset");
+    };
+    sg_engineIsStandalone = usedStandalone;
+    atomic_store_explicit(&sg_diagStandaloneMode, usedStandalone, memory_order_relaxed);
+    return engine;
 }
 
 static BOOL ensureEngineAndContinuousPlayer(void) {
@@ -693,9 +948,17 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
         checked = YES;
         supported = (NSClassFromString(@"CHHapticEngine") != Nil) &&
                     CHHapticEngine.capabilitiesForHardware.supportsHaptics;
-        if (!supported) SGLog(@"music haptics: device hardware does not support Core Haptics");
+        if (!supported) {
+            atomic_store_explicit(&sg_diagEngineState, SGEngineStateUnsupported, memory_order_relaxed);
+            recordEngineError(@"hardware does not support CoreHaptics", nil);
+            SGLog(@"music haptics: device hardware does not support Core Haptics");
+        }
     }
     if (!supported) return NO;
+
+    if (atomic_exchange_explicit(&sg_resetBackoff, false, memory_order_acq_rel)) {
+        resetBackoffState();
+    }
 
     if (atomic_exchange_explicit(&sg_engineResetNeeded, false, memory_order_acq_rel)) {
         stopEngine(YES);
@@ -712,40 +975,43 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
 
     NSError *error = nil;
     if (!sg_engine) {
-        CHHapticEngine *engine = [[CHHapticEngine alloc] initWithAudioSession:AVAudioSession.sharedInstance error:&error];
-        if (!engine) {
-            error = nil;
-            engine = [[CHHapticEngine alloc] initAndReturnError:&error];
-        }
-        if (!engine || error) {
-            sg_retryAt = now + kStartRetryAfter;
-            static int logged;
-            if (logged++ < 3) SGLog(@"music haptics: CHHapticEngine init failed: %@", error);
+        // After a shared-session engine failure, prefer standalone playsHapticsOnly engine so
+        // Spotify's AVAudioSession category/route transitions cannot lock out CoreHaptics.
+        BOOL preferStandalone = (sg_consecutiveFailures > 0);
+        sg_engine = createConfiguredEngine(preferStandalone, &error);
+        if (!sg_engine) {
+            scheduleBackoff(now, @"engine init", error);
             return NO;
         }
-        engine.playsHapticsOnly = YES;
-        engine.autoShutdownEnabled = NO;
-        engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
-            atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
-            SGLog(@"music haptics: engine stopped (reason %ld)", (long)reason);
-        };
-        engine.resetHandler = ^{
-            atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
-            SGLog(@"music haptics: engine reset");
-        };
-        sg_engine = engine;
     }
 
     if (!sg_engineRunning) {
         error = nil;
         if (![sg_engine startAndReturnError:&error]) {
-            sg_retryAt = now + kStartRetryAfter;
-            static int logged;
-            if (logged++ < 3) SGLog(@"music haptics: engine start failed: %@", error);
-            return NO;
+            if (!sg_engineIsStandalone) {
+                // Immediate one-shot fallback from AVAudioSession-bound engine to standalone playsHapticsOnly.
+                sg_engine = nil;
+                sg_continuousPlayer = nil;
+                NSError *fallbackErr = nil;
+                CHHapticEngine *standalone = createConfiguredEngine(YES, &fallbackErr);
+                if (standalone && [standalone startAndReturnError:&fallbackErr]) {
+                    sg_engine = standalone;
+                    sg_engineRunning = YES;
+                    resetBackoffState();
+                    clearEngineError();
+                } else {
+                    scheduleBackoff(now, @"engine start (shared+standalone)", fallbackErr ?: error);
+                    return NO;
+                }
+            } else {
+                scheduleBackoff(now, @"engine start", error);
+                return NO;
+            }
+        } else {
+            sg_engineRunning = YES;
+            resetBackoffState();
+            clearEngineError();
         }
-        sg_engineRunning = YES;
-        sg_retryAt = 0;
     }
 
     if (!sg_continuousPlayer) {
@@ -758,13 +1024,13 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
         error = nil;
         CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[hum] parameters:@[] error:&error];
         if (!pattern || error) {
-            sg_retryAt = now + kStartRetryAfter;
+            scheduleBackoff(now, @"continuous pattern", error);
             return NO;
         }
         error = nil;
         id<CHHapticAdvancedPatternPlayer> player = [sg_engine createAdvancedPlayerWithPattern:pattern error:&error];
         if (!player || error) {
-            sg_retryAt = now + kStartRetryAfter;
+            scheduleBackoff(now, @"createAdvancedPlayer", error);
             return NO;
         }
         player.loopEnabled = YES;
@@ -778,15 +1044,14 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
         if (![sg_continuousPlayer startAtTime:CHHapticTimeImmediate error:&error]) {
             sg_continuousPlaying = NO;
             sg_engineRunning = NO;
-            sg_retryAt = now + kStartRetryAfter;
-            static int logged;
-            if (logged++ < 3) SGLog(@"music haptics: continuous start failed: %@", error);
+            scheduleBackoff(now, @"continuous start", error);
             return NO;
         }
         sg_continuousPlaying = YES;
         sg_lastSentIntensity = -1.0f;
         sg_lastSentSharpness = -1.0f;
     }
+    atomic_store_explicit(&sg_diagEngineState, SGEngineStateRunning, memory_order_relaxed);
     return YES;
 }
 
@@ -826,7 +1091,7 @@ static void sendContinuous(float intensity, float sharpness, NSTimeInterval atTi
     } else {
         sg_continuousPlaying = NO;
         sg_engineRunning = NO;
-        sg_retryAt = now + kStartRetryAfter;
+        scheduleBackoff(now, @"sendParameters", error);
     }
 }
 
@@ -850,8 +1115,11 @@ static void playTransient(float intensity, float sharpness, NSTimeInterval atTim
     if ([player startAtTime:atTime error:&error]) {
         sg_transientPool[sg_transientSlot] = player;
         sg_transientSlot = (sg_transientSlot + 1) % kTransientPoolSize;
-    } else if (error && (error.code == CHHapticErrorCodeEngineNotRunning || error.code == CHHapticErrorCodeServerInterrupted)) {
-        atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
+    } else if (error) {
+        recordEngineError(@"playTransient", error);
+        if (error.code == CHHapticErrorCodeEngineNotRunning || error.code == CHHapticErrorCodeServerInterrupted) {
+            atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
+        }
     }
 }
 
@@ -862,10 +1130,12 @@ static void *playerLoop(void *unused) {
     BOOL idle = YES;
 
     for (;;) {
+        // Block forever with 0% CPU whenever idle, paused, off, or getting 0 frames.
         dispatch_time_t wait = idle
             ? DISPATCH_TIME_FOREVER
-            : dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC));
+            : dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC));
         dispatch_semaphore_wait(sg_wake, wait);
+        atomic_fetch_add_explicit(&sg_diagWorkerTicks, 1, memory_order_relaxed);
 
         @autoreleasepool {
             double now = hostSeconds(mach_absolute_time());
@@ -881,7 +1151,6 @@ static void *playerLoop(void *unused) {
             unsigned tail = atomic_load_explicit(&sg_tail, memory_order_relaxed);
 
             if (tail != head) {
-                // Coalesce queued frames to the latest continuous energies while preserving max transients.
                 SGMusicBandFrame merged = {0};
                 for (; tail != head; tail++) {
                     SGMusicBandFrame f = sg_ring[tail & (kRingSize - 1)];
@@ -897,22 +1166,35 @@ static void *playerLoop(void *unused) {
 
                 SGMixedHaptic mixed = mixBandsLive(&merged);
                 lastAudioAt = now;
-                idle = NO;
+
+                // While in failure backoff, skip CoreHaptics calls cleanly without spinning.
+                if (!sg_engineRunning && now < sg_retryAt && !atomic_load_explicit(&sg_resetBackoff, memory_order_relaxed)) {
+                    idle = YES;
+                    continue;
+                }
 
                 if (mixed.intensity <= 0.005f && mixed.transientIntensity <= 0.0f) {
                     if (sg_continuousPlaying && sg_lastSentIntensity > 0.0f) {
                         sendContinuous(0.0f, 0.0f, CHHapticTimeImmediate);
                     }
+                    idle = !sg_engineRunning;
                 } else if (ensureEngineAndContinuousPlayer()) {
+                    idle = NO;
                     NSTimeInterval at = scheduledTimeFor(merged.hostTime);
                     sendContinuous(mixed.intensity, mixed.sharpness, CHHapticTimeImmediate);
                     if (mixed.transientIntensity > 0.0f) {
                         playTransient(mixed.transientIntensity, mixed.transientSharpness, at);
                     }
+                } else {
+                    idle = YES;
                 }
                 continue;
             }
 
+            if (lastAudioAt <= 0.0) {
+                idle = YES;
+                continue;
+            }
             double elapsed = now - lastAudioAt;
             if (elapsed >= kSilenceGateAfter && sg_continuousPlaying && sg_lastSentIntensity > 0.0f) {
                 sendContinuous(0.0f, 0.0f, CHHapticTimeImmediate);
@@ -927,7 +1209,7 @@ static void *playerLoop(void *unused) {
     return NULL;
 }
 
-#pragma mark - lifecycle & live settings
+#pragma mark - lifecycle, live settings & diagnostics API
 
 static void readAudioSessionInfo(void) {
     AVAudioSession *session = AVAudioSession.sharedInstance;
@@ -948,6 +1230,19 @@ static void readSettings(void) {
     storeDouble(&sg_cutoffHzBits, SGMusicBassCutoffHz());
 }
 
+static void ensureWorkerThreadStarted(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pthread_attr_t attributes;
+        pthread_attr_init(&attributes);
+        // USER_INITIATED avoids pinning high-power P-cores while keeping <1ms wakeup latency.
+        pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INITIATED, 0);
+        pthread_t thread;
+        if (pthread_create(&thread, &attributes, playerLoop, NULL) == 0) pthread_detach(thread);
+        pthread_attr_destroy(&attributes);
+    });
+}
+
 static void updateListening(void) {
     BOOL listening = atomic_load_explicit(&sg_enabled, memory_order_acquire)
                   && atomic_load_explicit(&sg_active, memory_order_acquire)
@@ -955,23 +1250,17 @@ static void updateListening(void) {
                   && !SGAppIsBackgrounded()
                   && !SGPowerIsThrottled();
 
-    if (atomic_exchange_explicit(&sg_listening, listening, memory_order_acq_rel) == listening) return;
-
+    BOOL prev = atomic_exchange_explicit(&sg_listening, listening, memory_order_acq_rel);
     if (listening) {
-        atomic_fetch_add_explicit(&sg_generation, 1, memory_order_release);
-        readAudioSessionInfo();
-        refreshAllTrackedUnitFormats();
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            pthread_attr_t attributes;
-            pthread_attr_init(&attributes);
-            pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
-            pthread_t thread;
-            if (pthread_create(&thread, &attributes, playerLoop, NULL) == 0) pthread_detach(thread);
-            pthread_attr_destroy(&attributes);
-        });
+        ensureWorkerThreadStarted();
+        if (!prev) {
+            atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
+            atomic_fetch_add_explicit(&sg_generation, 1, memory_order_release);
+            readAudioSessionInfo();
+            refreshAllTrackedUnitFormats();
+        }
     }
-    if (sg_wake) dispatch_semaphore_signal(sg_wake);
+    if (prev != listening && sg_wake) dispatch_semaphore_signal(sg_wake);
 }
 
 void SGSetMusicHapticsEnabled(BOOL on) {
@@ -979,6 +1268,7 @@ void SGSetMusicHapticsEnabled(BOOL on) {
     atomic_store_explicit(&sg_enabled, on, memory_order_release);
     if (on) {
         readSettings();
+        atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
         if (NSThread.isMainThread) {
             BOOL activeNow = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
             atomic_store_explicit(&sg_active, activeNow, memory_order_release);
@@ -993,6 +1283,194 @@ void SGMusicHapticsSettingsChanged(void) {
     dispatch_semaphore_signal(sg_wake);
 }
 
+void SGMusicHapticsSetDiagnosticsVisible(BOOL visible) {
+    atomic_store_explicit(&sg_diagVisible, visible, memory_order_release);
+}
+
+static NSString *engineStateName(SGEngineState st) {
+    switch (st) {
+        case SGEngineStateIdle: return @"Idle";
+        case SGEngineStateRunning: return @"Running";
+        case SGEngineStateStopped: return @"Stopped";
+        case SGEngineStateResetting: return @"Resetting";
+        case SGEngineStateBackoff: return @"Backoff";
+        case SGEngineStateUnsupported: return @"Unsupported";
+    }
+    return @"Unknown";
+}
+
+static NSString *appStateName(UIApplicationState st) {
+    switch (st) {
+        case UIApplicationStateActive: return @"Active";
+        case UIApplicationStateInactive: return @"Inactive";
+        case UIApplicationStateBackground: return @"Background";
+    }
+    return @"Unknown";
+}
+
+static NSString *currentAudioRouteSummary(void) {
+    AVAudioSessionRouteDescription *route = AVAudioSession.sharedInstance.currentRoute;
+    if (!route.outputs.count) return @"none";
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:route.outputs.count];
+    for (AVAudioSessionPortDescription *out in route.outputs) {
+        [parts addObject:[NSString stringWithFormat:@"%@ (%@)", out.portName ?: @"?", out.portType ?: @"?"]];
+    }
+    return [parts componentsJoinedByString:@", "];
+}
+
+static NSString *formatDescriptionSummary(void) {
+    double sr = loadDouble(&sg_diagSampleRateBits);
+    UInt32 ch = atomic_load_explicit(&sg_diagChannels, memory_order_relaxed);
+    UInt32 bits = atomic_load_explicit(&sg_diagFormatBits, memory_order_relaxed);
+    UInt32 flags = atomic_load_explicit(&sg_diagFormatFlags, memory_order_relaxed);
+    if (sr <= 0.0 || ch == 0) return @"not seen yet";
+    BOOL isFloat = (flags & kAudioFormatFlagIsFloat) != 0;
+    BOOL split = (flags & kAudioFormatFlagIsNonInterleaved) != 0;
+    return [NSString stringWithFormat:@"%.0f Hz, %uch, %u-bit %@ %@",
+            sr, (unsigned)ch, (unsigned)bits, isFloat ? @"float" : @"int", split ? @"non-interleaved" : @"interleaved"];
+}
+
+NSString *SGMusicHapticsDiagnosticsText(void) {
+    BOOL enabled = atomic_load_explicit(&sg_enabled, memory_order_acquire);
+    BOOL active = atomic_load_explicit(&sg_active, memory_order_acquire);
+    BOOL interrupted = atomic_load_explicit(&sg_interrupted, memory_order_acquire);
+    BOOL bg = SGAppIsBackgrounded();
+    BOOL throttled = SGPowerIsThrottled();
+    BOOL listening = atomic_load_explicit(&sg_listening, memory_order_acquire);
+    NSString *appState = NSThread.isMainThread ? appStateName(UIApplication.sharedApplication.applicationState) : @"?";
+    NSString *route = currentAudioRouteSummary();
+
+    const char *hookTag = atomic_load_explicit(&sg_diagHookTag, memory_order_relaxed);
+    NSUInteger units = atomic_load_explicit(&sg_diagUnitCount, memory_order_relaxed);
+    NSString *startImg = SGRebindImageSummary("AudioOutputUnitStart");
+    NSString *propImg = SGRebindImageSummary("AudioUnitSetProperty");
+
+    uint64_t framesIn = atomic_load_explicit(&sg_diagFramesIn, memory_order_relaxed);
+    uint64_t buffersIn = atomic_load_explicit(&sg_diagBuffersIn, memory_order_relaxed);
+    uint64_t rawCb = atomic_load_explicit(&sg_diagRawCallbacks, memory_order_relaxed);
+    uint64_t pushed = atomic_load_explicit(&sg_diagRingPushed, memory_order_relaxed);
+    uint64_t dropped = atomic_load_explicit(&sg_diagRingDropped, memory_order_relaxed);
+    uint64_t skipped = atomic_load_explicit(&sg_diagSkippedFmt, memory_order_relaxed);
+    uint64_t ticks = atomic_load_explicit(&sg_diagWorkerTicks, memory_order_relaxed);
+
+    float rms = loadFloat(&sg_diagInputRMSBits);
+    NSString *dbStr = (rms > 1e-6f) ? [NSString stringWithFormat:@"%.1f dB", 20.0f * log10f(rms)] : @"-inf dB";
+
+    float bass = loadFloat(&sg_diagBassBits);
+    float kicks = loadFloat(&sg_diagKicksBits);
+    float drums = loadFloat(&sg_diagDrumsBits);
+    float melody = loadFloat(&sg_diagMelodyBits);
+    float vocals = loadFloat(&sg_diagVocalsBits);
+    float mixInt = loadFloat(&sg_diagMixIntBits);
+    float mixSharp = loadFloat(&sg_diagMixSharpBits);
+
+    SGEngineState engState = (SGEngineState)atomic_load_explicit(&sg_diagEngineState, memory_order_relaxed);
+    BOOL standalone = atomic_load_explicit(&sg_diagStandaloneMode, memory_order_relaxed);
+    uint32_t retries = atomic_load_explicit(&sg_diagRetryCount, memory_order_relaxed);
+    BOOL hwSupported = (NSClassFromString(@"CHHapticEngine") != Nil) && CHHapticEngine.capabilitiesForHardware.supportsHaptics;
+    NSString *lastErr = copyEngineError() ?: @"none";
+
+    return [NSString stringWithFormat:
+        @"1. GATES\n"
+         "  enabled: %@  |  listening: %@\n"
+         "  sg_active: %@  |  appState: %@\n"
+         "  backgrounded: %@  |  interrupted: %@\n"
+         "  throttled: %@\n"
+         "  route: %@\n\n"
+         "2. AUDIO HOOK\n"
+         "  active tap: %s\n"
+         "  Start rebind: %@\n"
+         "  SetProp rebind: %@\n"
+         "  tracked units: %lu\n"
+         "  format: %@\n\n"
+         "3. STREAM\n"
+         "  frames_in: %llu (%llu bufs, raw_cb: %llu)\n"
+         "  ring_pushed: %llu  |  ring_dropped: %llu\n"
+         "  skipped_fmt: %llu  |  worker_ticks: %llu\n"
+         "  input RMS: %.4f (%@)\n\n"
+         "4. ANALYZER (5-BAND)\n"
+         "  Bass:   %.2f   Kicks:  %.2f\n"
+         "  Drums:  %.2f   Melody: %.2f\n"
+         "  Vocals: %.2f\n"
+         "  Mix -> Int: %.2f  Sharp: %.2f\n\n"
+         "5. ENGINE (CoreHaptics)\n"
+         "  hardware: %@  |  state: %@\n"
+         "  mode: %@  |  retries: %u\n"
+         "  last error: %@",
+        enabled ? @"YES" : @"NO", listening ? @"YES" : @"NO",
+        active ? @"YES" : @"NO", appState,
+        bg ? @"YES" : @"NO", interrupted ? @"YES" : @"NO",
+        throttled ? @"YES" : @"NO",
+        route,
+        hookTag ?: "none",
+        startImg, propImg,
+        (unsigned long)units,
+        formatDescriptionSummary(),
+        (unsigned long long)framesIn, (unsigned long long)buffersIn, (unsigned long long)rawCb,
+        (unsigned long long)pushed, (unsigned long long)dropped,
+        (unsigned long long)skipped, (unsigned long long)ticks,
+        rms, dbStr,
+        bass, kicks,
+        drums, melody,
+        vocals,
+        mixInt, mixSharp,
+        hwSupported ? @"supported" : @"unsupported", engineStateName(engState),
+        standalone ? @"Standalone" : @"SharedAudioSession", retries,
+        lastErr];
+}
+
+BOOL SGMusicHapticsFireTestPulse(NSString * __autoreleasing *errorOut) {
+    if (NSClassFromString(@"CHHapticEngine") == Nil || !CHHapticEngine.capabilitiesForHardware.supportsHaptics) {
+        if (errorOut) *errorOut = @"Hardware reports supportsHaptics = NO";
+        return NO;
+    }
+    // Also clear any live engine backoff so playback immediately retries afterward.
+    atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
+    if (sg_wake) dispatch_semaphore_signal(sg_wake);
+
+    static CHHapticEngine *testEngine;
+    static id<CHHapticPatternPlayer> testPlayer;
+    NSError *error = nil;
+    if (!testEngine) {
+        testEngine = [[CHHapticEngine alloc] initAndReturnError:&error];
+        if (!testEngine || error) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"init failed: %@ (%ld) %@",
+                                       error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
+            testEngine = nil;
+            return NO;
+        }
+        testEngine.playsHapticsOnly = YES;
+        testEngine.autoShutdownEnabled = YES;
+    }
+    if (![testEngine startAndReturnError:&error]) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"start failed: %@ (%ld) %@",
+                                   error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
+        testEngine = nil;
+        return NO;
+    }
+    CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:0.95f];
+    CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.65f];
+    CHHapticEvent *tap = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
+                                                       parameters:@[pInt, pSharp]
+                                                     relativeTime:0.0];
+    CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[tap] parameters:@[] error:&error];
+    if (!pattern || error) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"pattern failed: %@", error.localizedDescription ?: @"?"];
+        return NO;
+    }
+    testPlayer = [testEngine createPlayerWithPattern:pattern error:&error];
+    if (!testPlayer || error) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"createPlayer failed: %@", error.localizedDescription ?: @"?"];
+        return NO;
+    }
+    if (![testPlayer startAtTime:CHHapticTimeImmediate error:&error]) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"startAtTime failed: %@ (%ld) %@",
+                                   error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
+        return NO;
+    }
+    return YES;
+}
+
 %ctor {
     SGMigrateKey(SGKeyMusicHapticsWas, SGKeyMusicHaptics);
     SGMigrateKey(SGKeyMusicStrengthWas, SGKeyMusicStrength);
@@ -1003,9 +1481,16 @@ void SGMusicHapticsSettingsChanged(void) {
     sg_secondsPerTick = (double)timebase.numer / (double)timebase.denom / 1e9;
     storeDouble(&sg_fallbackRateBits, 48000.0);
 
-    if (!SGRebindImport("AudioOutputUnitStart", startOutput, (void **)&sg_startOutput) || !sg_startOutput) {
-        SGLog(@"music haptics: Spotify does not import AudioOutputUnitStart, Music Haptics is inactive");
-        return;
+    // Always initialize semaphore, settings, and observers even if symbols are armed dynamically
+    // (required for LiveContainer where Spotify's MH_DYLIB may load after tweak %ctor).
+    sg_wake = dispatch_semaphore_create(0);
+    readSettings();
+    readAudioSessionInfo();
+    atomic_store_explicit(&sg_enabled, SGFlag(SGKeyMusicHaptics, NO), memory_order_release);
+
+    if (!SGRebindImport("AudioOutputUnitStart", startOutput, (void **)&sg_startOutput)) {
+        sg_startOutput = NULL;
+        SGLog(@"music haptics: AudioOutputUnitStart rebind unavailable; relying on shared PCM taps");
     }
     if (!SGRebindImport("AudioUnitSetProperty", hookedSetProperty, (void **)&sg_setProperty)) {
         sg_setProperty = NULL;
@@ -1013,11 +1498,6 @@ void SGMusicHapticsSettingsChanged(void) {
     if (!SGRebindImport("AudioComponentInstanceDispose", hookedDisposeUnit, (void **)&sg_disposeUnit)) {
         sg_disposeUnit = NULL;
     }
-
-    sg_wake = dispatch_semaphore_create(0);
-    readSettings();
-    readAudioSessionInfo();
-    atomic_store_explicit(&sg_enabled, SGFlag(SGKeyMusicHaptics, NO), memory_order_release);
 
     dispatch_async(dispatch_get_main_queue(), ^{
         BOOL isActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
@@ -1029,11 +1509,13 @@ void SGMusicHapticsSettingsChanged(void) {
     [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         atomic_store_explicit(&sg_active, true, memory_order_release);
         atomic_store_explicit(&sg_interrupted, false, memory_order_release);
+        atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
         updateListening();
     }];
     [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         atomic_store_explicit(&sg_active, true, memory_order_release);
         atomic_store_explicit(&sg_interrupted, false, memory_order_release);
+        atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
         updateListening();
     }];
     [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
@@ -1056,11 +1538,13 @@ void SGMusicHapticsSettingsChanged(void) {
         } else if (type == AVAudioSessionInterruptionTypeEnded) {
             atomic_store_explicit(&sg_interrupted, false, memory_order_release);
             atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
+            atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
         }
         updateListening();
     }];
     [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         atomic_store_explicit(&sg_engineResetNeeded, true, memory_order_release);
+        atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
         atomic_fetch_add_explicit(&sg_generation, 1, memory_order_release);
         readAudioSessionInfo();
         refreshAllTrackedUnitFormats();
@@ -1069,6 +1553,7 @@ void SGMusicHapticsSettingsChanged(void) {
     [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         readAudioSessionInfo();
         refreshAllTrackedUnitFormats();
+        atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
         atomic_fetch_add_explicit(&sg_generation, 1, memory_order_release);
     }];
 }

@@ -427,11 +427,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _textWrap.center = CGPointMake(tx + tw / 2.0, b.size.height / 2.0);
     if (!CGRectEqualToRect(_textFadeMask.frame, _textWrap.bounds)) {
         [CATransaction begin];
-        if (UIView.inheritedAnimationDuration > 0.0) {
-            [CATransaction setAnimationDuration:UIView.inheritedAnimationDuration];
-        } else {
-            [CATransaction setDisableActions:YES];
-        }
+        [CATransaction setDisableActions:YES];
         _textFadeMask.frame = _textWrap.bounds;
         [CATransaction commit];
     }
@@ -506,8 +502,8 @@ void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
         return;
     }
     [sg_barCollapseAnim stopAnimation:YES];
-    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.92 initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.50 timingParameters:timing];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.42 timingParameters:timing];
     [anim addAnimations:^{
         if (!CGAffineTransformIsIdentity(mini.transform)) mini.transform = CGAffineTransformIdentity;
         mini.compact = collapsed;
