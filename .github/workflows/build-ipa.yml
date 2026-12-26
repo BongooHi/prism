@@ -17,9 +17,9 @@ on:
         options: [artifacts, filebin, both]
       runner:
         description: "macOS runner label"
-        default: macos-15
+        default: macos-26
         type: choice
-        options: [macos-15, macos-15-intel]
+        options: [macos-26, macos-latest, macos-15, macos-15-intel]
 
 env:
   THEOS: ${{ github.workspace }}/theos
@@ -29,7 +29,7 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     steps:
       - uses: actions/checkout@v5
 
