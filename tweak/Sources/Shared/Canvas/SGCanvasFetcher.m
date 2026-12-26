@@ -89,12 +89,7 @@ static UIColor *colorFromHex6(NSString *hex) {
 }
 
 static NSString *storefrontCode(void) {
-    NSString *code = nil;
-    if (@available(iOS 16.0, *)) {
-        code = NSLocale.currentLocale.region.identifier;
-    } else {
-        code = [NSLocale.currentLocale objectForKey:NSLocaleCountryCode];
-    }
+    NSString *code = [NSLocale.currentLocale objectForKey:NSLocaleCountryCode];
     if ([code isKindOfClass:NSString.class] && code.length == 2) {
         return code.lowercaseString;
     }
@@ -335,7 +330,8 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
                                                     object:nil
                                                      queue:nil
                                                 usingBlock:^(__unused NSNotification *n) {
-        [weakSelf->_memCache removeAllObjects];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf) [strongSelf->_memCache removeAllObjects];
     }];
     return self;
 }
@@ -439,26 +435,20 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
             [self fetchSpotifyForTrackURI:trackURI trackID:trackID metadata:meta gen:gen completion:doneSpotify];
         };
 
-        switch (priority) {
-            case SGCanvasPriorityAppleOnly:
+        if (priority == SGCanvasPriorityAppleOnly) {
+            runApple(deliver);
+        } else if (priority == SGCanvasPrioritySpotifyOnly) {
+            runSpotify(deliver);
+        } else if (priority == SGCanvasPrioritySpotifyFirst) {
+            runSpotify(^(SGCanvasAsset *sp) {
+                if (sp) { deliver(sp); return; }
                 runApple(deliver);
-                break;
-            case SGCanvasPrioritySpotifyOnly:
+            });
+        } else {
+            runApple(^(SGCanvasAsset *am) {
+                if (am) { deliver(am); return; }
                 runSpotify(deliver);
-                break;
-            case SGCanvasPrioritySpotifyFirst:
-                runSpotify(^(SGCanvasAsset *sp) {
-                    if (sp) { deliver(sp); return; }
-                    runApple(deliver);
-                });
-                break;
-            case SGCanvasPriorityAppleFirst:
-            default:
-                runApple(^(SGCanvasAsset *am) {
-                    if (am) { deliver(am); return; }
-                    runSpotify(deliver);
-                });
-                break;
+            });
         }
     });
 }

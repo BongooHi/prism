@@ -5,8 +5,10 @@
 #import "Core/SGCore.h"
 #import "SGCanvasCoverMatcher.h"
 
-static const NSUInteger kGridSide = 16;
-static const NSUInteger kGridPixels = 16 * 16;
+enum {
+    kGridSide = 16,
+    kGridPixels = 16 * 16,
+};
 static const NSTimeInterval kMatchCacheTTL = 14.0 * 24.0 * 3600.0;
 
 // Sensible dual-gated thresholds: require both structural correlation AND spatial color agreement
