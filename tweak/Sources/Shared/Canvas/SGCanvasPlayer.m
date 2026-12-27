@@ -759,9 +759,24 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     [self observeCurrentItem:item];
 }
 
+static UIWindow *canvasActiveKeyWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *w in ws.windows) {
+            if (w.isKeyWindow && w.windowLevel == UIWindowLevelNormal) return w;
+        }
+        for (UIWindow *w in ws.windows) {
+            if (!w.hidden && w.windowLevel == UIWindowLevelNormal) return w;
+        }
+    }
+    return nil;
+}
+
 static BOOL isSettingsScreenTopmost(void) {
     if (SGModSettingsPageIsVisible()) return YES;
-    UIWindow *win = SGKeyWindow();
+    UIWindow *win = canvasActiveKeyWindow();
     UIViewController *vc = win.rootViewController;
     for (int depth = 0; depth < 12 && vc; depth++) {
         if (vc.presentedViewController) {
