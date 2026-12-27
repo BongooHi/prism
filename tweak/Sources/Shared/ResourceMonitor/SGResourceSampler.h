@@ -6,9 +6,18 @@ extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 @interface SGThreadSample : NSObject
 @property (nonatomic) uint64_t threadID;
 @property (nonatomic, copy) NSString *name;
-@property (nonatomic, copy) NSString *category;
+@property (nonatomic, copy) NSString *subsystem;
+@property (nonatomic, copy) NSString *detail; // nearest symbol or GCD queue label
 @property (nonatomic) double cpuPercent;
 @property (nonatomic) BOOL isMainThread;
+@end
+
+@interface SGSubsystemCPUSample : NSObject
+@property (nonatomic, copy) NSString *subsystem;
+@property (nonatomic, copy) NSString *topDetail;
+@property (nonatomic) double rawCPUPercent;
+@property (nonatomic) double smoothedCPUPercent;
+@property (nonatomic) NSUInteger threadCount;
 @end
 
 @interface SGResourceSnapshot : NSObject
@@ -22,9 +31,14 @@ extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 @property (nonatomic) double lyricsCPUPercent;
 
 @property (nonatomic) double physFootprintMB;
+@property (nonatomic) unsigned long long cacheRAMBytes;
+@property (nonatomic) unsigned long long mediaCacheRAMBytes;
 @property (nonatomic) double cacheRAMMB;
 @property (nonatomic) double mediaCacheRAMMB;
+
 @property (nonatomic) NSProcessInfoThermalState thermalState;
+@property (nonatomic) NSInteger thermalPressureLevel; // Darwin com.apple.system.thermalpressurelevel (0..4, or -1 if unavailable)
+@property (nonatomic) double temperatureCelsius;      // Real IOKit sensor °C if accessible, < 0 when sandbox-blocked
 @property (nonatomic) BOOL powerThrottled;
 @property (nonatomic) double fps; // < 0 when FPS sampling is inactive
 
@@ -35,9 +49,12 @@ extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 @property (nonatomic) SGSubsystemTelemetry subsystem;
 
 @property (nonatomic) NSUInteger threadCount;
+@property (nonatomic, copy) NSArray<SGSubsystemCPUSample *> *topSubsystems;
 @property (nonatomic, copy) NSArray<SGThreadSample *> *topThreads;
 
 - (NSString *)thermalStateLabel;
+- (NSString *)thermalSummary;
+- (NSString *)thermalShortBadge;
 - (NSString *)formattedReport;
 @end
 

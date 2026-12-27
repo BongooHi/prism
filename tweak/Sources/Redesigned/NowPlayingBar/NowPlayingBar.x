@@ -86,11 +86,22 @@ static void triggerSpotifyBarOpen(UIView *root) {
 - (void)syncFromState:(SPTPlayerState *)state;
 @end
 
+static NSDictionary *miniBarNoActions(void) {
+    static NSDictionary *none;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNull *off = NSNull.null;
+        none = @{@"bounds": off, @"position": off, @"frame": off, @"colors": off, @"locations": off, @"opacity": off};
+    });
+    return none;
+}
+
 @implementation SGRAppleMiniBar {
     UIVisualEffectView *_glassView;
     UIImageView *_artworkView;
     AVPlayerLayer *_miniCanvasLayer;
     UIView *_textWrap;
+    UIView *_textInner;
     CAGradientLayer *_textFadeMask;
     UILabel *_titleLabel;
     UILabel *_artistLabel;
@@ -100,7 +111,6 @@ static void triggerSpotifyBarOpen(UIView *root) {
     UIPanGestureRecognizer *_swipePan;
     NSString *_lastTrackURI;
     NSInteger _lastPausedState;
-    NSInteger _lastCompactState;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -145,29 +155,38 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
     _textWrap = [UIView new];
     _textWrap.userInteractionEnabled = NO;
+    _textWrap.clipsToBounds = YES;
     _textFadeMask = [CAGradientLayer layer];
+    _textFadeMask.actions = miniBarNoActions();
     _textFadeMask.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor];
     _textFadeMask.startPoint = CGPointMake(0, 0.5);
     _textFadeMask.endPoint = CGPointMake(1, 0.5);
-    _textFadeMask.locations = @[@0.0, @0.88, @1.0];
+    _textFadeMask.locations = @[@0.0, @0.86, @1.0];
     _textWrap.layer.mask = _textFadeMask;
     [_glassView.contentView addSubview:_textWrap];
+
+    _textInner = [UIView new];
+    _textInner.userInteractionEnabled = NO;
+    _textInner.backgroundColor = UIColor.clearColor;
+    [_textWrap addSubview:_textInner];
 
     _titleLabel = [UILabel new];
     _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     _titleLabel.textColor = UIColor.whiteColor;
     _titleLabel.lineBreakMode = NSLineBreakByClipping;
-    [_textWrap addSubview:_titleLabel];
+    [_textInner addSubview:_titleLabel];
 
     _artistLabel = [UILabel new];
     _artistLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
     _artistLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.68];
     _artistLabel.lineBreakMode = NSLineBreakByClipping;
-    [_textWrap addSubview:_artistLabel];
+    [_textInner addSubview:_artistLabel];
 
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightBold];
+    // Constant 17pt glyph configuration across compact & expanded so buttons never blur/rescale mid-morph.
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold];
     _playButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _playButton.tintColor = UIColor.whiteColor;
+    _playButton.imageView.contentMode = UIViewContentModeCenter;
     _playButton.accessibilityLabel = @"Play or Pause";
     [_playButton setImage:[UIImage systemImageNamed:@"play.fill" withConfiguration:cfg] forState:UIControlStateNormal];
     [_playButton addTarget:self action:@selector(tapPlayPause) forControlEvents:UIControlEventTouchUpInside];
@@ -175,6 +194,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
     _nextButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _nextButton.tintColor = UIColor.whiteColor;
+    _nextButton.imageView.contentMode = UIViewContentModeCenter;
     _nextButton.accessibilityLabel = @"Next track";
     [_nextButton setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:cfg] forState:UIControlStateNormal];
     [_nextButton addTarget:self action:@selector(tapNext) forControlEvents:UIControlEventTouchUpInside];
@@ -287,11 +307,9 @@ static void triggerSpotifyBarOpen(UIView *root) {
         if (texts.count > 1) _artistLabel.text = texts[1];
     }
     NSInteger pausedState = state.isPaused ? 1 : 0;
-    NSInteger compactState = _compact ? 1 : 0;
-    if (_lastPausedState != pausedState + 1 || _lastCompactState != compactState + 1) {
+    if (_lastPausedState != pausedState + 1) {
         _lastPausedState = pausedState + 1;
-        _lastCompactState = compactState + 1;
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:_compact ? 16 : 18 weight:UIImageSymbolWeightBold];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold];
         [_playButton setImage:[UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:cfg]
                      forState:UIControlStateNormal];
         [_nextButton setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:cfg]
@@ -356,22 +374,22 @@ static void triggerSpotifyBarOpen(UIView *root) {
             if (!strong) return;
             CGAffineTransform outTx = CGAffineTransformMakeTranslation(dir * slide, 0);
             strong->_artworkView.transform = outTx;
-            strong->_textWrap.transform = outTx;
+            strong->_textInner.transform = outTx;
             strong->_artworkView.alpha = 0.0;
-            strong->_textWrap.alpha = 0.0;
+            strong->_textInner.alpha = 0.0;
         } completion:^(__unused BOOL finished) {
             __strong typeof(weakSelf) strong = weakSelf;
             if (!strong) return;
             CGAffineTransform inTx = CGAffineTransformMakeTranslation(-dir * slide, 0);
             strong->_artworkView.transform = inTx;
-            strong->_textWrap.transform = inTx;
+            strong->_textInner.transform = inTx;
             [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
                 __strong typeof(weakSelf) inner = weakSelf;
                 if (!inner) return;
                 inner->_artworkView.transform = CGAffineTransformIdentity;
-                inner->_textWrap.transform = CGAffineTransformIdentity;
+                inner->_textInner.transform = CGAffineTransformIdentity;
                 inner->_artworkView.alpha = 1.0;
-                inner->_textWrap.alpha = 1.0;
+                inner->_textInner.alpha = 1.0;
             } completion:nil];
         }];
         return;
@@ -380,9 +398,9 @@ static void triggerSpotifyBarOpen(UIView *root) {
         __strong typeof(weakSelf) strong = weakSelf;
         if (!strong) return;
         strong->_artworkView.transform = CGAffineTransformIdentity;
-        strong->_textWrap.transform = CGAffineTransformIdentity;
+        strong->_textInner.transform = CGAffineTransformIdentity;
         strong->_artworkView.alpha = 1.0;
-        strong->_textWrap.alpha = 1.0;
+        strong->_textInner.alpha = 1.0;
     } completion:nil];
 }
 
@@ -397,9 +415,9 @@ static void triggerSpotifyBarOpen(UIView *root) {
         CGFloat fade = 1.0 - MIN(0.45, fabs(dx) / (maxShift * 1.6));
         CGAffineTransform tx = CGAffineTransformMakeTranslation(dx, 0);
         _artworkView.transform = tx;
-        _textWrap.transform = tx;
+        _textInner.transform = tx;
         _artworkView.alpha = fade;
-        _textWrap.alpha = fade;
+        _textInner.alpha = fade;
         return;
     }
 
@@ -436,8 +454,10 @@ static void triggerSpotifyBarOpen(UIView *root) {
         _glassView.frame = b;
     }
 
-    CGFloat artSide = _compact ? 32.0 : 38.0;
-    CGFloat artX = _compact ? 8.0 : 7.0;
+    // Keep content comfortably inset from the curved Liquid Glass lens rim, and keep button
+    // bounds constant across compact/expanded so glyphs never reshape or blur mid-spring.
+    CGFloat artSide = _compact ? 32.0 : 36.0;
+    CGFloat artX = _compact ? 9.0 : 8.0;
     CGFloat artMidY = round((b.size.height - artSide) / 2.0) + artSide / 2.0;
     _artworkView.bounds = CGRectMake(0, 0, artSide, artSide);
     _artworkView.center = CGPointMake(artX + artSide / 2.0, artMidY);
@@ -448,22 +468,38 @@ static void triggerSpotifyBarOpen(UIView *root) {
     SGCanvasLayoutSquareLayer(_miniCanvasLayer, _artworkView, artRadius);
     [self syncMiniBarCanvas];
 
-    CGFloat btnW = _compact ? 30.0 : 34.0;
-    CGFloat btnH = _compact ? 44.0 : 40.0;
-    CGFloat rightPad = _compact ? 8.0 : 14.0;
-    CGFloat btnGap = _compact ? 2.0 : 2.0;
-    _nextButton.frame = CGRectMake(b.size.width - rightPad - btnW, round((b.size.height - btnH) / 2.0), btnW, btnH);
-    _playButton.frame = CGRectMake(CGRectGetMinX(_nextButton.frame) - btnGap - btnW, round((b.size.height - btnH) / 2.0), btnW, btnH);
+    static const CGFloat kBtnW = 32.0;
+    static const CGFloat kBtnH = 40.0;
+    CGFloat rightPad = _compact ? 10.0 : 14.0;
+    CGFloat btnGap = 2.0;
+    CGFloat midY = b.size.height / 2.0;
+    CGRect btnBounds = CGRectMake(0, 0, kBtnW, kBtnH);
+    if (!CGRectEqualToRect(_nextButton.bounds, btnBounds)) _nextButton.bounds = btnBounds;
+    if (!CGRectEqualToRect(_playButton.bounds, btnBounds)) _playButton.bounds = btnBounds;
+    _nextButton.center = CGPointMake(b.size.width - rightPad - kBtnW / 2.0, midY);
+    _playButton.center = CGPointMake(b.size.width - rightPad - kBtnW - btnGap - kBtnW / 2.0, midY);
 
     CGFloat tx = artX + artSide + (_compact ? 8.0 : 11.0);
-    CGFloat tw = MAX(20.0, CGRectGetMinX(_playButton.frame) - tx - 6.0);
+    CGFloat playLeft = b.size.width - rightPad - kBtnW * 2.0 - btnGap;
+    CGFloat tw = MAX(20.0, playLeft - tx - 6.0);
     _textWrap.bounds = CGRectMake(0, 0, tw, b.size.height);
-    _textWrap.center = CGPointMake(tx + tw / 2.0, b.size.height / 2.0);
-    if (!CGRectEqualToRect(_textFadeMask.frame, _textWrap.bounds)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _textFadeMask.frame = _textWrap.bounds;
-        [CATransaction commit];
+    _textWrap.center = CGPointMake(tx + tw / 2.0, midY);
+    _textInner.bounds = _textWrap.bounds;
+    _textInner.center = CGPointMake(tw / 2.0, midY);
+
+    // During spring morph, avoid snapping _textFadeMask out of sync with animating _textWrap.bounds;
+    // update cleanly once resting or outside animated layout.
+    BOOL inAnim = (UIView.inheritedAnimationDuration > 0.0);
+    if (!inAnim) {
+        if (_textWrap.layer.mask != _textFadeMask) _textWrap.layer.mask = _textFadeMask;
+        if (!CGRectEqualToRect(_textFadeMask.frame, _textWrap.bounds)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _textFadeMask.frame = _textWrap.bounds;
+            [CATransaction commit];
+        }
+    } else if (_textWrap.layer.mask != nil) {
+        _textWrap.layer.mask = nil;
     }
 
     if (_compact) {
@@ -519,6 +555,7 @@ void SGRNowPlayingBarFinishCoordinatedState(BOOL collapsed) {
     mini.compact = collapsed;
     mini.frame = target;
     [mini syncFromState:SGPlayerState()];
+    [mini setNeedsLayout];
     [mini layoutIfNeeded];
 }
 

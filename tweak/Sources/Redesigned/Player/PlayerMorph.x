@@ -24,6 +24,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
+#import "Shared/Canvas/Canvas.h"
 #import "Player.h"
 
 @interface SPTBarOverlayPresentationTransition : NSObject
@@ -119,7 +120,12 @@ static CGFloat screenRadius(void) {
 
     if (bar.superview == container) [container bringSubviewToFront:bar];
 
-    UIImage *artwork = SGRNowPlayingArtwork(NULL, NULL);
+    BOOL canvasReady = [[SGCanvasManager shared] hasCachedReadyCanvasForCurrentTrack];
+    if (canvasReady) {
+        SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
+        [[SGCanvasManager shared] prepareNowPlayingSurfaceForPresentation];
+    }
+    UIImage *artwork = canvasReady ? nil : SGRNowPlayingArtwork(NULL, NULL);
     if (artwork && !CGRectIsNull(_barArtwork)) {
         _cover = [[UIImageView alloc] initWithImage:artwork];
         _cover.userInteractionEnabled = NO;

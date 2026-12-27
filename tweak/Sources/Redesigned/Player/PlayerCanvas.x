@@ -109,6 +109,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     CGFloat _coverBottomLuma;
     NSString *_lumaTrackURI;
     NSString *_readyTrackURI;
+    NSUInteger _reopenFallbackGen;
     BOOL _showingVideo;
     BOOL _showingBlurredLyrics;
 }
@@ -120,6 +121,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     self.accessibilityElementsHidden = YES;
     self.clipsToBounds = NO;
     self.alpha = 0.0;
+    self.hidden = YES;
     // Keep zPosition at 0 so view-tree order inside NPVBackgroundViewController's background plane
     // strictly places Canvas above SGRArtworkField and strictly behind all foreground player UI.
     self.layer.zPosition = 0.0;
@@ -251,11 +253,11 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     // Normalized brightness boost in [0, 1] starting above dark threshold (0.18).
     CGFloat boost = MIN(1.0, MAX(0.0, (botLuma - 0.16) / 0.54));
 
-    CGFloat a1 = 0.08 + 0.14 * boost;  // gentle entry over lower edge of canvas
-    CGFloat a2 = 0.28 + 0.24 * boost;  // title/artist zone
-    CGFloat a3 = 0.44 + 0.24 * boost;  // scrubber + audio badge zone
-    CGFloat a4 = 0.56 + 0.22 * boost;  // transport controls zone
-    CGFloat a5 = 0.64 + 0.20 * boost;  // footer & bottom safe area (lets live canvas hues glow through!)
+    CGFloat a1 = 0.16 + 0.18 * boost;  // smooth ramp starting well above title/star/...
+    CGFloat a2 = 0.42 + 0.24 * boost;  // song title, artist, star & ... row (high contrast)
+    CGFloat a3 = 0.56 + 0.22 * boost;  // scrubber + audio badge zone
+    CGFloat a4 = 0.64 + 0.20 * boost;  // transport controls zone
+    CGFloat a5 = 0.70 + 0.18 * boost;  // footer & bottom safe area (lets live canvas hues glow through!)
 
     UIColor *deep = [UIColor colorWithRed:0.02 green:0.02 blue:0.03 alpha:1.0];
     _lowerGradient.colors = @[
@@ -266,7 +268,9 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
         (id)[deep colorWithAlphaComponent:a4].CGColor,
         (id)[deep colorWithAlphaComponent:a5].CGColor,
     ];
-    _lowerGradient.locations = @[@0.00, @0.14, @0.32, @0.50, @0.72, @1.00];
+    if (!_lowerGradient.locations.count) {
+        _lowerGradient.locations = @[@0.00, @0.14, @0.28, @0.45, @0.64, @1.00];
+    }
 
     CGFloat topBoost = MIN(1.0, MAX(0.0, (topLuma - 0.20) / 0.55));
     _topScrim.colors = @[
@@ -313,22 +317,29 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     CGFloat screenH = self.window ? self.window.bounds.size.height : b.size.height;
     if (w < 100 || screenH < 200) return;
 
-    // Upper primary video spans 0 .. 62% of screen height (unobstructed sharp upper ~50% canvas).
+    // Upper primary video spans 0 .. 55% of screen height (unobstructed sharp upper canvas).
     // Mirror layer sits flush at y = videoH and flips + stretches the bottom edge seamlessly down
-    // through the entire lower controls area + overscroll bleed (zero seam, zero black gap).
-    CGFloat videoH = round(screenH * 0.62);
+    // through the entire lower controls area + overscroll bleed.
+    // Crucially, all blur/scrim gradient locations are normalized against screenH (NOT totalH
+    // including kBottomBleed) so full blur + contrast density arrives well ABOVE the song title,
+    // artist name, star, and ... row (~56-62% of screen height) and completely melts the mirror seam.
+    CGFloat videoH = round(screenH * 0.55);
     CGFloat totalH = MAX(b.size.height, screenH) + kBottomBleed;
     CGFloat mirrorH = MAX(1.0, totalH - videoH);
-    CGFloat stretchY = MAX(1.28, mirrorH / MAX(1.0, videoH));
+    CGFloat stretchY = MAX(1.30, mirrorH / MAX(1.0, videoH));
 
-    CGFloat softBlurTop = round(screenH * 0.40);
-    CGFloat strongBlurTop = round(screenH * 0.44);
-    CGFloat gradTop = round(screenH * 0.39);
+    CGFloat softBlurTop = round(screenH * 0.33);
+    CGFloat strongBlurTop = round(screenH * 0.37);
+    CGFloat gradTop = round(screenH * 0.34);
+
+    CGFloat softH = MAX(1.0, totalH - softBlurTop);
+    CGFloat strongH = MAX(1.0, totalH - strongBlurTop);
+    CGFloat gradH = MAX(1.0, totalH - gradTop);
 
     _videoHost.frame = CGRectMake(0, 0, w, videoH);
     _mirrorHost.frame = CGRectMake(0, videoH, w, mirrorH);
-    _lowerBlurSoft.frame = CGRectMake(0, softBlurTop, w, totalH - softBlurTop);
-    _lowerBlurStrong.frame = CGRectMake(0, strongBlurTop, w, totalH - strongBlurTop);
+    _lowerBlurSoft.frame = CGRectMake(0, softBlurTop, w, softH);
+    _lowerBlurStrong.frame = CGRectMake(0, strongBlurTop, w, strongH);
     _lyricsFullBlur.frame = CGRectMake(0, 0, w, totalH);
     _lyricsFullScrim.frame = CGRectMake(0, 0, w, totalH);
 
@@ -344,8 +355,69 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _topScrim.frame = CGRectMake(0, 0, w, round(screenH * 0.14));
     _lowerBlurSoftMask.frame = _lowerBlurSoft.bounds;
     _lowerBlurStrongMask.frame = _lowerBlurStrong.bounds;
-    _lowerGradient.frame = CGRectMake(0, gradTop, w, totalH - gradTop);
+    _lowerGradient.frame = CGRectMake(0, gradTop, w, gradH);
+
+    CGFloat (^normLoc)(CGFloat, CGFloat, CGFloat) = ^CGFloat(CGFloat screenFrac, CGFloat topY, CGFloat layerH) {
+        return MIN(1.0, MAX(0.0, (screenH * screenFrac - topY) / layerH));
+    };
+    _lowerBlurSoftMask.locations = @[
+        @0.00,
+        @(normLoc(0.39, softBlurTop, softH)),
+        @(normLoc(0.45, softBlurTop, softH)),
+        @(normLoc(0.50, softBlurTop, softH)),
+        @1.00,
+    ];
+    _lowerBlurStrongMask.locations = @[
+        @0.00,
+        @(normLoc(0.43, strongBlurTop, strongH)),
+        @(normLoc(0.49, strongBlurTop, strongH)),
+        @(normLoc(0.54, strongBlurTop, strongH)),
+        @(normLoc(0.58, strongBlurTop, strongH)),
+    ];
+    _lowerGradient.locations = @[
+        @0.00,
+        @(normLoc(0.44, gradTop, gradH)),
+        @(normLoc(0.54, gradTop, gradH)),
+        @(normLoc(0.66, gradTop, gradH)),
+        @(normLoc(0.78, gradTop, gradH)),
+        @1.00,
+    ];
     [CATransaction commit];
+}
+
+- (void)prepareForSeamlessReopen {
+    SGCanvasManager *mgr = [SGCanvasManager shared];
+    if (![mgr hasCachedReadyCanvasForCurrentTrack]) return;
+    if (SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) return;
+
+    NSString *curURI = mgr.currentAsset.trackURI;
+    if (curURI.length) _readyTrackURI = [curURI copy];
+
+    if (mgr.currentAsset.bgColor) [self setBaseTintColor:mgr.currentAsset.bgColor];
+    else if (SGRPlayerField().fieldColor) [self setBaseTintColor:SGRPlayerField().fieldColor];
+
+    // Attach the shared AVPlayerLayer and hide the static cover BEFORE the first rendered frame
+    // so reopening Now Playing transitions straight into Canvas with zero static-cover flash.
+    [mgr prepareNowPlayingSurfaceForPresentation];
+    SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
+
+    _showingVideo = YES;
+    self.hidden = NO;
+    self.alpha = 1.0;
+
+    // Safety fallback: if AVPlayerLayer hasn't signaled readyForDisplay within 1.5s, restore static cover.
+    NSUInteger gen = ++_reopenFallbackGen;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRPlayerCanvasView *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_reopenFallbackGen != gen) return;
+        if (![[SGCanvasManager shared] isRoleActiveAndReady:SGCanvasSurfaceNowPlaying]) {
+            strongSelf->_showingVideo = NO;
+            strongSelf.alpha = 0.0;
+            strongSelf.hidden = YES;
+            SGRPlayerSetCoverHiddenForCanvas(NO);
+        }
+    });
 }
 
 - (void)syncActiveVisualState {
@@ -370,16 +442,25 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     NSString *curAssetURI = mgr.currentAsset.trackURI;
     if (ready && curAssetURI.length) {
         _readyTrackURI = [curAssetURI copy];
+        _reopenFallbackGen++; // ready confirmed; cancel any reopen fallback watchdog
     } else if (!mgr.hasActiveCanvasForCurrentTrack || !curAssetURI.length || ![curAssetURI isEqualToString:_readyTrackURI]) {
         _readyTrackURI = nil;
     }
 
+    // Preserve seamless cached reopen state for the brief 1-3 frames while AVPlayerLayer re-signals readyForDisplay.
+    BOOL cachedReopenPending = (!ready
+                                && _showingVideo
+                                && [mgr hasCachedReadyCanvasForCurrentTrack]
+                                && !inlineQueue
+                                && (!inlineLyrics || blurredLyricsMode)
+                                && self.window != nil);
+    BOOL effectiveReady = ready || cachedReopenPending;
+
     // Only suppress the static cover once AVPlayerLayer is actually readyForDisplay & playing
-    // (or while an inline Lyrics/Queue overlay is open over an already-shown Canvas track so
-    // transitions never flash the static card). Never leave bare Now Playing black when !ready.
-    BOOL keepStaticHidden = ready || ((inlineLyrics || inlineQueue) && [self hasShownCurrentTrack]);
+    // (or during a cached-ready reopen / inline Lyrics/Queue transition). Never leave bare Now Playing black.
+    BOOL keepStaticHidden = effectiveReady || ((inlineLyrics || inlineQueue) && [self hasShownCurrentTrack]);
     if (keepStaticHidden) {
-        if (inlineLyrics || inlineQueue || [self hasShownCurrentTrack]) {
+        if (cachedReopenPending || inlineLyrics || inlineQueue || [self hasShownCurrentTrack]) {
             SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
         } else {
             SGRPlayerSetCoverHiddenForCanvas(YES);
@@ -388,7 +469,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
         SGRPlayerSetCoverHiddenForCanvas(NO);
     }
 
-    BOOL wantBlurredLyricsOverlay = ready && blurredLyricsMode;
+    BOOL wantBlurredLyricsOverlay = effectiveReady && blurredLyricsMode;
     if (wantBlurredLyricsOverlay != _showingBlurredLyrics) {
         _showingBlurredLyrics = wantBlurredLyricsOverlay;
         void (^applyBlur)(void) = ^{
@@ -404,18 +485,24 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
         }
     }
 
-    if (ready == _showingVideo) return;
-    _showingVideo = ready;
+    if (effectiveReady == _showingVideo) return;
+    _showingVideo = effectiveReady;
+    if (effectiveReady) self.hidden = NO;
 
     void (^apply)(void) = ^{
-        self.alpha = ready ? 1.0 : 0.0;
+        self.alpha = effectiveReady ? 1.0 : 0.0;
+    };
+    void (^done)(BOOL) = ^(BOOL finished) {
+        (void)finished;
+        if (!self->_showingVideo) self.hidden = YES;
     };
     if (self.window && !SGRReduceMotion()) {
         [UIView animateWithDuration:0.32 delay:0
                             options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
-                         animations:apply completion:nil];
+                         animations:apply completion:done];
     } else {
         apply();
+        done(YES);
     }
 }
 
@@ -438,6 +525,10 @@ static SGRPlayerCanvasView *canvasViewIn(UIView *plane) {
 
 BOOL SGRPlayerCanvasSuppressesStaticCover(void) {
     if (sg_npCanvasView.showingVideo) return YES;
+    if (sg_npPlaneOnScreen && !SGRPlayerLyricsOpen() && !SGRPlayerQueueOpen()
+        && [[SGCanvasManager shared] hasCachedReadyCanvasForCurrentTrack]) {
+        return YES;
+    }
     if ((SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) && sg_npCanvasView.hasShownCurrentTrack) return YES;
     return NO;
 }
@@ -469,6 +560,7 @@ void SGRPlayerCanvasRefreshVisibility(void) {
         [plane bringSubviewToFront:cv];
         cv.frame = plane.bounds;
         [cv setBaseTintColor:SGRPlayerField().fieldColor];
+        [cv prepareForSeamlessReopen];
     }
     SGRPlayerCanvasRefreshVisibility();
 }
@@ -496,6 +588,9 @@ void SGRPlayerCanvasRefreshVisibility(void) {
     %orig;
     sg_npPlaneOnScreen = NO;
     SGRPlayerCanvasRefreshVisibility();
+    if (sg_npCanvasView && !sg_npCanvasView.showingVideo) {
+        sg_npCanvasView.hidden = YES;
+    }
 }
 %end
 

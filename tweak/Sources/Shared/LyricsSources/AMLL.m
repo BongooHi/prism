@@ -29,6 +29,15 @@ static NSDictionary<NSString *, SGAMLLIndexRecord *> *sg_bySpotifyID;
 static NSDictionary<NSString *, SGAMLLIndexRecord *> *sg_byISRC;
 static NSDictionary<NSString *, SGAMLLIndexRecord *> *sg_byTitleArtist;
 
+static dispatch_queue_t amllIndexQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.prism.lyrics.amll", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0));
+    });
+    return q;
+}
+
 static void clearAMLLIndexMemory(void) {
     os_unfair_lock_lock(&sg_amllLock);
     sg_bySpotifyID = nil;
@@ -36,6 +45,7 @@ static void clearAMLLIndexMemory(void) {
     sg_byTitleArtist = nil;
     sg_amllIndexLoaded = NO;
     os_unfair_lock_unlock(&sg_amllLock);
+    SGCacheReportExternalRAMBytes(@"amll-index", 0);
 }
 
 __attribute__((constructor)) static void sg_amllMemoryInit(void) {
@@ -69,6 +79,7 @@ static void buildAMLLIndexFromData(NSData *data) {
     NSMutableDictionary<NSString *, SGAMLLIndexRecord *> *byTA = [NSMutableDictionary dictionary];
 
     [jsonl enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
+        @autoreleasepool {
         if (!line.length || [line characterAtIndex:0] != '{') return;
         NSData *rowData = [line dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *obj = rowData ? [NSJSONSerialization JSONObjectWithData:rowData options:0 error:nil] : nil;
@@ -118,6 +129,7 @@ static void buildAMLLIndexFromData(NSData *data) {
                 }
             }
         }
+        }
     }];
 
     os_unfair_lock_lock(&sg_amllLock);
@@ -126,6 +138,8 @@ static void buildAMLLIndexFromData(NSData *data) {
     sg_byTitleArtist = [byTA copy];
     sg_amllIndexLoaded = YES;
     os_unfair_lock_unlock(&sg_amllLock);
+    unsigned long long approxBytes = (unsigned long long)(bySpotify.count + byISRC.count + byTA.count) * 96ULL;
+    SGCacheReportExternalRAMBytes(@"amll-index", approxBytes);
     SGLog(@"amll: indexed %lu spotify IDs, %lu ISRCs, %lu title/artist pairs",
           (unsigned long)bySpotify.count, (unsigned long)byISRC.count, (unsigned long)byTA.count);
 }
@@ -147,7 +161,7 @@ static void withAMLLIndex(void (^ready)(void)) {
     os_unfair_lock_unlock(&sg_amllLock);
 
     void (^consumeData)(NSData *) = ^(NSData *data) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        dispatch_async(amllIndexQueue(), ^{
             if (data.length) buildAMLLIndexFromData(data);
             os_unfair_lock_lock(&sg_amllLock);
             sg_amllIndexLoading = NO;
@@ -161,7 +175,7 @@ static void withAMLLIndex(void (^ready)(void)) {
         });
     };
 
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    dispatch_async(amllIndexQueue(), ^{
         // Read disk-only so the multi-MB JSONL never evicts smaller items from SGCache's RAM dataCache.
         NSData *cached = SGCacheReadDiskData(@"amll-index", @"raw-lyrics-index-v1", kAMLLIndexTTL);
         if (cached.length) {

@@ -215,7 +215,8 @@ static void forwardTap(UIView *item) {
 - (void)animateSelectionSpring {
     if (SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) return;
     [self.springAnimator stopAnimation:YES];
-    self.transform = CGAffineTransformMakeScale(0.975, 0.96);
+    // Uniform micro-scale only so tab icons & text never squash or blur mid-spring.
+    self.transform = CGAffineTransformMakeScale(0.985, 0.985);
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.72 initialVelocity:CGVectorMake(0, 0.6)];
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.38 timingParameters:timing];
     __weak typeof(self) weakSelf = self;
@@ -951,15 +952,16 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
             ? _cachedExpandedSlotRatios[focalSlot].doubleValue
             : (((CGFloat)focalSlot + 0.5) / (CGFloat)_leftSourceIndices.count);
     }
-    CGFloat leftIconSide = collapsed ? 22.0 : 25.0;
-    CGRect leftIconBounds = CGRectMake(0, 0, leftIconSide, leftIconSide);
-    if (!CGRectEqualToRect(_compactLeftIcon.bounds, leftIconBounds)) _compactLeftIcon.bounds = leftIconBounds;
+    // Constant 24x24 icon bounds across compact/expanded so glyphs never reshape or blur during morph.
+    static const CGFloat kTabIconSide = 24.0;
+    CGRect fixedIconBounds = CGRectMake(0, 0, kTabIconSide, kTabIconSide);
+    if (!CGRectEqualToRect(_compactLeftIcon.bounds, fixedIconBounds)) _compactLeftIcon.bounds = fixedIconBounds;
     CGPoint leftIconCenter = collapsed
         ? compactCenter
         : CGPointMake(round(expandedPill.size.width * focalRatio), expandedPill.size.height / 2.0);
     if (!CGPointEqualToPoint(_compactLeftIcon.center, leftIconCenter)) _compactLeftIcon.center = leftIconCenter;
     _compactLeftIcon.alpha = collapsed ? 1.0 : 0.0;
-    _compactLeftIcon.transform = collapsed ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.78, 0.78);
+    if (!CGAffineTransformIsIdentity(_compactLeftIcon.transform)) _compactLeftIcon.transform = CGAffineTransformIdentity;
 
     NSUInteger morphCount = _morphExpandedIcons.count;
     for (NSUInteger i = 0; i < morphCount; i++) {
@@ -967,15 +969,13 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         CGFloat ratio = (i < _cachedExpandedSlotRatios.count)
             ? _cachedExpandedSlotRatios[i].doubleValue
             : (((CGFloat)i + 0.5) / (CGFloat)MAX((NSUInteger)1, morphCount));
-        CGFloat side = collapsed ? 21.0 : 25.0;
-        CGRect ib = CGRectMake(0, 0, side, side);
-        if (!CGRectEqualToRect(iv.bounds, ib)) iv.bounds = ib;
+        if (!CGRectEqualToRect(iv.bounds, fixedIconBounds)) iv.bounds = fixedIconBounds;
         CGPoint ic = collapsed
             ? compactCenter
             : CGPointMake(round(expandedPill.size.width * ratio), expandedPill.size.height / 2.0);
         if (!CGPointEqualToPoint(iv.center, ic)) iv.center = ic;
         iv.alpha = collapsed ? 0.0 : 1.0;
-        iv.transform = collapsed ? CGAffineTransformMakeScale(0.72, 0.72) : CGAffineTransformIdentity;
+        if (!CGAffineTransformIsIdentity(iv.transform)) iv.transform = CGAffineTransformIdentity;
     }
 
     // 3) Detached right interactive native iOS 26 Liquid Glass circle (Your Library).
@@ -986,11 +986,10 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     if (!CGAffineTransformIsIdentity(_rightCircle.transform)) _rightCircle.transform = CGAffineTransformIdentity;
     CGRect rightFrame = CGRectMake(w - rightMargin - rightSide, rightY, rightSide, rightSide);
     if (!CGRectEqualToRect(_rightCircle.frame, rightFrame)) _rightCircle.frame = rightFrame;
-    CGFloat iconSide = collapsed ? 22.0 : 25.0;
-    CGRect iconBounds = CGRectMake(0, 0, iconSide, iconSide);
-    if (!CGRectEqualToRect(_rightIcon.bounds, iconBounds)) _rightIcon.bounds = iconBounds;
+    if (!CGRectEqualToRect(_rightIcon.bounds, fixedIconBounds)) _rightIcon.bounds = fixedIconBounds;
     CGPoint iconCenter = CGPointMake(rightSide / 2.0, rightSide / 2.0);
     if (!CGPointEqualToPoint(_rightIcon.center, iconCenter)) _rightIcon.center = iconCenter;
+    if (!CGAffineTransformIsIdentity(_rightIcon.transform)) _rightIcon.transform = CGAffineTransformIdentity;
 }
 
 - (void)applyRestingVisibilityForCollapsed:(BOOL)collapsed {

@@ -144,13 +144,14 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 @end
 
 @implementation SGCanvasManager {
-    // Strictly ONE shared decoder process-wide.
+    // Strictly ONE shared decoder & ONE AVPlayerItem process-wide (looped cleanly via
+    // AVPlayerItemDidPlayToEndTimeNotification instead of AVPlayerLooper's 3x replica items).
     AVQueuePlayer *_queuePlayer;
-    AVPlayerLooper *_looper;
-    AVPlayerItem *_templateItem;
+    AVPlayerItem *_activeItem;
     __weak AVPlayerItem *_observedCurrentItem;
     NSURL *_loadedURL;
     BOOL _loadedFullScreenCap;
+    dispatch_source_t _idleTeardownTimer;
 
     // Registered surface layers (weak) + optional companion mirror layer + visibility flags indexed by role (0..3).
     __weak AVPlayerLayer *_surfaceLayers[kCanvasSurfaceCount];
@@ -164,6 +165,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     NSArray<NSString *> *_lastFetchedSourceOrder;
     UIImage *_currentStaticCover;
     NSString *_currentStaticCoverURI;
+    NSMutableOrderedSet<NSString *> *_verifiedReadyTrackURIs;
 
     BOOL _fullscreenLyricsOccluding;
     BOOL _inlineLyricsOccluding;
@@ -173,6 +175,18 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     BOOL _layerReadyForDisplay;
     BOOL _isPlaying;
     CGSize _videoSize;
+
+    // Telemetry deduplication to avoid spamming SGCanvasDidUpdateNotification on unchanged player ticks.
+    BOOL _hasPublishedTelemetry;
+    BOOL _lastPubActive;
+    BOOL _lastPubFS;
+    BOOL _lastPubReady;
+    int32_t _lastPubSrc;
+    int32_t _lastPubW;
+    int32_t _lastPubH;
+    int32_t _lastPubSurfaces;
+    int32_t _lastPubMatch;
+    NSString *_lastPubURI;
 }
 
 + (instancetype)shared {
@@ -184,6 +198,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 
 - (instancetype)init {
     if (!(self = [super init])) return nil;
+    _verifiedReadyTrackURIs = [NSMutableOrderedSet orderedSetWithCapacity:64];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(appWillResignOrBackground) name:UIApplicationWillResignActiveNotification object:nil];
     [nc addObserver:self selector:@selector(appDidBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
@@ -193,6 +208,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     [nc addObserver:self selector:@selector(screenDidUnlock) name:UIApplicationProtectedDataDidBecomeAvailable object:nil];
     [nc addObserver:self selector:@selector(powerThrottleChanged) name:SGPowerThrottleDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(memoryWarning) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    [nc addObserver:self selector:@selector(itemDidPlayToEnd:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
     SGAddPlayerStateObserver(self);
     return self;
 }
@@ -220,6 +236,34 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     BOOL featureOK = SGCanvasEnabled() && SGCanvasEnabledSourceOrder().count > 0
                   && !SGPowerIsThrottled() && !UIAccessibilityIsReduceMotionEnabled();
     return front && audioPlaying && featureOK && _currentAsset != nil && (_currentAsset.tallURL != nil || _currentAsset.squareURL != nil);
+}
+
+- (BOOL)hasCachedReadyCanvasForCurrentTrack {
+    if (![self hasActiveCanvasForCurrentTrack]) return NO;
+    NSString *uri = _currentAsset.trackURI ?: _currentTrackURI;
+    if (!uri.length) return NO;
+    return [self isReadyToDisplay] || [_verifiedReadyTrackURIs containsObject:uri];
+}
+
+- (void)markCurrentTrackVerifiedReady {
+    NSString *uri = _currentAsset.trackURI ?: _currentTrackURI;
+    if (!uri.length) return;
+    if ([_verifiedReadyTrackURIs containsObject:uri]) return;
+    if (_verifiedReadyTrackURIs.count >= 64) {
+        [_verifiedReadyTrackURIs removeObjectAtIndex:0];
+    }
+    [_verifiedReadyTrackURIs addObject:uri];
+}
+
+- (void)prepareNowPlayingSurfaceForPresentation {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self prepareNowPlayingSurfaceForPresentation]; });
+        return;
+    }
+    if (![self hasActiveCanvasForCurrentTrack]) return;
+    _surfaceVisible[SGCanvasSurfaceNowPlaying] = YES;
+    [self cancelIdleTeardownTimer];
+    [self reconcilePlaybackState];
 }
 
 - (BOOL)isRoleActiveAndReady:(SGCanvasSurfaceRole)role {
@@ -581,30 +625,75 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     _layerReadyForDisplay = NO;
 }
 
+- (void)cancelIdleTeardownTimer {
+    if (_idleTeardownTimer) {
+        dispatch_source_cancel(_idleTeardownTimer);
+        _idleTeardownTimer = nil;
+    }
+}
+
+- (void)scheduleIdleTeardownTimer {
+    if (!_queuePlayer || _idleTeardownTimer) return;
+    __weak typeof(self) weakSelf = self;
+    _idleTeardownTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(_idleTeardownTimer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                              DISPATCH_TIME_FOREVER,
+                              (uint64_t)(0.5 * NSEC_PER_SEC));
+    dispatch_source_set_event_handler(_idleTeardownTimer, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s cancelIdleTeardownTimer];
+        if (!s->_isPlaying && s->_queuePlayer) {
+            [s teardownDecoder];
+            [s publishTelemetryAndNotify];
+        }
+    });
+    dispatch_resume(_idleTeardownTimer);
+}
+
+- (void)itemDidPlayToEnd:(NSNotification *)note {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self itemDidPlayToEnd:note]; });
+        return;
+    }
+    AVPlayerItem *finished = note.object;
+    if (!finished || finished != _activeItem || !_queuePlayer || !_isPlaying) return;
+    [_queuePlayer seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL completed) {
+        if (!completed) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_isPlaying && self->_queuePlayer && self->_queuePlayer.rate == 0.0f) {
+                [self->_queuePlayer play];
+            }
+        });
+    }];
+}
+
 - (void)pausePlaybackOnly {
     if (_queuePlayer && _isPlaying) {
         [_queuePlayer pause];
     }
     _isPlaying = NO;
+    // Release VideoToolbox / CoreMedia decoder threads automatically if idle for > 4s
+    // (short enough to save battery & thermals after leaving Now Playing, long enough for
+    // instant zero-rebuffer reopen).
+    [self scheduleIdleTeardownTimer];
     [self publishTelemetryAndNotify];
 }
 
 - (void)teardownDecoder {
+    [self cancelIdleTeardownTimer];
     [self detachAllSurfaces];
     [self stopObservingCurrentItem];
     if (_queuePlayer) {
         @try { [_queuePlayer removeObserver:self forKeyPath:@"currentItem" context:kPlayerCurrentItemCtx]; } @catch (__unused NSException *e) {}
-    }
-    if (_looper) {
-        [_looper disableLooping];
-        _looper = nil;
     }
     if (_queuePlayer) {
         [_queuePlayer pause];
         [_queuePlayer removeAllItems];
         _queuePlayer = nil;
     }
-    _templateItem = nil;
+    _activeItem = nil;
     _loadedURL = nil;
     _loadedFullScreenCap = NO;
     _playerItemReady = NO;
@@ -614,22 +703,18 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 }
 
 - (void)ensureDecoderLoadedForURL:(NSURL *)url fullScreen:(BOOL)fullScreen {
+    [self cancelIdleTeardownTimer];
     if (!url) {
         [self teardownDecoder];
         return;
     }
-    if (_queuePlayer && _loadedURL && [_loadedURL isEqual:url]) {
-        if (_loadedFullScreenCap != fullScreen && _templateItem) {
+    CGSize maxRes = fullScreen ? CGSizeMake(540.0, 960.0) : CGSizeMake(240.0, 240.0);
+    double peakBitrate = fullScreen ? 1200000.0 : 350000.0;
+    if (_queuePlayer && _activeItem && _loadedURL && [_loadedURL isEqual:url]) {
+        if (_loadedFullScreenCap != fullScreen) {
             _loadedFullScreenCap = fullScreen;
-            CGSize maxRes = fullScreen ? CGSizeMake(720.0, 1280.0) : CGSizeMake(360.0, 360.0);
-            double peakBitrate = fullScreen ? 2000000.0 : 600000.0;
-            _templateItem.preferredMaximumResolution = maxRes;
-            _templateItem.preferredPeakBitRate = peakBitrate;
-            AVPlayerItem *cur = _queuePlayer.currentItem;
-            if (cur) {
-                cur.preferredMaximumResolution = maxRes;
-                cur.preferredPeakBitRate = peakBitrate;
-            }
+            _activeItem.preferredMaximumResolution = maxRes;
+            _activeItem.preferredPeakBitRate = peakBitrate;
         }
         return;
     }
@@ -640,31 +725,28 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
         AVURLAssetPreferPreciseDurationAndTimingKey: @NO,
     }];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:avAsset];
-    item.preferredMaximumResolution = fullScreen ? CGSizeMake(720.0, 1280.0) : CGSizeMake(360.0, 360.0);
-    item.preferredPeakBitRate = fullScreen ? 2000000.0 : 600000.0;
-    item.preferredForwardBufferDuration = 3.0;
+    item.preferredMaximumResolution = maxRes;
+    item.preferredPeakBitRate = peakBitrate;
+    item.preferredForwardBufferDuration = 1.5;
     item.canUseNetworkResourcesForLiveStreamingWhilePaused = NO;
 
-    AVQueuePlayer *qp = [AVQueuePlayer queuePlayerWithItems:@[]];
+    AVQueuePlayer *qp = [AVQueuePlayer queuePlayerWithItems:@[item]];
     qp.muted = YES;
     qp.volume = 0.0f;
     qp.allowsExternalPlayback = NO;
     qp.preventsDisplaySleepDuringVideoPlayback = NO;
-    qp.automaticallyWaitsToMinimizeStalling = NO;
+    qp.automaticallyWaitsToMinimizeStalling = YES;
     qp.actionAtItemEnd = AVPlayerActionAtItemEndNone;
 
     _queuePlayer = qp;
-    _templateItem = item;
+    _activeItem = item;
     _loadedURL = url;
     _loadedFullScreenCap = fullScreen;
     _playerItemReady = NO;
     _videoSize = CGSizeZero;
 
     [qp addObserver:self forKeyPath:@"currentItem" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionInitial context:kPlayerCurrentItemCtx];
-    _looper = [AVPlayerLooper playerLooperWithPlayer:qp templateItem:item];
-    if (qp.currentItem) {
-        [self observeCurrentItem:qp.currentItem];
-    }
+    [self observeCurrentItem:item];
 }
 
 - (void)reconcilePlaybackState {
@@ -690,12 +772,15 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     }
 
     // Determine the SINGLE active visible surface role by priority (never decode multiple streams).
+    // Allow Now Playing to attach immediately during its open transition when this track already
+    // has a verified Canvas so reopening Now Playing shows Canvas on frame 0 with zero static flash.
+    BOOL allowNPNow = !_transitioning || [self hasCachedReadyCanvasForCurrentTrack];
     NSInteger chosenRole = -1;
     if (_fullscreenLyricsOccluding && wantsBlurredLyrics &&
         _surfaceVisible[SGCanvasSurfaceFullscreenLyrics] && _surfaceLayers[SGCanvasSurfaceFullscreenLyrics]) {
         chosenRole = SGCanvasSurfaceFullscreenLyrics;
     } else if (!_fullscreenLyricsOccluding &&
-               _surfaceVisible[SGCanvasSurfaceNowPlaying] && _surfaceLayers[SGCanvasSurfaceNowPlaying] && !_transitioning) {
+               _surfaceVisible[SGCanvasSurfaceNowPlaying] && _surfaceLayers[SGCanvasSurfaceNowPlaying] && allowNPNow) {
         chosenRole = SGCanvasSurfaceNowPlaying;
     } else if (!_fullscreenLyricsOccluding &&
                _surfaceVisible[SGCanvasSurfaceQueue] && _surfaceLayers[SGCanvasSurfaceQueue] &&
@@ -765,9 +850,9 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
             if (object != self->_queuePlayer) return;
             AVPlayerItem *cur = self->_queuePlayer.currentItem;
             if (cur) {
-                cur.preferredMaximumResolution = self->_loadedFullScreenCap ? CGSizeMake(720.0, 1280.0) : CGSizeMake(360.0, 360.0);
-                cur.preferredPeakBitRate = self->_loadedFullScreenCap ? 2000000.0 : 600000.0;
-                cur.preferredForwardBufferDuration = 3.0;
+                cur.preferredMaximumResolution = self->_loadedFullScreenCap ? CGSizeMake(540.0, 960.0) : CGSizeMake(240.0, 240.0);
+                cur.preferredPeakBitRate = self->_loadedFullScreenCap ? 1200000.0 : 350000.0;
+                cur.preferredForwardBufferDuration = 1.5;
                 [self observeCurrentItem:cur];
             } else {
                 [self stopObservingCurrentItem];
@@ -813,7 +898,10 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
         dispatch_async(dispatch_get_main_queue(), ^{
             if (object != self->_observedReadyLayer) return;
             self->_layerReadyForDisplay = ((AVPlayerLayer *)object).isReadyForDisplay;
-            if (self->_layerReadyForDisplay) self->_playerItemReady = YES;
+            if (self->_layerReadyForDisplay) {
+                self->_playerItemReady = YES;
+                [self markCurrentTrackVerifiedReady];
+            }
             [self publishTelemetryAndNotify];
         });
         return;
@@ -828,6 +916,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     }
     BOOL active = _isPlaying && surfaces > 0;
     BOOL fsActive = [self isFullScreenNowPlayingActive];
+    BOOL ready = [self isReadyToDisplay];
     int32_t src = (int32_t)(_currentAsset ? _currentAsset.sourceKind : SGCanvasSourceNone);
     int32_t vw = (int32_t)llround(_videoSize.width);
     int32_t vh = (int32_t)llround(_videoSize.height);
@@ -837,8 +926,32 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
         vh = (int32_t)llround(sz.height);
     }
     int32_t matchPct = _currentAsset ? (int32_t)_currentAsset.coverMatchPercent : -1;
+    NSString *curURI = _currentAsset.trackURI ?: @"";
 
     SGTelemetryCanvasSetState(active, fsActive, src, vw, vh, surfaces, matchPct);
+
+    BOOL unchanged = _hasPublishedTelemetry
+        && _lastPubActive == active
+        && _lastPubFS == fsActive
+        && _lastPubReady == ready
+        && _lastPubSrc == src
+        && _lastPubW == vw
+        && _lastPubH == vh
+        && _lastPubSurfaces == surfaces
+        && _lastPubMatch == matchPct
+        && [_lastPubURI isEqualToString:curURI];
+    if (unchanged) return;
+
+    _hasPublishedTelemetry = YES;
+    _lastPubActive = active;
+    _lastPubFS = fsActive;
+    _lastPubReady = ready;
+    _lastPubSrc = src;
+    _lastPubW = vw;
+    _lastPubH = vh;
+    _lastPubSurfaces = surfaces;
+    _lastPubMatch = matchPct;
+    _lastPubURI = [curURI copy];
     [NSNotificationCenter.defaultCenter postNotificationName:SGCanvasDidUpdateNotification object:self];
 }
 

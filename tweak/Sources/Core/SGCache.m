@@ -543,8 +543,30 @@ void SGMediaCacheClearAll(void) {
     SGLog(@"media cache: cleared memory and disk cache");
 }
 
+static os_unfair_lock sg_extRAMLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSString *, NSNumber *> *sg_extRAMBuckets;
+
+void SGCacheReportExternalRAMBytes(NSString *bucket, unsigned long long bytes) {
+    if (!bucket.length) return;
+    os_unfair_lock_lock(&sg_extRAMLock);
+    if (!sg_extRAMBuckets) sg_extRAMBuckets = [NSMutableDictionary dictionary];
+    if (bytes == 0) [sg_extRAMBuckets removeObjectForKey:bucket];
+    else sg_extRAMBuckets[bucket] = @(bytes);
+    os_unfair_lock_unlock(&sg_extRAMLock);
+}
+
+unsigned long long SGCacheExternalRAMUsageBytes(void) {
+    unsigned long long total = 0;
+    os_unfair_lock_lock(&sg_extRAMLock);
+    for (NSNumber *n in sg_extRAMBuckets.allValues) {
+        total += n.unsignedLongLongValue;
+    }
+    os_unfair_lock_unlock(&sg_extRAMLock);
+    return total;
+}
+
 unsigned long long SGCacheRAMUsageBytes(void) {
-    return [dataTracker() bytes] + [objectTracker() bytes];
+    return [dataTracker() bytes] + [objectTracker() bytes] + SGCacheExternalRAMUsageBytes();
 }
 
 unsigned long long SGMediaCacheRAMUsageBytes(void) {
@@ -553,8 +575,11 @@ unsigned long long SGMediaCacheRAMUsageBytes(void) {
 
 NSString *SGCacheFormattedRAMUsage(void) {
     unsigned long long bytes = SGCacheRAMUsageBytes() + SGMediaCacheRAMUsageBytes();
-    if (bytes == 0) return @"0 MB";
-    return [NSString stringWithFormat:@"%.1f MB", (double)bytes / (1024.0 * 1024.0)];
+    if (bytes == 0) return @"0 KB";
+    if (bytes < 1024ULL * 1024ULL) {
+        return [NSString stringWithFormat:@"%llu KB", MAX(1ULL, bytes / 1024ULL)];
+    }
+    return [NSString stringWithFormat:@"%.2f MB", (double)bytes / (1024.0 * 1024.0)];
 }
 
 unsigned long long SGCacheDiskUsageBytes(void) {

@@ -70,6 +70,9 @@ static void publish(UIImage *image, NSString *key, SGRArtworkQuality quality) {
     sg_artworkQuality = quality;
     sg_artworkSerial++;
     [sg_published setObject:key forKey:image];
+    CGImageRef cg = image.CGImage;
+    unsigned long long artBytes = cg ? (unsigned long long)(CGImageGetBytesPerRow(cg) * CGImageGetHeight(cg)) : 0ULL;
+    SGCacheReportExternalRAMBytes(@"np-artwork", artBytes);
     [NSNotificationCenter.defaultCenter postNotificationName:SGRNowPlayingArtworkDidChangeNotification object:nil userInfo:@{
         @"image": image,
         @"trackURI": sg_wantedURI ?: @"",

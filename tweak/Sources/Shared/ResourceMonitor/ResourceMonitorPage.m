@@ -44,6 +44,100 @@ NSString *SGResourceMonitorSummary(void) {
     return SGResourceMonitorPiPEnabled() ? @"On · PiP" : @"On";
 }
 
+// Unicode-safe character-boundary truncation (never slices multi-byte UTF-8 or formats via %s).
+static NSString *truncateSafe(NSString *raw, NSUInteger maxChars) {
+    if (!raw.length || maxChars == 0) return @"";
+    if (raw.length <= maxChars) return raw;
+    if (maxChars <= 1) return @"…";
+    NSRange seq = [raw rangeOfComposedCharacterSequenceAtIndex:maxChars - 1];
+    NSUInteger cut = seq.location;
+    if (cut == 0) cut = maxChars - 1;
+    return [[raw substringToIndex:cut] stringByAppendingString:@"…"];
+}
+
+static NSString *formatRAMBytes(unsigned long long bytes) {
+    if (bytes == 0) return @"0 KB";
+    if (bytes < 1024ULL * 1024ULL) {
+        return [NSString stringWithFormat:@"%llu KB", MAX(1ULL, bytes / 1024ULL)];
+    }
+    return [NSString stringWithFormat:@"%.2f MB", (double)bytes / (1024.0 * 1024.0)];
+}
+
+#pragma mark - Full-Row Tappable Switch Row
+
+@interface SGResourceSwitchRow : UIControl
+@property (nonatomic, weak) UISwitch *toggleSwitch;
+@end
+
+@implementation SGResourceSwitchRow
+- (instancetype)initWithTitle:(NSString *)title subtitle:(NSString *)subtitle toggle:(UISwitch *)sw {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.toggleSwitch = sw;
+
+    UILabel *t = [UILabel new];
+    t.translatesAutoresizingMaskIntoConstraints = NO;
+    t.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+    t.textColor = UIColor.whiteColor;
+    t.numberOfLines = 0;
+    t.lineBreakMode = NSLineBreakByWordWrapping;
+    t.text = title;
+    t.userInteractionEnabled = NO;
+    [t setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [t setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+    UILabel *sub = [UILabel new];
+    sub.translatesAutoresizingMaskIntoConstraints = NO;
+    sub.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+    sub.textColor = [UIColor colorWithWhite:0.64 alpha:1.0];
+    sub.numberOfLines = 0;
+    sub.lineBreakMode = NSLineBreakByWordWrapping;
+    sub.text = subtitle;
+    sub.userInteractionEnabled = NO;
+    [sub setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [sub setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    sw.onTintColor = SGGreen();
+    [sw setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [sw setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    [self addSubview:t];
+    [self addSubview:sub];
+    [self addSubview:sw];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [sw.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16.0],
+        [sw.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+
+        [t.topAnchor constraintEqualToAnchor:self.topAnchor constant:13.0],
+        [t.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
+        [t.trailingAnchor constraintEqualToAnchor:sw.leadingAnchor constant:-12.0],
+
+        [sub.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:3.0],
+        [sub.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
+        [sub.trailingAnchor constraintEqualToAnchor:sw.leadingAnchor constant:-12.0],
+        [sub.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-13.0],
+    ]];
+
+    [self addTarget:self action:@selector(handleRowTap) forControlEvents:UIControlEventTouchUpInside];
+    return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.backgroundColor = highlighted ? [UIColor colorWithWhite:1.0 alpha:0.06] : UIColor.clearColor;
+}
+
+- (void)handleRowTap {
+    UISwitch *sw = self.toggleSwitch;
+    if (!sw || !sw.enabled) return;
+    [sw setOn:!sw.on animated:YES];
+    [sw sendActionsForControlEvents:UIControlEventValueChanged];
+}
+@end
+
 #pragma mark - Resource Monitor Page Controller
 
 @interface SGResourceMonitorController : UIViewController
@@ -92,6 +186,7 @@ static UIView *makeCard(void) {
     UIView *v = [UIView new];
     v.translatesAutoresizingMaskIntoConstraints = NO;
     v.backgroundColor = [UIColor colorWithWhite:0x18 / 255.0 alpha:1.0];
+    v.clipsToBounds = YES;
     v.layer.cornerRadius = 16.0;
     v.layer.cornerCurve = kCACornerCurveContinuous;
     v.layer.borderWidth = 0.5;
@@ -123,10 +218,10 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
 
     UILabel *val = [UILabel new];
     val.translatesAutoresizingMaskIntoConstraints = NO;
-    val.font = [UIFont monospacedDigitSystemFontOfSize:20.0 weight:UIFontWeightBold];
+    val.font = [UIFont monospacedDigitSystemFontOfSize:18.5 weight:UIFontWeightBold];
     val.textColor = UIColor.whiteColor;
     val.adjustsFontSizeToFitWidth = YES;
-    val.minimumScaleFactor = 0.7;
+    val.minimumScaleFactor = 0.65;
     val.text = @"--";
     *valueOut = val;
 
@@ -144,46 +239,6 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     return tile;
 }
 
-static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) {
-    UIView *row = [UIView new];
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UILabel *t = [UILabel new];
-    t.translatesAutoresizingMaskIntoConstraints = NO;
-    t.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
-    t.textColor = UIColor.whiteColor;
-    t.text = title;
-
-    UILabel *sub = [UILabel new];
-    sub.translatesAutoresizingMaskIntoConstraints = NO;
-    sub.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
-    sub.textColor = [UIColor colorWithWhite:0.64 alpha:1.0];
-    sub.numberOfLines = 2;
-    sub.text = subtitle;
-
-    sw.translatesAutoresizingMaskIntoConstraints = NO;
-    sw.onTintColor = SGGreen();
-
-    [row addSubview:t];
-    [row addSubview:sub];
-    [row addSubview:sw];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [t.topAnchor constraintEqualToAnchor:row.topAnchor constant:12],
-        [t.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-        [t.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-12],
-
-        [sub.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:3],
-        [sub.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-        [sub.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-12],
-        [sub.bottomAnchor constraintEqualToAnchor:row.bottomAnchor constant:-12],
-
-        [sw.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14],
-        [sw.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-    ]];
-    return row;
-}
-
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -198,6 +253,8 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     _scroll = [UIScrollView new];
     _scroll.translatesAutoresizingMaskIntoConstraints = NO;
     _scroll.alwaysBounceVertical = YES;
+    _scroll.alwaysBounceHorizontal = NO;
+    _scroll.showsHorizontalScrollIndicator = NO;
     _scroll.contentInset = UIEdgeInsetsMake(12, 0, 112, 0);
     SGApplyTopScrollEdgeEffect(_scroll);
     [self.view addSubview:_scroll];
@@ -205,6 +262,7 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     _stack = [UIStackView new];
     _stack.translatesAutoresizingMaskIntoConstraints = NO;
     _stack.axis = UILayoutConstraintAxisVertical;
+    _stack.alignment = UIStackViewAlignmentFill;
     _stack.spacing = 14.0;
     [_scroll addSubview:_stack];
 
@@ -216,9 +274,10 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
         [_scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
         [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor],
-        [_stack.leadingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.leadingAnchor constant:16],
-        [_stack.trailingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.trailingAnchor constant:-16],
-        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-16],
+        [_stack.leadingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.leadingAnchor constant:16.0],
+        [_stack.trailingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.trailingAnchor constant:-16.0],
+        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-16.0],
+        [_stack.widthAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.widthAnchor constant:-32.0],
     ]];
 
     // 1. Controls Card
@@ -226,6 +285,7 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     UIStackView *controlsStack = [UIStackView new];
     controlsStack.translatesAutoresizingMaskIntoConstraints = NO;
     controlsStack.axis = UILayoutConstraintAxisVertical;
+    controlsStack.alignment = UIStackViewAlignmentFill;
     [controlsCard addSubview:controlsStack];
     [NSLayoutConstraint activateConstraints:@[
         [controlsStack.topAnchor constraintEqualToAnchor:controlsCard.topAnchor],
@@ -236,9 +296,9 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
 
     _masterSwitch = [UISwitch new];
     [_masterSwitch addTarget:self action:@selector(toggleMaster:) forControlEvents:UIControlEventValueChanged];
-    [controlsStack addArrangedSubview:makeSwitchRow(@"Live Resource Monitor",
-                                                    @"Samples CPU %, phys_footprint RAM, thermals, FPS & subsystems at 1 Hz. Zero background overhead when OFF.",
-                                                    _masterSwitch)];
+    [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Live Resource Monitor"
+                                                                        subtitle:@"Samples CPU %, phys_footprint RAM, thermals, FPS & subsystems at 1 Hz. Zero background overhead when OFF."
+                                                                          toggle:_masterSwitch]];
 
     UIView *sep = [UIView new];
     sep.translatesAutoresizingMaskIntoConstraints = NO;
@@ -248,9 +308,9 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
 
     _pipSwitch = [UISwitch new];
     [_pipSwitch addTarget:self action:@selector(togglePiP:) forControlEvents:UIControlEventValueChanged];
-    [controlsStack addArrangedSubview:makeSwitchRow(@"Floating PiP Overlay",
-                                                    @"Draggable corner-snapping mini pill / breakdown card on top of Spotify. Tap to expand/collapse, long-press to hide.",
-                                                    _pipSwitch)];
+    [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Floating PiP Overlay"
+                                                                        subtitle:@"Draggable corner-snapping mini pill / breakdown card on top of Spotify. Tap to expand/collapse, long-press to hide."
+                                                                          toggle:_pipSwitch]];
 
     _pipStyleButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _pipStyleButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -278,7 +338,7 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     UILabel *ovHdr = makeSectionHeader(@"System Overview (1 Hz)");
     UIView *t1 = makeTile(@"App CPU", &_cpuVal);
     UIView *t2 = makeTile(@"RAM (phys_footprint)", &_ramVal);
-    UIView *t3 = makeTile(@"Thermal State", &_thermalVal);
+    UIView *t3 = makeTile(@"Thermal / Temp", &_thermalVal);
     UIView *t4 = makeTile(@"Live FPS", &_fpsVal);
 
     UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[t1, t2]];
@@ -297,8 +357,8 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     _cacheSubLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _cacheSubLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
     _cacheSubLabel.textColor = [UIColor colorWithWhite:0.74 alpha:1.0];
-    _cacheSubLabel.numberOfLines = 2;
-    _cacheSubLabel.text = @"SGCache RAM: -- MB";
+    _cacheSubLabel.numberOfLines = 0;
+    _cacheSubLabel.text = @"SGCache RAM: --";
 
     [_overviewCard addSubview:ovHdr];
     [_overviewCard addSubview:row1];
@@ -347,9 +407,9 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     ]];
     [_stack addArrangedSubview:_subsystemsCard];
 
-    // 4. Top Threads Card
+    // 4. Top CPU Consumers (Grouped by Subsystem / Image + Top Hot Symbol, EMA Smoothed)
     _threadsCard = makeCard();
-    UILabel *thHdr = makeSectionHeader(@"Top Active Threads (Mach THREAD_BASIC_INFO)");
+    UILabel *thHdr = makeSectionHeader(@"Top CPU Consumers (Subsystem · Symbol)");
     _threadsText = [UILabel new];
     _threadsText.translatesAutoresizingMaskIntoConstraints = NO;
     _threadsText.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
@@ -442,7 +502,7 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     if (!SGResourceMonitorEnabled()) return;
     _cpuVal.text = [NSString stringWithFormat:@"%.1f%%", snap.totalCPUPercent];
     _ramVal.text = [NSString stringWithFormat:@"%.1f MB", snap.physFootprintMB];
-    _thermalVal.text = snap.thermalStateLabel;
+    _thermalVal.text = [snap thermalSummary];
     switch (snap.thermalState) {
         case NSProcessInfoThermalStateNominal:  _thermalVal.textColor = [UIColor colorWithRed:0.22 green:0.86 blue:0.46 alpha:1.0]; break;
         case NSProcessInfoThermalStateFair:     _thermalVal.textColor = [UIColor colorWithRed:0.98 green:0.80 blue:0.20 alpha:1.0]; break;
@@ -451,9 +511,11 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
     }
     _fpsVal.text = snap.fps >= 0 ? [NSString stringWithFormat:@"%.0f fps", snap.fps] : @"--";
 
-    double totalCache = snap.cacheRAMMB + snap.mediaCacheRAMMB;
-    _cacheSubLabel.text = [NSString stringWithFormat:@"SGCache RAM: %.2f MB (Core %.2f · Media %.2f)\nThreads: %lu · Auto-Throttle: %@",
-                           totalCache, snap.cacheRAMMB, snap.mediaCacheRAMMB,
+    unsigned long long totalCacheBytes = snap.cacheRAMBytes + snap.mediaCacheRAMBytes;
+    _cacheSubLabel.text = [NSString stringWithFormat:@"SGCache RAM: %@ (Core %@ · Media %@)\nThreads: %lu · Auto-Throttle: %@",
+                           formatRAMBytes(totalCacheBytes),
+                           formatRAMBytes(snap.cacheRAMBytes),
+                           formatRAMBytes(snap.mediaCacheRAMBytes),
                            (unsigned long)snap.threadCount,
                            snap.powerThrottled ? @"ACTIVE" : @"Normal"];
 
@@ -501,14 +563,17 @@ static UIView *makeSwitchRow(NSString *title, NSString *subtitle, UISwitch *sw) 
         (unsigned long long)sub.lyricsSQLiteOpsTotal];
 
     NSMutableString *th = [NSMutableString string];
-    for (NSUInteger i = 0; i < snap.topThreads.count; i++) {
-        SGThreadSample *ts = snap.topThreads[i];
-        NSString *name = ts.name.length > 26 ? [[ts.name substringToIndex:25] stringByAppendingString:@"…"] : ts.name;
-        [th appendFormat:@"%5.1f%%  %-26s  [%@]%s",
-            ts.cpuPercent, name.UTF8String, ts.category,
-            (i + 1 < snap.topThreads.count) ? "\n" : ""];
+    for (NSUInteger i = 0; i < snap.topSubsystems.count; i++) {
+        SGSubsystemCPUSample *g = snap.topSubsystems[i];
+        NSString *subLabel = truncateSafe(g.subsystem, 20);
+        NSString *thTag = g.threadCount > 1 ? [NSString stringWithFormat:@" (%lut)", (unsigned long)g.threadCount] : @"";
+        [th appendFormat:@"%5.1f%%  %@%@", g.smoothedCPUPercent, subLabel, thTag];
+        if (g.topDetail.length && ![g.topDetail isEqualToString:g.subsystem]) {
+            [th appendFormat:@"\n        ↳ %@", truncateSafe(g.topDetail, 34)];
+        }
+        if (i + 1 < snap.topSubsystems.count) [th appendString:@"\n"];
     }
-    _threadsText.text = th.length ? th : @"No active threads.";
+    _threadsText.text = th.length ? th : @"No active consumers.";
 }
 
 @end

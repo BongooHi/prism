@@ -220,6 +220,16 @@ static BOOL marqueeIsScrolling(UIView *marquee) {
     return scrolling;
 }
 
+static NSDictionary *marqueeMaskNoActions(void) {
+    static NSDictionary *none;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNull *off = NSNull.null;
+        none = @{@"bounds": off, @"position": off, @"frame": off, @"colors": off, @"locations": off, @"opacity": off};
+    });
+    return none;
+}
+
 static void syncGradientLayerLeftFade(CAGradientLayer *grad, BOOL scrolling, BOOL isPaused) {
     if (!grad || grad.colors.count < 3) return;
     // Only touch horizontal gradients (startPoint.x != endPoint.x).
@@ -251,6 +261,7 @@ static void syncGradientLayerLeftFade(CAGradientLayer *grad, BOOL scrolling, BOO
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    grad.actions = marqueeMaskNoActions();
     if (wantLeftFade) {
         CGFloat leftStop = MIN(rightStop, origLeft.doubleValue);
         grad.colors = @[clear, opaque, opaque, rightColor];
@@ -341,9 +352,12 @@ void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPau
     CAGradientLayer *mask = [element.layer.mask isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)element.layer.mask : nil;
     if (!mask) {
         mask = [CAGradientLayer layer];
+        mask.actions = marqueeMaskNoActions();
         mask.startPoint = CGPointMake(0, 0.5);
         mask.endPoint = CGPointMake(1, 0.5);
         element.layer.mask = mask;
+    } else if (!mask.actions) {
+        mask.actions = marqueeMaskNoActions();
     }
 
     BOOL wantLeftFade = anyScrolling && !isPaused;
@@ -400,6 +414,7 @@ static void updateMarqueeTimer(void) {
             if (sg_marqueeTimer == timer) sg_marqueeTimer = nil;
             return;
         }
+        if (sg_headerTransitioning || SGRPlayerIsTransitioning()) return;
         SGRPlayerApplyMarqueeMask(elem, sg_lastAllowedWidth, NO);
     }];
     sg_marqueeTimer.tolerance = 0.04;
@@ -674,6 +689,11 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
     CGFloat cursorRight = host.bounds.size.width - kHeaderEdgeMargin;
     NSInteger visibleCustomCount = 0;
 
+    BOOL disableActions = (UIView.inheritedAnimationDuration <= 0.0);
+    if (disableActions) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+    }
     for (UIView *actionBtn in @[moreBtn, quickQueueBtn, quickLyricsBtn]) {
         if (actionBtn.hidden) continue;
         if (!CGAffineTransformIsIdentity(actionBtn.transform)) actionBtn.transform = CGAffineTransformIdentity;
@@ -685,6 +705,9 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
         actionBtn.layer.zPosition = 2;
         cursorRight = CGRectGetMinX(f) - kHeaderActionGap;
         visibleCustomCount++;
+    }
+    if (disableActions) {
+        [CATransaction commit];
     }
     // Right edge available to Spotify's native Like / Plus button (or title if add is hidden).
     CGFloat wantVisRight = (visibleCustomCount > 0) ? cursorRight : (host.bounds.size.width - kHeaderEdgeMargin);
@@ -721,6 +744,7 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
     moreBtn.layer.zPosition = 2;
     if (titleElement) {
         titleElement.layer.zPosition = 0;
+        titleElement.layer.shouldRasterize = NO;
         titleElement.clipsToBounds = YES;
         if (!CGAffineTransformIsIdentity(titleElement.transform)) {
             titleElement.transform = CGAffineTransformIdentity;

@@ -31,6 +31,8 @@ unsigned long long SGCacheDiskUsageBytes(void);
 NSString *SGCacheFormattedDiskUsage(void);
 unsigned long long SGCacheRAMUsageBytes(void);
 unsigned long long SGMediaCacheRAMUsageBytes(void);
+unsigned long long SGCacheExternalRAMUsageBytes(void);
+void SGCacheReportExternalRAMBytes(NSString *bucket, unsigned long long bytes);
 NSString *SGCacheFormattedRAMUsage(void);
 void SGCacheClearAll(void);
 

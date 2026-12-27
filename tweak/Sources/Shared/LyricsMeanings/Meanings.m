@@ -580,6 +580,15 @@ static NSDictionary<NSNumber *, NSArray<SGLyricsMeaning *> *> *matched(NSArray<S
     return byLine;
 }
 
+static dispatch_queue_t meaningsMatchQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.prism.lyrics.meanings", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    });
+    return q;
+}
+
 void SGLyricsMeaningsFor(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
                          void (^done)(NSDictionary<NSNumber *, NSArray<SGLyricsMeaning *> *> *byLine)) {
     SGLyricsMeaningsLevel level = SGLyricsMeaningsShown();
@@ -590,7 +599,7 @@ void SGLyricsMeaningsFor(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
             done(@{});
             return;
         }
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        dispatch_async(meaningsMatchQueue(), ^{
             NSDictionary *byLine = matched(meanings, linesCopy, level);
             SGLog(@"meanings: %lu of %lu lines of %@ explained", (unsigned long)byLine.count, (unsigned long)linesCopy.count, trackID);
             dispatch_async(dispatch_get_main_queue(), ^{ done(byLine); });

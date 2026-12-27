@@ -10,9 +10,26 @@
 #import "SGResourceSampler.h"
 #import "SGResourcePiP.h"
 
-static const CGSize kPillSize = {186.0, 32.0};
-static const CGSize kCardSize = {266.0, 268.0};
+static const CGSize kPillSize = {216.0, 32.0};
+static const CGSize kCardSize = {276.0, 286.0};
 static const CGFloat kEdgeMargin = 10.0;
+
+static NSString *pipTruncateSafe(NSString *raw, NSUInteger maxChars) {
+    if (!raw.length || maxChars == 0) return @"";
+    if (raw.length <= maxChars) return raw;
+    if (maxChars <= 1) return @"…";
+    NSRange seq = [raw rangeOfComposedCharacterSequenceAtIndex:maxChars - 1];
+    NSUInteger cut = seq.location > 0 ? seq.location : (maxChars - 1);
+    return [[raw substringToIndex:cut] stringByAppendingString:@"…"];
+}
+
+static NSString *pipFormatCacheBytes(unsigned long long bytes) {
+    if (bytes == 0) return @"0 KB";
+    if (bytes < 1024ULL * 1024ULL) {
+        return [NSString stringWithFormat:@"%llu KB", MAX(1ULL, bytes / 1024ULL)];
+    }
+    return [NSString stringWithFormat:@"%.1f MB", (double)bytes / (1024.0 * 1024.0)];
+}
 
 static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     switch (state) {
@@ -239,11 +256,13 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     _cardTitle.text = @"Prism Monitor";
     [_cardView addSubview:_cardTitle];
 
-    _cardThermalPill = [[UILabel alloc] initWithFrame:CGRectMake(134, 9, 64, 16)];
-    _cardThermalPill.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+    _cardThermalPill = [[UILabel alloc] initWithFrame:CGRectMake(128, 9, 84, 16)];
+    _cardThermalPill.font = [UIFont monospacedDigitSystemFontOfSize:9.0 weight:UIFontWeightBold];
     _cardThermalPill.textColor = UIColor.blackColor;
     _cardThermalPill.backgroundColor = thermalBadgeColor(NSProcessInfoThermalStateNominal);
     _cardThermalPill.textAlignment = NSTextAlignmentCenter;
+    _cardThermalPill.adjustsFontSizeToFitWidth = YES;
+    _cardThermalPill.minimumScaleFactor = 0.75;
     _cardThermalPill.layer.cornerRadius = 8.0;
     _cardThermalPill.clipsToBounds = YES;
     _cardThermalPill.text = @"NOMINAL";
@@ -290,11 +309,11 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     div3.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
     [_cardView addSubview:div3];
 
-    _threadsLabel = [[UILabel alloc] initWithFrame:CGRectMake(11, 175, kCardSize.width - 22, 86)];
-    _threadsLabel.font = [UIFont monospacedSystemFontOfSize:9.8 weight:UIFontWeightRegular];
-    _threadsLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
-    _threadsLabel.numberOfLines = 6;
-    _threadsLabel.text = @"Top threads...";
+    _threadsLabel = [[UILabel alloc] initWithFrame:CGRectMake(11, 175, kCardSize.width - 22, 102)];
+    _threadsLabel.font = [UIFont monospacedSystemFontOfSize:9.6 weight:UIFontWeightRegular];
+    _threadsLabel.textColor = [UIColor colorWithWhite:0.80 alpha:1.0];
+    _threadsLabel.numberOfLines = 7;
+    _threadsLabel.text = @"Top consumers...";
     [_cardView addSubview:_threadsLabel];
 }
 
@@ -417,27 +436,31 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     _pillDot.backgroundColor = tColor;
     _cardDot.backgroundColor = tColor;
     _cardThermalPill.backgroundColor = tColor;
-    _cardThermalPill.text = snap.thermalStateLabel.uppercaseString;
+    NSString *badge = [snap thermalShortBadge];
+    _cardThermalPill.text = [NSString stringWithFormat:@"%@ · %@", snap.thermalStateLabel.uppercaseString, badge];
 
     NSString *fpsBit = snap.fps >= 0 ? [NSString stringWithFormat:@" · %.0ff", snap.fps] : @"";
-    _pillLabel.text = [NSString stringWithFormat:@"CPU %.0f%% · %.0fM%@", snap.totalCPUPercent, snap.physFootprintMB, fpsBit];
+    _pillLabel.text = [NSString stringWithFormat:@"CPU %.0f%% · %.0fM · %@%@", snap.totalCPUPercent, snap.physFootprintMB, badge, fpsBit];
 
-    double totalCache = snap.cacheRAMMB + snap.mediaCacheRAMMB;
+    unsigned long long totalCacheBytes = snap.cacheRAMBytes + snap.mediaCacheRAMBytes;
     NSString *fpsStr = snap.fps >= 0 ? [NSString stringWithFormat:@"%.0f", snap.fps] : @"--";
-    _metricsLabel.text = [NSString stringWithFormat:@"CPU %5.1f%%  ·  RAM %5.1f MB\nFPS %@  ·  Cache %4.1f MB",
+    _metricsLabel.text = [NSString stringWithFormat:@"CPU %5.1f%%  ·  RAM %5.1f MB\nFPS %@  ·  Cache %@",
                           snap.totalCPUPercent,
                           snap.physFootprintMB,
                           fpsStr,
-                          totalCache];
+                          pipFormatCacheBytes(totalCacheBytes)];
 
     SGSubsystemTelemetry sub = snap.subsystem;
     NSString *fluid = sub.fluidPausedForCanvas
         ? @"Paused(Canvas)"
         : (sub.fluidActiveViews > 0 ? [NSString stringWithFormat:@"%.0f/%dfps", snap.fluidMeasuredFPS, sub.fluidTargetFPS] : @"Idle");
+    int32_t shortEdge = (sub.canvasVideoWidth > 0 && sub.canvasVideoHeight > 0)
+        ? MIN(sub.canvasVideoWidth, sub.canvasVideoHeight)
+        : MAX(sub.canvasVideoWidth, sub.canvasVideoHeight);
     NSString *canvas = sub.canvasActive
         ? [NSString stringWithFormat:@"%@ %dp (%ds)",
            sub.canvasSource == SGTelemetryCanvasSourceAppleMusic ? @"AM" : @"SP",
-           MAX(sub.canvasVideoWidth, sub.canvasVideoHeight),
+           shortEdge,
            sub.canvasAttachedSurfaces]
         : @"Idle";
     NSString *spicy = sub.spicyDisplayLinkActive ? [NSString stringWithFormat:@"%.0ffps", snap.spicyMeasuredFPS] : @"Idle";
@@ -448,22 +471,25 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
 
     _subsystemsLabel.text = [NSString stringWithFormat:
         @"Main: %4.1f%%  Audio: %4.1f%%\n"
-         "Fluid: %-14s Spicy: %@\n"
+         "Fluid: %@  Spicy: %@\n"
          "Canvas: %@\n"
          "Haptics: %@\n"
          "Lyrics: %d net · %llu SQL",
         snap.mainThreadCPUPercent, snap.audioCPUPercent,
-        fluid.UTF8String, spicy,
+        pipTruncateSafe(fluid, 14), spicy,
         canvas,
         haptics,
         sub.lyricsNetInFlight, (unsigned long long)sub.lyricsSQLiteOpsTotal];
 
-    NSMutableString *thStr = [NSMutableString stringWithString:@"TOP THREADS\n"];
-    NSUInteger shown = MIN((NSUInteger)4, snap.topThreads.count);
+    NSMutableString *thStr = [NSMutableString stringWithString:@"TOP CONSUMERS (EMA)\n"];
+    NSUInteger shown = MIN((NSUInteger)5, snap.topSubsystems.count);
     for (NSUInteger i = 0; i < shown; i++) {
-        SGThreadSample *ts = snap.topThreads[i];
-        NSString *shortName = ts.name.length > 22 ? [[ts.name substringToIndex:21] stringByAppendingString:@"…"] : ts.name;
-        [thStr appendFormat:@"%4.1f%% %@\n", ts.cpuPercent, shortName];
+        SGSubsystemCPUSample *g = snap.topSubsystems[i];
+        NSString *subShort = pipTruncateSafe(g.subsystem, 18);
+        NSString *det = (g.topDetail.length && ![g.topDetail isEqualToString:g.subsystem])
+            ? [NSString stringWithFormat:@" (%@)", pipTruncateSafe(g.topDetail, 12)]
+            : @"";
+        [thStr appendFormat:@"%4.1f%% %@%@%s", g.smoothedCPUPercent, subShort, det, (i + 1 < shown) ? "\n" : ""];
     }
     _threadsLabel.text = thStr;
 }

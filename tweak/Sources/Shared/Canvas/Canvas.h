@@ -97,6 +97,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 @property (nonatomic, readonly) BOOL isPlaying;
 @property (nonatomic, readonly) BOOL isFullScreenNowPlayingActive;
 @property (nonatomic, readonly) BOOL hasActiveCanvasForCurrentTrack;
+@property (nonatomic, readonly) BOOL hasCachedReadyCanvasForCurrentTrack;
 
 - (void)registerSurface:(AVPlayerLayer *)layer role:(SGCanvasSurfaceRole)role;
 - (void)unregisterSurfaceForRole:(SGCanvasSurfaceRole)role;
@@ -105,6 +106,9 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 - (void)registerCompanionLayer:(AVPlayerLayer *)layer forRole:(SGCanvasSurfaceRole)role;
 - (void)unregisterCompanionLayerForRole:(SGCanvasSurfaceRole)role;
 - (void)setSurfaceVisible:(BOOL)visible role:(SGCanvasSurfaceRole)role;
+// Synchronously attaches & primes the Now Playing surface before the first presentation frame so
+// reopening Now Playing transitions straight into Canvas with zero static-cover flash.
+- (void)prepareNowPlayingSurfaceForPresentation;
 
 - (void)setFullscreenLyricsOccluding:(BOOL)occluding;
 - (void)setInlineLyricsOccluding:(BOOL)occluding;

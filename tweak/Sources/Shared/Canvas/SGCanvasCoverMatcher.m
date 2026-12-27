@@ -152,6 +152,18 @@ static SGSimilarityMetrics compareDownsampledFrames(const uint8_t a[kGridPixels 
                                    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     _memCache = [NSCache new];
     _memCache.countLimit = 128;
+    __weak typeof(self) weakSelf = self;
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n) {
+        [weakSelf cancelPending];
+    }];
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) {
+            [s->_memCache removeAllObjects];
+            [s cancelPending];
+        }
+    }];
     return self;
 }
 
@@ -234,37 +246,49 @@ static SGSimilarityMetrics compareDownsampledFrames(const uint8_t a[kGridPixels 
         AVAssetImageGenerator *imgGen = [AVAssetImageGenerator assetImageGeneratorWithAsset:avAsset];
         imgGen.appliesPreferredTrackTransform = YES;
         imgGen.maximumSize = CGSizeMake(64.0, 64.0);
-        imgGen.requestedTimeToleranceBefore = CMTimeMake(1, 2);
-        imgGen.requestedTimeToleranceAfter = CMTimeMake(1, 2);
+        // Snap strictly to the nearest keyframe (single I-frame decode instead of full 60-frame GOP).
+        imgGen.requestedTimeToleranceBefore = kCMTimePositiveInfinity;
+        imgGen.requestedTimeToleranceAfter = kCMTimePositiveInfinity;
         self->_activeGen = imgGen;
 
-        // Sample early frame (0.2s) and mid frame (2.0s) using synchronous tiny 64x64 decode on utility queue.
+        // Decode 1 keyframe at 0.0s first; only probe 1.5s if frame 0 is near-black (fade-in).
         NSArray<NSValue *> *times = @[
-            [NSValue valueWithCMTime:CMTimeMakeWithSeconds(0.2, 600)],
-            [NSValue valueWithCMTime:CMTimeMakeWithSeconds(2.0, 600)],
+            [NSValue valueWithCMTime:kCMTimeZero],
+            [NSValue valueWithCMTime:CMTimeMakeWithSeconds(1.5, 600)],
         ];
 
         double bestCombined = 0.0;
         BOOL matched = NO;
 
-        for (NSValue *tVal in times) {
-            if (gen != self->_generation) {
+        for (NSUInteger ti = 0; ti < times.count; ti++) {
+            NSValue *tVal = times[ti];
+            if (gen != self->_generation || SGAppIsBackgrounded()) {
                 [imgGen cancelAllCGImageGeneration];
+                self->_activeGen = nil;
                 return;
             }
             NSError *err = nil;
             CGImageRef frameCG = [imgGen copyCGImageAtTime:tVal.CMTimeValue actualTime:NULL error:&err];
             if (!frameCG) continue;
             uint8_t framePx[kGridPixels * 4];
-            if (downsampleCenterSquareRGBA(frameCG, framePx)) {
-                SGSimilarityMetrics m = compareDownsampledFrames(coverPx, framePx);
-                if (m.combined > bestCombined) bestCombined = m.combined;
-                if (m.combined >= kMinCombinedScore && m.colorSim >= kMinColorScore && m.structSim >= kMinStructScore) {
-                    matched = YES;
-                }
-            }
+            BOOL sampled = downsampleCenterSquareRGBA(frameCG, framePx);
             CGImageRelease(frameCG);
-            if (matched) break;
+            if (!sampled) continue;
+
+            double avgLuma = 0.0;
+            for (NSUInteger pi = 0; pi < kGridPixels; pi++) {
+                avgLuma += (0.2126 * framePx[pi * 4 + 0] + 0.7152 * framePx[pi * 4 + 1] + 0.0722 * framePx[pi * 4 + 2]) / 255.0;
+            }
+            avgLuma /= (double)kGridPixels;
+
+            SGSimilarityMetrics m = compareDownsampledFrames(coverPx, framePx);
+            if (m.combined > bestCombined) bestCombined = m.combined;
+            if (m.combined >= kMinCombinedScore && m.colorSim >= kMinColorScore && m.structSim >= kMinStructScore) {
+                matched = YES;
+                break;
+            }
+            // If frame 0 has real image content (not a black fade-in), don't waste a second decode.
+            if (ti == 0 && avgLuma >= 0.07) break;
         }
 
         self->_activeGen = nil;
