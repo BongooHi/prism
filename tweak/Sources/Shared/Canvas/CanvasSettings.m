@@ -347,9 +347,19 @@ UIViewController *SGCanvasSettingsPage(void) {
     };
     lockScreenRow.visible = ^BOOL { return masterOn() && hasLockScreenAPI; };
 
-    SGModRow *lockScreenStatusRow = SGStatRow(@"Lock Screen Status", ^NSString *{
+    SGModRow *lockScreenStatusRow = SGStatActionRow(@"Lock Screen Status", nil, ^NSString *{
         return SGTelemetryLockScreenSummary(SGTelemetrySnapshot());
+    }, ^{
+        NSString *full = SGTelemetryLockScreenSummary(SGTelemetrySnapshot());
+        UIPasteboard.generalPasteboard.string = full ?: @"";
+        SGPlayFeedback(SGFeedbackAdd);
+        UIAlertController *copied = [UIAlertController alertControllerWithTitle:@"Copied Lock Screen Status"
+                                                                        message:full
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+        [copied addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [SGTopController() presentViewController:copied animated:YES completion:nil];
     });
+    lockScreenStatusRow.multilineValue = YES;
     lockScreenStatusRow.visible = ^BOOL { return masterOn() && hasLockScreenAPI && SGCanvasLockScreenEnabled(); };
 
     // Storage & Downloads section

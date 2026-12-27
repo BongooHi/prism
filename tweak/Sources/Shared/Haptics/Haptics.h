@@ -111,9 +111,11 @@ double SGMusicElementStrength(NSString *key, NSInteger fallbackPercent);
 double SGMusicBassCutoffHz(void);
 SGMusicFollows SGMusicHapticsFollows(void);
 
-// Dedicated Music Haptics settings page & short status summary ("On · 100%" / "Off").
+// Dedicated Music Haptics settings page, short status summary ("On · 100%" / "Off"),
+// and Now Playing menu subtitle ("On · 5-Band", "On · System", or "Off").
 UIViewController *SGMusicHapticsSettingsPage(void);
 NSString *SGMusicHapticsSummary(void);
+NSString *SGMusicHapticsMenuStatus(void);
 
 // Dedicated Interface Haptics settings page & short status summary ("On · 100%" / "Off").
 UIViewController *SGInterfaceHapticsSettingsPage(void);

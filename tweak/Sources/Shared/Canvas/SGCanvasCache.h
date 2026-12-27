@@ -29,11 +29,13 @@
                        completion:(void (^)(NSURL *proxy144URL))completion;
 
 // Lock Screen (MPMediaItemAnimatedArtwork) async helper:
-// Returns a symlink-resolved, faststart local file:// .mp4 URL for 1x1 or 3x4, waiting up to
-// timeoutSec for an in-flight download (and generating a 540x540 center-cropped 1:1 .mp4 from
-// a tall stream when want1x1 is requested on a tall-only Canvas). Always calls completion once.
+// Returns a symlink-resolved, faststart, video-only local file:// .mp4 URL staged inside real
+// NSTemporaryDirectory()/PrismLockScreenArt/<artworkID>.mp4 for 1x1 or 3x4, waiting up to
+// timeoutSec for an in-flight download (and transcoding a clean 3:4 540x720 or 1:1 540x540 copy
+// when the source aspect ratio does not match). Always calls completion once.
 - (void)waitForLocalFullMP4ForAsset:(SGCanvasAsset *)asset
                             want1x1:(BOOL)want1x1
+                          artworkID:(NSString *)artworkID
                          timeoutSec:(NSTimeInterval)timeoutSec
                          completion:(void (^)(NSURL *fileURL, NSString *errorReason))completion;
 

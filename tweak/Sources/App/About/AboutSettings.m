@@ -47,7 +47,7 @@ UIViewController *SGAboutPage(void) {
         SGSection(@"Resources", @[
             withSymbol(SGLinkRow(@"Source Repository", @"github.com/BongooHi/prism", SGRepoURL), @"chevron.left.forwardslash.chevron.right"),
             withSymbol(SGPageRow(@"Licenses & Credits", ^UIViewController *{ return SGLicensesPage(); }), @"doc.text"),
-            withSymbol(SGActionRow(@"Welcome Tour", nil, ^{ SGShowOnboarding(); }), @"map"),
+            withSymbol(SGActionRow(@"Show Welcome Screen", nil, ^{ SGShowWelcomeScreen(); }), @"sparkles"),
         ]),
         SGBackupSection(),
         SGSection(nil, @[reset]),

@@ -608,12 +608,22 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
 }
 
 - (void)readValues {
+    BOOL needsHeightRefresh = NO;
     for (UITableViewCell *cell in self.tableView.visibleCells) {
         NSIndexPath *path = [self.tableView indexPathForCell:cell];
         if (!path) continue;
         SGModRow *row = [self rowAt:path];
         if (!row.value || row.page) continue;
         NSString *next = row.value() ?: @"";
+        if (row.multilineValue) {
+            UIListContentConfiguration *cfg = [cell.contentConfiguration isKindOfClass:UIListContentConfiguration.class]
+                ? (UIListContentConfiguration *)cell.contentConfiguration : nil;
+            if (!cfg || [cfg.secondaryText ?: @"" isEqualToString:next]) continue;
+            cfg.secondaryText = next;
+            cell.contentConfiguration = cfg;
+            needsHeightRefresh = YES;
+            continue;
+        }
         if (row.disclosure) {
             UILabel *existing = [cell.accessoryView.subviews.firstObject isKindOfClass:UILabel.class]
                 ? (UILabel *)cell.accessoryView.subviews.firstObject : nil;
@@ -631,6 +641,12 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
             label.bounds = CGRectMake(0, 0, 175.0, label.bounds.size.height);
         }
         [cell setNeedsLayout];
+    }
+    if (needsHeightRefresh && self.tableView.window) {
+        [UIView performWithoutAnimation:^{
+            [self.tableView beginUpdates];
+            [self.tableView endUpdates];
+        }];
     }
 }
 
@@ -701,9 +717,16 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
         return cell;
     }
     UITableViewCell *cell = SGDequeueCell(table, @"row");
-    SGFillCell(cell, row.title, row.subtitle, row.color, row.symbol);
+    NSString *initialSubtitle = row.multilineValue && row.value ? (row.value() ?: @"") : row.subtitle;
+    SGFillCell(cell, row.title, initialSubtitle, row.color, row.symbol);
     UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
     if (row.color) content.secondaryTextProperties.color = row.color;
+    if (row.multilineValue) {
+        content.secondaryTextProperties.numberOfLines = 0;
+        content.secondaryTextProperties.lineBreakMode = NSLineBreakByWordWrapping;
+        content.secondaryTextProperties.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+        content.textToSecondaryTextVerticalPadding = 4.0;
+    }
     BOOL tile = row.symbol && !row.color;
     if (tile) content.image = SGBadgeImage(row.symbol, row.badgeColor ?: SGBadgeColorForSymbol(row.symbol, row.title));
     cell.contentConfiguration = content;
@@ -737,6 +760,16 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     } else if (row.page || row.disclosure) {
         cell.accessoryView = row.value ? valueAndChevron(row.value()) : SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    } else if (row.multilineValue && row.value) {
+        if (row.action) {
+            UIImageView *copyIcon = SGSymbolView(@"doc.on.doc", 14, UIImageSymbolWeightRegular, 20);
+            copyIcon.tintColor = SGGrey();
+            cell.accessoryView = copyIcon;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        } else {
+            cell.accessoryView = nil;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
     } else if (row.value) {
         cell.accessoryView = clampedValueLabel(row.value(), 175.0);
         cell.selectionStyle = row.action ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;

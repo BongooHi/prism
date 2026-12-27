@@ -32,7 +32,7 @@
 #import "Redesigned/Player/PlayerLayout.h"
 
 NSString *const SGRedesignedUIInfo =
-    @"Prism's Liquid Glass interface, designed around translucent materials, full-bleed artwork, and Apple Music-inspired layouts.\n\n"
+    @"Prism's custom interface featuring translucent glass chrome, full-bleed artwork, and an Apple Music-inspired layout.\n\n"
      "Turning this off restores Spotify's standard interface without resetting your saved preferences.";
 
 void SGSetRedesignedUI(BOOL on) {
@@ -41,7 +41,7 @@ void SGSetRedesignedUI(BOOL on) {
 
 static void offerRestart(BOOL on) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart Spotify"
-        message:on ? @"Liquid Glass Interface will take effect the next time Spotify opens." : @"Spotify's standard interface will be restored the next time Spotify opens."
+        message:on ? @"Prism Interface will take effect the next time Spotify opens." : @"Spotify's standard interface will be restored the next time Spotify opens."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
@@ -51,9 +51,9 @@ static void offerRestart(BOOL on) {
 }
 
 static SGModRow *unavailableRow(void) {
-    SGModRow *row = SGStatActionRow(@"Liquid Glass Interface", nil, ^NSString *{ return @"Requires iOS 26"; }, ^{
+    SGModRow *row = SGStatActionRow(@"Prism Interface", nil, ^NSString *{ return @"Requires iOS 26"; }, ^{
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Requires iOS 26"
-            message:[NSString stringWithFormat:@"Liquid Glass Interface requires iOS 26 or later. This device is running iOS %@, so Prism uses Spotify's standard layout with all compatible enhancements enabled.", UIDevice.currentDevice.systemVersion]
+            message:[NSString stringWithFormat:@"Prism Interface requires iOS 26 or later. This device is running iOS %@, so Prism uses Spotify's standard layout with all compatible enhancements enabled.", UIDevice.currentDevice.systemVersion]
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         [SGTopController() presentViewController:alert animated:YES completion:nil];
@@ -129,7 +129,7 @@ static UIViewController *lyricsTranslationPage(void) {
     } else {
         [sections addObject:SGNotedSection(@"Language", @[
             SGWithSymbol(SGLyricsTranslationLanguageRow(), @"character.book.closed.fill"),
-        ], @"Translation and romanization overlays are available when Liquid Glass Interface is enabled.")];
+        ], @"Translation and romanization overlays are available when Prism Interface is enabled.")];
     }
     return [[SGModPage alloc] initWithTitle:@"Translation & Romanization" intro:nil sections:sections footer:nil];
 }
@@ -190,7 +190,7 @@ SGModSection *SGAppearanceSection(void) {
         return SGNotedSection(@"Appearance", rows, @"Interface changes take effect after restarting Spotify. App Icon applies immediately.");
     }
 
-    SGModRow *redesign = SGOptionRow(@"Liquid Glass Interface", nil, SGKeyRedesign);
+    SGModRow *redesign = SGOptionRow(@"Prism Interface", nil, SGKeyRedesign);
     redesign.glows = YES;
     redesign.info = SGRedesignedUIInfo;
     redesign.changed = ^(BOOL on) {

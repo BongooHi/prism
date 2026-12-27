@@ -201,6 +201,19 @@ static UIImage *renderBorderlessPrism(CGSize size, BOOL spectrumOnly) {
     }];
 }
 
+UIImage *SGPrismEmblemImage(CGSize size) {
+    if (size.width < 8 || size.height < 8) size = CGSizeMake(74, 48);
+    UIImage *spectrum = renderBorderlessPrism(size, YES);
+    UIImage *body = renderBorderlessPrism(size, NO);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = UIScreen.mainScreen.scale;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+        [spectrum drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        [body drawInRect:CGRectMake(0, 0, size.width, size.height)];
+    }];
+}
+
 // Strictly horizontal (y = 0.5 -> 0.5) 2x-repeating optical spectrum so translating by -W wraps
 // with bit-identical pixels at every y coordinate — zero jump or snap even after watching for hours.
 static CAGradientLayer *makeSeamlessHorizontalFlowLayer(void) {

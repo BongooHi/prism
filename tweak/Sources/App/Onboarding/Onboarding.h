@@ -1,11 +1,11 @@
-// Onboarding: a welcome page over Home the first time this build runs, in glass: a pick between
-// the redesign (offered first) and Spotify's own look, and a line on holding Home for Mod Settings.
-// The look is picked at launch, so a changed pick ends the welcome in a restart. The Mod page
-// offers it again.
+// Onboarding / Welcome screen: presented once over Home after updating (gated by a versioned pref
+// key), and replayable anytime from Prism Settings > Diagnostics & About > Show Welcome Screen.
 #import <UIKit/UIKit.h>
 
 #define SGKeyOnboardingSeen @"spotifyglass.onboarding.seen"
+#define SGKeyWelcomeSeenV1  @"spotifyglass.welcome.seen.v1"
 
-// Presents the tour over the top of the app; does nothing while it is already up.
+// Presents Prism's Welcome screen over the top of the app; does nothing while already showing.
+void SGShowWelcomeScreen(void);
 void SGShowOnboarding(void);
 BOOL SGOnboardingShowing(void);

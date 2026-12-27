@@ -230,13 +230,25 @@ static __weak SGRGlassMenuOverlay *sg_activeMenu;
 
 @end
 
-static void presentModalNav(UIViewController *vc) {
+static void presentModalNav(UIViewController *vc, BOOL sheetDetents) {
     UIViewController *top = SGTopController();
     if (!top || !vc) return;
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     nav.navigationBar.barStyle = UIBarStyleBlack;
     nav.navigationBar.tintColor = UIColor.whiteColor;
+    if (sheetDetents) {
+        UISheetPresentationController *sheet = nav.sheetPresentationController;
+        if (sheet) {
+            sheet.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent,
+                UISheetPresentationControllerDetent.largeDetent,
+            ];
+            sheet.prefersGrabberVisible = YES;
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = YES;
+            sheet.preferredCornerRadius = 26.0;
+        }
+    }
     __weak UINavigationController *weakNav = nav;
     UIAction *close = [UIAction actionWithHandler:^(__unused UIAction *a) {
         [weakNav dismissViewControllerAnimated:YES completion:nil];
@@ -288,7 +300,8 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
     UIDeferredMenuElement *provider = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
         BOOL lyricsOpen = SGRPlayerLyricsOpen();
         BOOL queueOpen = SGRPlayerQueueOpen();
-        BOOL musicHapticsOn = SGFlag(SGKeyMusicHaptics, NO);
+        NSString *hapticsStatus = SGMusicHapticsMenuStatus();
+        BOOL musicHapticsOn = ![hapticsStatus isEqualToString:@"Off"];
         BOOL sleepOn = SGRSleepTimerActive();
         NSString *dspSummary = SGDSPSummary();
 
@@ -331,7 +344,7 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
                                             image:[UIImage systemImageNamed:@"waveform"]
                                        identifier:nil
                                           handler:^(__unused UIAction *a) {
-            presentModalNav(SGDSPSettingsPage());
+            presentModalNav(SGDSPSettingsPage(), NO);
         }];
         dsp.subtitle = dspSummary;
 
@@ -339,11 +352,10 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
                                                 image:[UIImage systemImageNamed:@"iphone.radiowaves.left.and.right"]
                                            identifier:nil
                                               handler:^(__unused UIAction *a) {
-            BOOL next = !SGFlag(SGKeyMusicHaptics, NO);
-            SGSetEnabled(SGKeyMusicHaptics, next);
-            SGSetMusicHapticsEnabled(next);
-            SGPlayFeedback(SGFeedbackToggle);
+            SGPlayFeedback(SGFeedbackSheet);
+            presentModalNav(SGMusicHapticsSettingsPage(), YES);
         }];
+        haptics.subtitle = hapticsStatus;
         haptics.state = musicHapticsOn ? UIMenuElementStateOn : UIMenuElementStateOff;
 
         UIAction *sleep = [UIAction actionWithTitle:@"Sleep Timer"
@@ -409,7 +421,8 @@ void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
 
     BOOL lyricsAvail = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen();
     BOOL lyricsOpen = SGRPlayerLyricsOpen();
-    BOOL musicHapticsOn = SGFlag(SGKeyMusicHaptics, NO);
+    NSString *hapticsStatus = SGMusicHapticsMenuStatus();
+    BOOL musicHapticsOn = ![hapticsStatus isEqualToString:@"Off"];
     BOOL sleepOn = SGRSleepTimerActive();
     NSString *dspSummary = SGDSPSummary();
 
@@ -427,13 +440,11 @@ void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
             SGRPlayerToggleQueue();
         }),
         makeItem(@"Audio Effects", dspSummary, @"waveform", YES, ![dspSummary isEqualToString:@"Off"], NO, ^{
-            presentModalNav(SGDSPSettingsPage());
+            presentModalNav(SGDSPSettingsPage(), NO);
         }),
-        makeItem(@"Music Haptics", musicHapticsOn ? @"On" : @"Off", @"iphone.radiowaves.left.and.right",
+        makeItem(@"Music Haptics", hapticsStatus, @"iphone.radiowaves.left.and.right",
                  YES, musicHapticsOn, NO, ^{
-            BOOL next = !SGFlag(SGKeyMusicHaptics, NO);
-            SGSetEnabled(SGKeyMusicHaptics, next);
-            SGSetMusicHapticsEnabled(next);
+            presentModalNav(SGMusicHapticsSettingsPage(), YES);
         }),
         makeItem(@"Sleep Timer", sleepOn ? SGRSleepTimerSummary() : @"Off", @"moon.fill",
                  YES, sleepOn, NO, ^{

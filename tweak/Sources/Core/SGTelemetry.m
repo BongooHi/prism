@@ -1,3 +1,4 @@
+#import <os/lock.h>
 #import <stdatomic.h>
 #import "SGTelemetry.h"
 
@@ -38,6 +39,10 @@ static atomic_uint_fast32_t sg_lsVideoCalls;
 static atomic_uint_fast32_t sg_lsResultKB;
 static atomic_int_fast32_t sg_lsCodec;
 static atomic_int_fast32_t sg_lsStatus;
+static atomic_int_fast32_t sg_lsWidth;
+static atomic_int_fast32_t sg_lsHeight;
+static os_unfair_lock sg_lsDetailLock = OS_UNFAIR_LOCK_INIT;
+static NSString *sg_lsDetail;
 
 void SGTelemetryFluidSetState(int32_t activeViews, int32_t targetFPS, BOOL pausedForCanvas) {
     atomic_store_explicit(&sg_fluidActiveViews, activeViews, memory_order_relaxed);
@@ -131,17 +136,30 @@ void SGTelemetryLockScreenNotePreviewCall(void) {
     atomic_fetch_add_explicit(&sg_lsPreviewCalls, 1, memory_order_relaxed);
 }
 
-void SGTelemetryLockScreenNoteVideoCall(int32_t status, uint32_t fileKB, int32_t codecKind) {
+void SGTelemetryLockScreenNoteVideoCallEx(int32_t status, uint32_t fileKB, int32_t codecKind, int32_t width, int32_t height, NSString *detail) {
     if (status == SGTelemetryLockScreenWaiting) {
         atomic_fetch_add_explicit(&sg_lsVideoCalls, 1, memory_order_relaxed);
     } else if (status == SGTelemetryLockScreenOK) {
         atomic_store_explicit(&sg_lsResultKB, fileKB, memory_order_relaxed);
         atomic_store_explicit(&sg_lsCodec, codecKind, memory_order_relaxed);
+        atomic_store_explicit(&sg_lsWidth, width, memory_order_relaxed);
+        atomic_store_explicit(&sg_lsHeight, height, memory_order_relaxed);
     } else {
         atomic_store_explicit(&sg_lsResultKB, 0, memory_order_relaxed);
         atomic_store_explicit(&sg_lsCodec, SGTelemetryLockScreenCodecUnknown, memory_order_relaxed);
+        atomic_store_explicit(&sg_lsWidth, 0, memory_order_relaxed);
+        atomic_store_explicit(&sg_lsHeight, 0, memory_order_relaxed);
     }
     atomic_store_explicit(&sg_lsStatus, status, memory_order_relaxed);
+    if (detail != nil || status != SGTelemetryLockScreenWaiting) {
+        os_unfair_lock_lock(&sg_lsDetailLock);
+        sg_lsDetail = detail.length ? [detail copy] : nil;
+        os_unfair_lock_unlock(&sg_lsDetailLock);
+    }
+}
+
+void SGTelemetryLockScreenNoteVideoCall(int32_t status, uint32_t fileKB, int32_t codecKind) {
+    SGTelemetryLockScreenNoteVideoCallEx(status, fileKB, codecKind, 0, 0, nil);
 }
 
 NSString *SGTelemetryLockScreenSummary(SGSubsystemTelemetry snap) {
@@ -152,6 +170,10 @@ NSString *SGTelemetryLockScreenSummary(SGSubsystemTelemetry snap) {
     else if (snap.lockScreenSupported3x4) keys = @"3x4";
 
     NSString *inj = (snap.lockScreenInjected1x1 || snap.lockScreenInjected3x4) ? @"Y" : @"N";
+
+    os_unfair_lock_lock(&sg_lsDetailLock);
+    NSString *detail = [sg_lsDetail copy];
+    os_unfair_lock_unlock(&sg_lsDetailLock);
 
     NSString *res = @"idle";
     switch (snap.lockScreenStatus) {
@@ -165,20 +187,29 @@ NSString *SGTelemetryLockScreenSummary(SGSubsystemTelemetry snap) {
             NSString *codec = @"MP4";
             if (snap.lockScreenCodec == SGTelemetryLockScreenCodecH264) codec = @"H264";
             else if (snap.lockScreenCodec == SGTelemetryLockScreenCodecHEVC) codec = @"HEVC";
-            res = [NSString stringWithFormat:@"ok %@ %@", sz, codec];
+            if (snap.lockScreenWidth > 0 && snap.lockScreenHeight > 0) {
+                res = [NSString stringWithFormat:@"ok %@ %dx%d %@", sz, (int)snap.lockScreenWidth, (int)snap.lockScreenHeight, codec];
+            } else {
+                res = [NSString stringWithFormat:@"ok %@ %@", sz, codec];
+            }
             break;
         }
         case SGTelemetryLockScreenNil:
-            res = @"nil";
+            res = detail.length ? [NSString stringWithFormat:@"nil (%@)", detail] : @"nil";
             break;
         case SGTelemetryLockScreenError:
-            res = @"err";
+            res = detail.length ? [NSString stringWithFormat:@"err (%@)", detail] : @"err";
             break;
         default:
             break;
     }
-    return [NSString stringWithFormat:@"keys=%@ · inj=%@ · prev=%u · vid=%u · %@",
-            keys, inj, (unsigned)snap.lockScreenPreviewCalls, (unsigned)snap.lockScreenVideoCalls, res];
+
+    NSMutableString *out = [NSMutableString stringWithFormat:@"keys=%@ · inj=%@ · prev=%u · vid=%u · res=%@",
+                            keys, inj, (unsigned)snap.lockScreenPreviewCalls, (unsigned)snap.lockScreenVideoCalls, res];
+    if (snap.lockScreenStatus == SGTelemetryLockScreenOK && detail.length) {
+        [out appendFormat:@"\npath=%@", detail];
+    }
+    return out;
 }
 
 SGSubsystemTelemetry SGTelemetrySnapshot(void) {
@@ -218,5 +249,7 @@ SGSubsystemTelemetry SGTelemetrySnapshot(void) {
     snap.lockScreenResultKB = atomic_load_explicit(&sg_lsResultKB, memory_order_relaxed);
     snap.lockScreenCodec = atomic_load_explicit(&sg_lsCodec, memory_order_relaxed);
     snap.lockScreenStatus = atomic_load_explicit(&sg_lsStatus, memory_order_relaxed);
+    snap.lockScreenWidth = atomic_load_explicit(&sg_lsWidth, memory_order_relaxed);
+    snap.lockScreenHeight = atomic_load_explicit(&sg_lsHeight, memory_order_relaxed);
     return snap;
 }

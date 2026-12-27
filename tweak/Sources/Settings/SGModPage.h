@@ -42,8 +42,10 @@
 @property (nonatomic, copy) void (^setNumber)(double value);
 @property (nonatomic, copy) NSString *(^format)(double value);
 // An action row that renders a trailing disclosure chevron (and optional value) like a page row,
-// and an embedded custom view row with a fixed height.
+// a multi-line live value row (renders `value()` wrapping freely underneath the title instead of
+// truncating in the trailing accessory), and an embedded custom view row with a fixed height.
 @property (nonatomic) BOOL disclosure;
+@property (nonatomic) BOOL multilineValue;
 @property (nonatomic, strong) UIView *customView;
 @property (nonatomic) CGFloat customHeight;
 @end

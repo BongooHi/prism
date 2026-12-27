@@ -74,6 +74,8 @@ typedef struct {
     uint32_t lockScreenResultKB;
     int32_t lockScreenCodec;
     int32_t lockScreenStatus;
+    int32_t lockScreenWidth;
+    int32_t lockScreenHeight;
 } SGSubsystemTelemetry;
 
 // Posted on the main queue whenever full-bleed Now Playing Canvas rendering starts or stops,
@@ -117,6 +119,7 @@ void SGTelemetryLockScreenSetSupported(BOOL apiPresent, BOOL sup1x1, BOOL sup3x4
 void SGTelemetryLockScreenSetInjected(BOOL inj1x1, BOOL inj3x4);
 void SGTelemetryLockScreenNotePreviewCall(void);
 void SGTelemetryLockScreenNoteVideoCall(int32_t status, uint32_t fileKB, int32_t codecKind);
+void SGTelemetryLockScreenNoteVideoCallEx(int32_t status, uint32_t fileKB, int32_t codecKind, int32_t width, int32_t height, NSString *detail);
 NSString *SGTelemetryLockScreenSummary(SGSubsystemTelemetry snap);
 
 // Atomic snapshot read by Resource Monitor (~1 Hz, only when enabled).

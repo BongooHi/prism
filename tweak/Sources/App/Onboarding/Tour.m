@@ -1,355 +1,539 @@
+// Prism Welcome Screen: first-party obsidian & spectral glass onboarding sheet shown once on first
+// launch after updating (gated by SGKeyWelcomeSeenV1) and replayable anytime from Diagnostics & About.
+// Uses lightweight CALayer / CAGradientLayer animations only, stopped immediately on dismiss so
+// zero GPU or CPU cost remains after closing.
+#import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
-#import "Onboarding.h"
+#import "Shared/Haptics/Haptics.h"
 #import "App/About/About.h"
-#import "App/Pages.h"
 #import "App/Donate/Donate.h"
+#import "App/PrismHeroHeader.h"
+#import "Onboarding.h"
 
-static const CGFloat kMargin = 24;
-static const CGFloat kCardRadius = 22;
-
-#pragma mark - glass
-
-// A view whose glass pane follows its bounds; the panes in SGGlass.m are laid out by their hosts.
-@interface SGGlassView : UIView
-@property (nonatomic) CGFloat radius;
-@property (nonatomic) BOOL capsule;
-@end
-
-@implementation SGGlassView
-static char kPaneKey;
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    UIVisualEffectView *pane = SGGlassFor(self, &kPaneKey);
-    pane.frame = self.bounds;
-    SGShapeGlass(pane, self.radius, self.capsule);
-}
-@end
-
-static UIButton *glassButton(NSString *title) {
-    UIButtonConfiguration *config;
-    if (@available(iOS 26.0, *)) config = [UIButtonConfiguration prominentGlassButtonConfiguration];
-    else config = [UIButtonConfiguration filledButtonConfiguration];
-    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    config.baseBackgroundColor = SGGreen();
-    config.baseForegroundColor = UIColor.blackColor;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(15, 20, 15, 20);
-    config.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]}];
-    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
-    button.translatesAutoresizingMaskIntoConstraints = NO;
-    return button;
+static UIColor *hexColor(uint32_t hex, CGFloat alpha) {
+    return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0
+                           green:((hex >> 8) & 0xFF) / 255.0
+                            blue:(hex & 0xFF) / 255.0
+                           alpha:alpha];
 }
 
-#pragma mark - the choice
+#pragma mark - Glass Highlight Tile
 
-// One of the two looks, as a glass card: symbol, name, a line on what it brings, and a check
-// when it is the one picked.
-@interface SGLookCard : UIControl
-- (instancetype)initWithSymbol:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)subtitle;
-// A look this phone cannot run: the card stays on the page, greyed and untappable, and says why.
-- (void)makeUnavailable:(NSString *)reason;
+@interface SGWelcomeTile : UIView
+- (instancetype)initWithSymbol:(NSString *)symbol tint:(UIColor *)tint title:(NSString *)title;
 @end
 
-@implementation SGLookCard {
-    SGGlassView *_glass;
-    UIImageView *_check;
-    UILabel *_line;
+@implementation SGWelcomeTile {
+    UIVisualEffectView *_glass;
 }
 
-- (instancetype)initWithSymbol:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)subtitle {
+- (instancetype)initWithSymbol:(NSString *)symbol tint:(UIColor *)tint title:(NSString *)title {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
-    UIImageView *icon = SGSymbolView(symbol, 17, UIImageSymbolWeightSemibold, 36);
-    icon.tintColor = UIColor.whiteColor;
-    icon.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
-    icon.layer.cornerRadius = 10;
-    icon.layer.cornerCurve = kCACornerCurveContinuous;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    self.clipsToBounds = YES;
+    self.layer.cornerRadius = 18.0;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.layer.borderWidth = 0.5;
+    self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
 
-    UILabel *name = [UILabel new];
-    name.text = title;
-    name.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    name.textColor = UIColor.whiteColor;
-    UILabel *line = [UILabel new];
-    line.text = subtitle;
-    line.font = [UIFont systemFontOfSize:13];
-    line.textColor = SGGrey();
-    line.numberOfLines = 0;
-    _line = line;
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[name, line]];
-    text.axis = UILayoutConstraintAxisVertical;
-    text.spacing = 2;
-
-    _check = SGSymbolView(@"circle", 22, UIImageSymbolWeightRegular, 26);
-
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[icon, text, _check]];
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 14;
-    row.userInteractionEnabled = NO;
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [text setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
-    [text setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh - 1 forAxis:UILayoutConstraintAxisHorizontal];
-
-    _glass = [SGGlassView new];
-    _glass.radius = kCardRadius;
+    _glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _glass.userInteractionEnabled = NO;
     _glass.translatesAutoresizingMaskIntoConstraints = NO;
-    self.clipsToBounds = YES;
-    self.layer.cornerRadius = kCardRadius;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.layer.borderColor = SGGreen().CGColor;
+    SGShapeGlass(_glass, 18.0, NO);
     [self addSubview:_glass];
-    [self addSubview:row];
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20.0 weight:UIImageSymbolWeightMedium];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol withConfiguration:cfg]];
+    icon.tintColor = tint;
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *label = [UILabel new];
+    label.text = title;
+    label.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    label.textColor = [UIColor colorWithWhite:0.94 alpha:1.0];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.numberOfLines = 2;
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.85;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[icon, label]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 7.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_glass.contentView addSubview:stack];
+
     [NSLayoutConstraint activateConstraints:@[
         [_glass.topAnchor constraintEqualToAnchor:self.topAnchor],
         [_glass.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
         [_glass.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [_glass.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [icon.widthAnchor constraintEqualToConstant:36],
-        [icon.heightAnchor constraintEqualToConstant:36],
-        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
-        [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
-        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:16],
-        [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-16],
+
+        [icon.heightAnchor constraintEqualToConstant:24.0],
+        [stack.centerXAnchor constraintEqualToAnchor:_glass.contentView.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:_glass.contentView.centerYAnchor],
+        [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:_glass.contentView.leadingAnchor constant:8.0],
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:_glass.contentView.trailingAnchor constant:-8.0],
     ]];
     return self;
 }
 
-- (void)setSelected:(BOOL)selected {
-    [super setSelected:selected];
-    _check.image = [UIImage systemImageNamed:selected ? @"checkmark.circle.fill" : @"circle"
-                           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
-    _check.tintColor = selected ? SGGreen() : SGGrey();
-    self.layer.borderWidth = selected ? 2 : 0;
+@end
+
+#pragma mark - High-Contrast Pill CTA Button
+
+@interface SGWelcomePillButton : UIControl
+- (instancetype)initWithTitle:(NSString *)title;
+@end
+
+@implementation SGWelcomePillButton {
+    UILabel *_titleLabel;
+}
+
+- (instancetype)initWithTitle:(NSString *)title {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    self.backgroundColor = UIColor.whiteColor;
+    self.layer.cornerRadius = 27.0;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.layer.shadowOpacity = 0.32f;
+    self.layer.shadowRadius = 18.0;
+    self.layer.shadowOffset = CGSizeMake(0, 8);
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    self.accessibilityLabel = title;
+
+    _titleLabel = [UILabel new];
+    _titleLabel.text = title;
+    _titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    _titleLabel.textColor = hexColor(0x06070B, 1.0);
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.userInteractionEnabled = NO;
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_titleLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.heightAnchor constraintEqualToConstant:54.0],
+        [_titleLabel.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_titleLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+    ]];
+    return self;
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
-    if (self.enabled) self.alpha = highlighted ? 0.6 : 1;
-}
-
-- (void)makeUnavailable:(NSString *)reason {
-    self.selected = NO;
-    self.enabled = NO;
-    self.alpha = 0.45;
-    _line.text = reason;
-    _check.image = [UIImage systemImageNamed:@"lock.fill"
-                           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]];
-    _check.tintColor = SGGrey();
+    [UIView animateWithDuration:0.16
+                          delay:0
+                        options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.97, 0.97) : CGAffineTransformIdentity;
+        self.alpha = highlighted ? 0.88 : 1.0;
+    } completion:nil];
 }
 
 @end
 
-#pragma mark - the tour
+#pragma mark - Welcome View Controller
 
-// One page, the one choice worth making now: the redesign or Spotify's own look. Everything else
-// waits in Mod Settings.
-@interface SGOnboardingController : UIViewController
+@interface SGWelcomeController : UIViewController
 @end
 
-@implementation SGOnboardingController {
-    UIImageView *_hero;
-    SGLookCard *_redesigned, *_legacy;
-    UIView *_beta;
-    UIButton *_primary;
+@implementation SGWelcomeController {
+    CAGradientLayer *_obsidianBackdrop;
+    UIView *_contentContainer;
+
+    UIView *_emblemStage;
+    CALayer *_auraHost;
+    CAGradientLayer *_auraCool;
+    CAGradientLayer *_auraWarm;
+    UIVisualEffectView *_emblemGlass;
+    UIImageView *_emblemMark;
+
+    UILabel *_titleLabel;
+    UILabel *_subtitleLabel;
+    UIStackView *_highlightStrip;
+    UIStackView *_tipRow;
+    SGWelcomePillButton *_ctaButton;
+    BOOL _dismissing;
+    BOOL _hasAnimatedIn;
 }
 
 - (instancetype)init {
     if (!(self = [super initWithNibName:nil bundle:nil])) return nil;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.modalPresentationStyle = UIModalPresentationOverFullScreen;
     self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
     return self;
 }
 
-// Under the cards while the redesign is picked: it is a beta, and a bug report is the way to help.
-- (UIView *)betaNote {
-    UIImageView *icon = SGSymbolView(@"exclamationmark.triangle.fill", 15, UIImageSymbolWeightSemibold, 22);
-    icon.tintColor = UIColor.systemYellowColor;
-    UILabel *text = [UILabel new];
-    text.text = @"The redesign is a beta. Expect lags, freezes and bugs, and if you find one, please report it.";
-    text.font = [UIFont systemFontOfSize:13];
-    text.textColor = SGGrey();
-    text.numberOfLines = 0;
-    [text setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
-    UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:@[icon, text]];
-    line.alignment = UIStackViewAlignmentTop;
-    line.spacing = 10;
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    return UIStatusBarStyleLightContent;
+}
 
-    UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
-    config.contentInsets = NSDirectionalEdgeInsetsMake(4, 32, 4, 0);
-    config.baseForegroundColor = SGGreen();
-    config.attributedTitle = [[NSAttributedString alloc] initWithString:@"Report a bug" attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]}];
-    UIButton *report = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
-        SGOpenURL([SGRepoURL stringByAppendingString:@"/issues"]);
-    }]];
-    report.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-
-    UIStackView *note = [[UIStackView alloc] initWithArrangedSubviews:@[line, report]];
-    note.axis = UILayoutConstraintAxisVertical;
-    note.alignment = UIStackViewAlignmentLeading;
-    note.spacing = 2;
-    note.layoutMargins = UIEdgeInsetsMake(4, 4, 0, 4);
-    note.layoutMarginsRelativeArrangement = YES;
-    return note;
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self stopAuraAnimations];
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.view.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.view.backgroundColor = hexColor(0x06070B, 1.0);
 
-    SGGlassView *halo = [SGGlassView new];
-    halo.capsule = YES;
-    halo.translatesAutoresizingMaskIntoConstraints = NO;
-    _hero = SGSymbolView(@"music.note", 34, UIImageSymbolWeightMedium, 88);
-    _hero.translatesAutoresizingMaskIntoConstraints = NO;
-    [halo addSubview:_hero];
-    // The column stretches its children to its width; the halo keeps its square inside a strip.
-    UIView *strip = [UIView new];
-    [strip addSubview:halo];
+    // Subtle deep obsidian radial ambience (pure CALayer, zero GPU shader overhead).
+    _obsidianBackdrop = [CAGradientLayer layer];
+    _obsidianBackdrop.type = kCAGradientLayerRadial;
+    _obsidianBackdrop.startPoint = CGPointMake(0.5, 0.28);
+    _obsidianBackdrop.endPoint = CGPointMake(1.15, 0.92);
+    _obsidianBackdrop.colors = @[
+        (id)hexColor(0x101322, 1.0).CGColor,
+        (id)hexColor(0x080A11, 1.0).CGColor,
+        (id)hexColor(0x050609, 1.0).CGColor,
+    ];
+    _obsidianBackdrop.locations = @[@0.0, @0.48, @1.0];
+    [self.view.layer addSublayer:_obsidianBackdrop];
 
-    BOOL glass = SGRedesignAvailable();
-    UILabel *heading = [UILabel new];
-    heading.text = glass ? @"Pick your look." : @"Your look.";
-    heading.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold];
-    heading.textColor = UIColor.whiteColor;
-    heading.numberOfLines = 0;
+    _contentContainer = [UIView new];
+    _contentContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    _contentContainer.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [self.view addSubview:_contentContainer];
 
-    _redesigned = [[SGLookCard alloc] initWithSymbol:@"sparkles" title:@"Redesigned" subtitle:@"Looks like Apple Music. Better lyrics, Live Activity."];
-    _legacy = [[SGLookCard alloc] initWithSymbol:@"slider.horizontal.3" title:@"Legacy" subtitle:@"More options, still looks like Spotify."];
-    for (SGLookCard *card in @[_redesigned, _legacy]) [card addTarget:self action:@selector(picked:) forControlEvents:UIControlEventTouchUpInside];
-    // The first launch offers the redesign; the tour again from the Mod page shows the stored look.
-    BOOL redesign = glass && (SGFlag(SGKeyOnboardingSeen, NO) ? SGRedesignedUIStored() : YES);
-    _redesigned.selected = redesign;
-    _legacy.selected = !redesign;
-    // Liquid Glass is drawn by iOS 26 and by nothing before it, so on an older phone the card stays
-    // on the page to say so and the legacy look is the only one left.
-    if (!glass) {
-        [_redesigned makeUnavailable:[NSString stringWithFormat:@"Needs iOS 26. This phone runs iOS %@.", UIDevice.currentDevice.systemVersion]];
-        _legacy.enabled = NO;
+    // 1. Spectral prism aura + sculpted glass emblem.
+    _emblemStage = [UIView new];
+    _emblemStage.translatesAutoresizingMaskIntoConstraints = NO;
+    _emblemStage.clipsToBounds = NO;
+    [_contentContainer addSubview:_emblemStage];
+
+    _auraHost = [CALayer layer];
+    _auraHost.allowsGroupOpacity = YES;
+    Class caFilterCls = NSClassFromString(@"CAFilter");
+    SEL filterSel = NSSelectorFromString(@"filterWithType:");
+    if ([caFilterCls respondsToSelector:filterSel]) {
+        id blur = ((id (*)(id, SEL, id))objc_msgSend)(caFilterCls, filterSel, @"gaussianBlur");
+        if (blur) {
+            [blur setValue:@28.0 forKey:@"inputRadius"];
+            _auraHost.filters = @[blur];
+        }
     }
-    _beta = [self betaNote];
-    _beta.hidden = !redesign;
 
-    UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[strip, heading, _redesigned, _legacy, _beta]];
-    column.axis = UILayoutConstraintAxisVertical;
-    column.spacing = 12;
-    [column setCustomSpacing:28 afterView:strip];
-    [column setCustomSpacing:24 afterView:heading];
-    column.translatesAutoresizingMaskIntoConstraints = NO;
+    _auraCool = [CAGradientLayer layer];
+    _auraCool.type = kCAGradientLayerRadial;
+    _auraCool.startPoint = CGPointMake(0.5, 0.5);
+    _auraCool.endPoint = CGPointMake(1.0, 1.0);
+    _auraCool.colors = @[
+        (id)hexColor(0x38BDF8, 0.34).CGColor,
+        (id)hexColor(0x8B5CF6, 0.22).CGColor,
+        (id)hexColor(0x38BDF8, 0.00).CGColor,
+    ];
+    _auraCool.locations = @[@0.0, @0.48, @1.0];
+    [_auraHost addSublayer:_auraCool];
 
-    UIScrollView *scroll = [UIScrollView new];
-    scroll.alwaysBounceVertical = YES;
-    scroll.showsVerticalScrollIndicator = NO;
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    [scroll addSubview:column];
-    [self.view addSubview:scroll];
+    _auraWarm = [CAGradientLayer layer];
+    _auraWarm.type = kCAGradientLayerRadial;
+    _auraWarm.startPoint = CGPointMake(0.5, 0.5);
+    _auraWarm.endPoint = CGPointMake(1.0, 1.0);
+    _auraWarm.colors = @[
+        (id)hexColor(0xF472B6, 0.26).CGColor,
+        (id)hexColor(0xFBBF24, 0.16).CGColor,
+        (id)hexColor(0xF472B6, 0.00).CGColor,
+    ];
+    _auraWarm.locations = @[@0.0, @0.45, @1.0];
+    [_auraHost addSublayer:_auraWarm];
+    [_emblemStage.layer addSublayer:_auraHost];
 
-    _primary = glassButton(@"Start listening");
-    [_primary addTarget:self action:@selector(finish) forControlEvents:UIControlEventTouchUpInside];
-    UILabel *footer = [UILabel new];
-    footer.text = @"Hold Home to open settings.";
-    footer.font = [UIFont systemFontOfSize:13];
-    footer.textColor = SGGrey();
-    footer.textAlignment = NSTextAlignmentCenter;
-    footer.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:_primary];
-    [self.view addSubview:footer];
+    _emblemGlass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _emblemGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _emblemGlass.translatesAutoresizingMaskIntoConstraints = NO;
+    _emblemGlass.clipsToBounds = YES;
+    _emblemGlass.layer.cornerRadius = 28.0;
+    _emblemGlass.layer.cornerCurve = kCACornerCurveContinuous;
+    _emblemGlass.layer.borderWidth = 0.75;
+    _emblemGlass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    _emblemGlass.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    SGShapeGlass(_emblemGlass, 28.0, NO);
+    [_emblemStage addSubview:_emblemGlass];
+
+    _emblemMark = [[UIImageView alloc] initWithImage:SGPrismEmblemImage(CGSizeMake(76.0, 50.0))];
+    _emblemMark.contentMode = UIViewContentModeScaleAspectFit;
+    _emblemMark.translatesAutoresizingMaskIntoConstraints = NO;
+    [_emblemGlass.contentView addSubview:_emblemMark];
+
+    // 2. Hero typography (inherits Prism's active App Font cleanly via systemFontOfSize:weight:).
+    _titleLabel = [UILabel new];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.numberOfLines = 0;
+    UIFont *heroFont = [UIFont systemFontOfSize:34.0 weight:UIFontWeightBold];
+    _titleLabel.attributedText = [[NSAttributedString alloc] initWithString:@"Welcome to Prism" attributes:@{
+        NSFontAttributeName: heroFont,
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+        NSKernAttributeName: @(-0.4),
+    }];
+    [_contentContainer addSubview:_titleLabel];
+
+    _subtitleLabel = [UILabel new];
+    _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _subtitleLabel.text = @"Elevated listening for Spotify.";
+    _subtitleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular];
+    _subtitleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.60];
+    _subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    _subtitleLabel.numberOfLines = 0;
+    [_contentContainer addSubview:_subtitleLabel];
+
+    // 3. Subtle 3-item glass highlight strip.
+    SGWelcomeTile *tileArt = [[SGWelcomeTile alloc] initWithSymbol:@"sparkles.tv.fill"
+                                                              tint:hexColor(0xC084FC, 1.0)
+                                                             title:@"Animated\nArtwork"];
+    SGWelcomeTile *tileLyrics = [[SGWelcomeTile alloc] initWithSymbol:@"quote.bubble.fill"
+                                                                 tint:hexColor(0xFB923C, 1.0)
+                                                                title:@"Synced\nLyrics"];
+    SGWelcomeTile *tileHaptics = [[SGWelcomeTile alloc] initWithSymbol:@"iphone.radiowaves.left.and.right"
+                                                                  tint:hexColor(0x38BDF8, 1.0)
+                                                                 title:@"Music\nHaptics"];
+    _highlightStrip = [[UIStackView alloc] initWithArrangedSubviews:@[tileArt, tileLyrics, tileHaptics]];
+    _highlightStrip.axis = UILayoutConstraintAxisHorizontal;
+    _highlightStrip.distribution = UIStackViewDistributionFillEqually;
+    _highlightStrip.spacing = 10.0;
+    _highlightStrip.translatesAutoresizingMaskIntoConstraints = NO;
+    [_contentContainer addSubview:_highlightStrip];
+
+    // 4. Clean tip + full-width high-contrast pill CTA.
+    UIImageSymbolConfiguration *tipCfg = [UIImageSymbolConfiguration configurationWithPointSize:12.5 weight:UIImageSymbolWeightMedium];
+    UIImageView *tipIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"house.fill" withConfiguration:tipCfg]];
+    tipIcon.tintColor = [UIColor colorWithWhite:1.0 alpha:0.50];
+    tipIcon.contentMode = UIViewContentModeScaleAspectFit;
+
+    UILabel *tipLabel = [UILabel new];
+    tipLabel.text = @"Hold Home to open Prism Settings.";
+    tipLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+    tipLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.56];
+
+    _tipRow = [[UIStackView alloc] initWithArrangedSubviews:@[tipIcon, tipLabel]];
+    _tipRow.axis = UILayoutConstraintAxisHorizontal;
+    _tipRow.alignment = UIStackViewAlignmentCenter;
+    _tipRow.spacing = 6.0;
+    _tipRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [_contentContainer addSubview:_tipRow];
+
+    _ctaButton = [[SGWelcomePillButton alloc] initWithTitle:@"Start Listening"];
+    [_ctaButton addTarget:self action:@selector(startListeningTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_contentContainer addSubview:_ctaButton];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    UILayoutGuide *frame = scroll.frameLayoutGuide, *content = scroll.contentLayoutGuide;
+    NSLayoutConstraint *stripCenterY = [_highlightStrip.centerYAnchor constraintEqualToAnchor:_contentContainer.centerYAnchor constant:42.0];
+    stripCenterY.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
-        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
-        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:_primary.topAnchor constant:-12],
-        [column.topAnchor constraintEqualToAnchor:content.topAnchor constant:48],
-        [column.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
-        [column.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:kMargin],
-        [column.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-kMargin],
-        [column.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-2 * kMargin],
-        [halo.leadingAnchor constraintEqualToAnchor:strip.leadingAnchor],
-        [halo.topAnchor constraintEqualToAnchor:strip.topAnchor],
-        [halo.bottomAnchor constraintEqualToAnchor:strip.bottomAnchor],
-        [halo.widthAnchor constraintEqualToConstant:88],
-        [halo.heightAnchor constraintEqualToConstant:88],
-        [_hero.centerXAnchor constraintEqualToAnchor:halo.centerXAnchor],
-        [_hero.centerYAnchor constraintEqualToAnchor:halo.centerYAnchor],
-        [_primary.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:kMargin],
-        [_primary.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-kMargin],
-        [_primary.bottomAnchor constraintEqualToAnchor:footer.topAnchor constant:-12],
-        [footer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:kMargin],
-        [footer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-kMargin],
-        [footer.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8],
+        [_contentContainer.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [_contentContainer.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [_contentContainer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_contentContainer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+
+        [_emblemStage.centerXAnchor constraintEqualToAnchor:_contentContainer.centerXAnchor],
+        [_emblemStage.topAnchor constraintGreaterThanOrEqualToAnchor:_contentContainer.topAnchor constant:36.0],
+        [_emblemStage.widthAnchor constraintEqualToConstant:112.0],
+        [_emblemStage.heightAnchor constraintEqualToConstant:112.0],
+
+        [_emblemGlass.centerXAnchor constraintEqualToAnchor:_emblemStage.centerXAnchor],
+        [_emblemGlass.centerYAnchor constraintEqualToAnchor:_emblemStage.centerYAnchor],
+        [_emblemGlass.widthAnchor constraintEqualToConstant:98.0],
+        [_emblemGlass.heightAnchor constraintEqualToConstant:98.0],
+
+        [_emblemMark.centerXAnchor constraintEqualToAnchor:_emblemGlass.contentView.centerXAnchor],
+        [_emblemMark.centerYAnchor constraintEqualToAnchor:_emblemGlass.contentView.centerYAnchor],
+        [_emblemMark.widthAnchor constraintEqualToConstant:76.0],
+        [_emblemMark.heightAnchor constraintEqualToConstant:50.0],
+
+        [_titleLabel.topAnchor constraintEqualToAnchor:_emblemStage.bottomAnchor constant:26.0],
+        [_titleLabel.leadingAnchor constraintEqualToAnchor:_contentContainer.leadingAnchor constant:24.0],
+        [_titleLabel.trailingAnchor constraintEqualToAnchor:_contentContainer.trailingAnchor constant:-24.0],
+
+        [_subtitleLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:8.0],
+        [_subtitleLabel.leadingAnchor constraintEqualToAnchor:_contentContainer.leadingAnchor constant:28.0],
+        [_subtitleLabel.trailingAnchor constraintEqualToAnchor:_contentContainer.trailingAnchor constant:-28.0],
+
+        [_highlightStrip.topAnchor constraintEqualToAnchor:_subtitleLabel.bottomAnchor constant:34.0],
+        [_highlightStrip.leadingAnchor constraintEqualToAnchor:_contentContainer.leadingAnchor constant:24.0],
+        [_highlightStrip.trailingAnchor constraintEqualToAnchor:_contentContainer.trailingAnchor constant:-24.0],
+        [_highlightStrip.heightAnchor constraintEqualToConstant:88.0],
+        stripCenterY,
+
+        [_tipRow.centerXAnchor constraintEqualToAnchor:_contentContainer.centerXAnchor],
+        [_tipRow.bottomAnchor constraintEqualToAnchor:_ctaButton.topAnchor constant:-18.0],
+        [_tipRow.topAnchor constraintGreaterThanOrEqualToAnchor:_highlightStrip.bottomAnchor constant:28.0],
+
+        [_ctaButton.leadingAnchor constraintEqualToAnchor:_contentContainer.leadingAnchor constant:24.0],
+        [_ctaButton.trailingAnchor constraintEqualToAnchor:_contentContainer.trailingAnchor constant:-24.0],
+        [_ctaButton.bottomAnchor constraintEqualToAnchor:_contentContainer.bottomAnchor constant:-16.0],
     ]];
-    [self refresh];
+
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(syncAuraMotion) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [nc addObserver:self selector:@selector(syncAuraMotion) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc addObserver:self selector:@selector(syncAuraMotion) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(syncAuraMotion) name:SGPowerThrottleDidChangeNotification object:nil];
 }
 
-// iOS 16 has no symbol effects and skips the bounce.
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _obsidianBackdrop.frame = self.view.bounds;
+    CGPoint center = CGPointMake(_emblemStage.bounds.size.width * 0.5, _emblemStage.bounds.size.height * 0.5);
+    _auraHost.bounds = CGRectMake(0, 0, 280.0, 280.0);
+    _auraHost.position = center;
+    _auraCool.frame = CGRectMake(12.0, 18.0, 224.0, 224.0);
+    _auraWarm.frame = CGRectMake(48.0, 44.0, 212.0, 212.0);
+    [CATransaction commit];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (!_hasAnimatedIn && !UIAccessibilityIsReduceMotionEnabled()) {
+        _contentContainer.alpha = 0.0;
+        _contentContainer.transform = CGAffineTransformMakeTranslation(0, 14.0);
+    }
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (@available(iOS 17.0, *)) [_hero addSymbolEffect:[NSClassFromString(@"NSSymbolBounceEffect") effect]];
-}
-
-- (void)picked:(SGLookCard *)card {
-    _redesigned.selected = card == _redesigned;
-    _legacy.selected = card == _legacy;
-    BOOL hide = !_redesigned.selected;
-    if (_beta.hidden != hide) {
-        [UIView animateWithDuration:0.25 animations:^{
-            self->_beta.hidden = hide;
-            self->_beta.alpha = hide ? 0 : 1;
-            [self.view layoutIfNeeded];
-        }];
+    [self syncAuraMotion];
+    if (!_hasAnimatedIn) {
+        _hasAnimatedIn = YES;
+        if (!UIAccessibilityIsReduceMotionEnabled()) {
+            [UIView animateWithDuration:0.46
+                                  delay:0.02
+                 usingSpringWithDamping:0.88
+                  initialVelocity:0.2
+                                options:UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                self->_contentContainer.alpha = 1.0;
+                self->_contentContainer.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        } else {
+            _contentContainer.alpha = 1.0;
+            _contentContainer.transform = CGAffineTransformIdentity;
+        }
     }
-    [self refresh];
 }
 
-// The look is picked at launch, so a choice that differs from the running one ends the tour in a restart.
-- (BOOL)needsRestart {
-    return _redesigned.selected != SGRedesignedUI();
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self stopAuraAnimations];
 }
 
-- (void)refresh {
-    UIButtonConfiguration *config = _primary.configuration;
-    NSString *title = self.needsRestart ? @"Restart Spotify" : @"Start listening";
-    config.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]}];
-    _primary.configuration = config;
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [self stopAuraAnimations];
 }
 
-- (void)finish {
-    SGDonateAfterTour(self.needsRestart);
-    SGSetEnabled(SGKeyOnboardingSeen, YES);
-    SGSetRedesignedUI(_redesigned.selected);
-    if (self.needsRestart) {
-        SGRestartSpotify();
+- (void)stopAuraAnimations {
+    [_auraCool removeAllAnimations];
+    [_auraWarm removeAllAnimations];
+    [_auraHost removeAllAnimations];
+}
+
+- (void)syncAuraMotion {
+    BOOL active = self.viewIfLoaded.window != nil
+        && !_dismissing
+        && !SGAppIsBackgrounded()
+        && !UIAccessibilityIsReduceMotionEnabled()
+        && !SGPowerIsThrottled();
+    if (!active) {
+        [self stopAuraAnimations];
         return;
     }
-    [self dismissViewControllerAnimated:YES completion:^{ SGShowSigningFixIfPending(); }];
+
+    if (![_auraCool animationForKey:@"prism.aura.breath"]) {
+        CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        scale.fromValue = @0.94;
+        scale.toValue = @1.08;
+        scale.duration = 5.2;
+        scale.autoreverses = YES;
+        scale.repeatCount = HUGE_VALF;
+        scale.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        scale.removedOnCompletion = NO;
+        [_auraCool addAnimation:scale forKey:@"prism.aura.breath"];
+
+        CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        pulse.fromValue = @0.72;
+        pulse.toValue = @1.0;
+        pulse.duration = 6.4;
+        pulse.autoreverses = YES;
+        pulse.repeatCount = HUGE_VALF;
+        pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        pulse.removedOnCompletion = NO;
+        [_auraHost addAnimation:pulse forKey:@"prism.aura.opacity"];
+    }
+    if (![_auraWarm animationForKey:@"prism.aura.warm"]) {
+        CABasicAnimation *scaleW = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        scaleW.fromValue = @1.06;
+        scaleW.toValue = @0.92;
+        scaleW.duration = 5.8;
+        scaleW.autoreverses = YES;
+        scaleW.repeatCount = HUGE_VALF;
+        scaleW.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        scaleW.removedOnCompletion = NO;
+        [_auraWarm addAnimation:scaleW forKey:@"prism.aura.warm"];
+    }
+}
+
+- (void)startListeningTapped {
+    if (_dismissing) return;
+    _dismissing = YES;
+    SGPlayFeedback(SGFeedbackPlay);
+    [self stopAuraAnimations];
+
+    BOOL firstTime = !SGFlag(SGKeyWelcomeSeenV1, NO);
+    SGSetEnabled(SGKeyWelcomeSeenV1, YES);
+    SGSetEnabled(SGKeyOnboardingSeen, YES);
+    if (firstTime) {
+        SGDonateAfterTour(NO);
+    }
+
+    [self dismissViewControllerAnimated:YES completion:^{
+        SGShowSigningFixIfPending();
+    }];
 }
 
 @end
 
-#pragma mark - entry
+#pragma mark - Entry Points
 
-static __weak SGOnboardingController *sg_tour;
+static __weak SGWelcomeController *sg_welcome;
 
 BOOL SGOnboardingShowing(void) {
-    return sg_tour != nil;
+    return sg_welcome != nil;
 }
 
-static void showOnboardingWithTries(NSInteger triesLeft) {
-    if (sg_tour || triesLeft <= 0) return;
+static void showWelcomeWithTries(NSInteger triesLeft) {
+    if (sg_welcome || triesLeft <= 0) return;
     UIViewController *top = SGTopController();
-    // Presenting from an alert lands nowhere; the tour waits for it to go (bounded retries).
+    // Presenting from an alert lands nowhere; wait briefly for it to clear (bounded retries).
     if (!top || [top isKindOfClass:UIAlertController.class]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            showOnboardingWithTries(triesLeft - 1);
+            showWelcomeWithTries(triesLeft - 1);
         });
         return;
     }
-    SGOnboardingController *tour = [SGOnboardingController new];
-    sg_tour = tour;
-    [top presentViewController:tour animated:YES completion:nil];
+    SGWelcomeController *welcome = [SGWelcomeController new];
+    sg_welcome = welcome;
+    [top presentViewController:welcome animated:YES completion:nil];
+}
+
+void SGShowWelcomeScreen(void) {
+    showWelcomeWithTries(15);
 }
 
 void SGShowOnboarding(void) {
-    showOnboardingWithTries(15);
+    SGShowWelcomeScreen();
 }

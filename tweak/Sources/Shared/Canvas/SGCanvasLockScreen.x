@@ -65,9 +65,10 @@ static NSSet<NSString *> *supportedAnimatedKeys(MPNowPlayingInfoCenter *center) 
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-static void inspectLockScreenMP4(NSURL *fileURL, uint32_t *kbOut, int32_t *codecOut) {
+static void inspectLockScreenMP4(NSURL *fileURL, uint32_t *kbOut, int32_t *codecOut, int32_t *wOut, int32_t *hOut) {
     uint32_t kb = 0;
     int32_t codec = SGTelemetryLockScreenCodecUnknown;
+    int32_t vw = 0, vh = 0;
     if (fileURL.isFileURL) {
         NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:fileURL.path error:nil];
         unsigned long long bytes = [attrs[NSFileSize] unsignedLongLongValue];
@@ -75,22 +76,81 @@ static void inspectLockScreenMP4(NSURL *fileURL, uint32_t *kbOut, int32_t *codec
 
         AVURLAsset *av = [AVURLAsset URLAssetWithURL:fileURL options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @NO}];
         AVAssetTrack *vt = [av tracksWithMediaType:AVMediaTypeVideo].firstObject;
-        if (vt && vt.formatDescriptions.count > 0) {
-            CMFormatDescriptionRef desc = (__bridge CMFormatDescriptionRef)vt.formatDescriptions.firstObject;
-            FourCharCode fcc = CMFormatDescriptionGetMediaSubType(desc);
-            if (fcc == kCMVideoCodecType_H264) {
-                codec = SGTelemetryLockScreenCodecH264;
-            } else if (fcc == kCMVideoCodecType_HEVC || fcc == 'hev1') {
-                codec = SGTelemetryLockScreenCodecHEVC;
-            } else {
-                codec = SGTelemetryLockScreenCodecOther;
+        if (vt) {
+            CGRect tr = CGRectApplyAffineTransform(CGRectMake(0, 0, vt.naturalSize.width, vt.naturalSize.height), vt.preferredTransform);
+            vw = (int32_t)llround(fabs(tr.size.width));
+            vh = (int32_t)llround(fabs(tr.size.height));
+            if (vt.formatDescriptions.count > 0) {
+                CMFormatDescriptionRef desc = (__bridge CMFormatDescriptionRef)vt.formatDescriptions.firstObject;
+                FourCharCode fcc = CMFormatDescriptionGetMediaSubType(desc);
+                if (fcc == kCMVideoCodecType_H264) {
+                    codec = SGTelemetryLockScreenCodecH264;
+                } else if (fcc == kCMVideoCodecType_HEVC || fcc == 'hev1') {
+                    codec = SGTelemetryLockScreenCodecHEVC;
+                } else {
+                    codec = SGTelemetryLockScreenCodecOther;
+                }
             }
         }
     }
     if (kbOut) *kbOut = kb;
     if (codecOut) *codecOut = codec;
+    if (wOut) *wOut = vw;
+    if (hOut) *hOut = vh;
 }
 #pragma clang diagnostic pop
+
+static NSString *compactPathForStatus(NSURL *url) {
+    NSString *p = url.path;
+    if (!p.length) return @"";
+    NSRange r = [p rangeOfString:@"/tmp/" options:NSBackwardsSearch];
+    if (r.location != NSNotFound) {
+        return [p substringFromIndex:r.location + 1]; // "tmp/PrismLockScreenArt/..."
+    }
+    NSArray<NSString *> *parts = p.pathComponents;
+    if (parts.count >= 2) {
+        return [NSString stringWithFormat:@"%@/%@", parts[parts.count - 2], parts.lastObject];
+    }
+    return p.lastPathComponent ?: p;
+}
+
+// Renders a crisp aspect-matched preview image (3:4 for 3x4 Lock Screen, 1:1 for 1x1) so iOS
+// receives an exact-aspect still matching the looping video asset instead of a mismatched square.
+static UIImage *renderAspectPreviewImage(UIImage *src, CGSize requestedSize, BOOL want1x1) {
+    CGFloat targetW = want1x1 ? 600.0 : 600.0;
+    CGFloat targetH = want1x1 ? 600.0 : 800.0;
+    if (requestedSize.width >= 120.0 && requestedSize.height >= 120.0) {
+        if (want1x1) {
+            CGFloat side = MIN(900.0, MAX(240.0, round(MAX(requestedSize.width, requestedSize.height))));
+            targetW = side;
+            targetH = side;
+        } else {
+            CGFloat w = MIN(750.0, MAX(240.0, round(requestedSize.width)));
+            CGFloat h = round(w * (4.0 / 3.0));
+            if (h > 1000.0) {
+                h = 1000.0;
+                w = 750.0;
+            }
+            targetW = w;
+            targetH = h;
+        }
+    }
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = YES;
+    fmt.scale = 1.0;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(targetW, targetH) format:fmt];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        [[UIColor colorWithRed:0.06 green:0.06 blue:0.08 alpha:1.0] setFill];
+        [rc fillRect:CGRectMake(0, 0, targetW, targetH)];
+        if (src && src.size.width > 1.0 && src.size.height > 1.0) {
+            CGFloat scale = MAX(targetW / src.size.width, targetH / src.size.height);
+            CGFloat dw = src.size.width * scale;
+            CGFloat dh = src.size.height * scale;
+            [src drawInRect:CGRectMake((targetW - dw) * 0.5, (targetH - dh) * 0.5, dw, dh)];
+        }
+    }];
+}
 
 static os_unfair_lock sg_lsLock = OS_UNFAIR_LOCK_INIT;
 static NSDictionary<NSString *, id> *sg_lastSpotifyNPInfo;
@@ -126,36 +186,49 @@ static id makeAnimatedArtwork(NSString *artworkID,
     UIImage *capturedPreview = previewImage;
     SGCanvasAsset *capturedAsset = asset;
     NSString *capturedID = [artworkID copy];
+    __block UIImage *cachedFormattedPreview = nil;
+    __block CGSize cachedPreviewSize = CGSizeZero;
 
-    SGPreviewImageHandler previewBlock = [^(__unused CGSize size, SGPreviewImageCompletion completion) {
+    SGPreviewImageHandler previewBlock = [^(CGSize size, SGPreviewImageCompletion completion) {
         SGTelemetryLockScreenNotePreviewCall();
         if (!completion) return;
-        UIImage *img = capturedPreview ?: [SGCanvasManager shared].currentStaticCover;
-        completion(img);
+        UIImage *src = capturedPreview ?: [SGCanvasManager shared].currentStaticCover;
+        if (cachedFormattedPreview && CGSizeEqualToSize(cachedPreviewSize, size)) {
+            completion(cachedFormattedPreview);
+            return;
+        }
+        UIImage *formatted = renderAspectPreviewImage(src, size, want1x1);
+        if (src) {
+            cachedFormattedPreview = formatted;
+            cachedPreviewSize = size;
+        }
+        completion(formatted ?: src);
     } copy];
 
     SGVideoURLHandler videoBlock = [^(__unused CGSize size, SGVideoURLCompletion completion) {
         if (!completion) return;
-        SGTelemetryLockScreenNoteVideoCall(SGTelemetryLockScreenWaiting, 0, SGTelemetryLockScreenCodecUnknown);
+        SGTelemetryLockScreenNoteVideoCallEx(SGTelemetryLockScreenWaiting, 0, SGTelemetryLockScreenCodecUnknown, 0, 0, nil);
         SGLog(@"lockscreen-art: iOS requested %@ (id=%@)", want1x1 ? @"1x1" : @"3x4", capturedID);
 
         [[SGCanvasCache shared] waitForLocalFullMP4ForAsset:capturedAsset
                                                     want1x1:want1x1
-                                                 timeoutSec:12.0
+                                                  artworkID:capturedID
+                                                 timeoutSec:16.0
                                                  completion:^(NSURL *fileURL, NSString *errorReason) {
             NSURL *resolved = fileURL.URLByResolvingSymlinksInPath ?: fileURL;
             BOOL ok = resolved.isFileURL && [NSFileManager.defaultManager fileExistsAtPath:resolved.path];
             if (ok) {
                 uint32_t kb = 0;
                 int32_t codec = SGTelemetryLockScreenCodecUnknown;
-                inspectLockScreenMP4(resolved, &kb, &codec);
-                SGTelemetryLockScreenNoteVideoCall(SGTelemetryLockScreenOK, kb, codec);
-                SGLog(@"lockscreen-art: returned %@ (%u KB, codec=%d) -> %@",
-                      want1x1 ? @"1x1" : @"3x4", (unsigned)kb, (int)codec, resolved.path);
+                int32_t vw = 0, vh = 0;
+                inspectLockScreenMP4(resolved, &kb, &codec, &vw, &vh);
+                SGTelemetryLockScreenNoteVideoCallEx(SGTelemetryLockScreenOK, kb, codec, vw, vh, compactPathForStatus(resolved));
+                SGLog(@"lockscreen-art: returned %@ (%u KB, %dx%d, codec=%d) -> %@",
+                      want1x1 ? @"1x1" : @"3x4", (unsigned)kb, (int)vw, (int)vh, (int)codec, resolved.path);
                 completion(resolved);
             } else {
-                SGTelemetryLockScreenNoteVideoCall(errorReason.length ? SGTelemetryLockScreenError : SGTelemetryLockScreenNil,
-                                                   0, SGTelemetryLockScreenCodecUnknown);
+                SGTelemetryLockScreenNoteVideoCallEx(errorReason.length ? SGTelemetryLockScreenError : SGTelemetryLockScreenNil,
+                                                     0, SGTelemetryLockScreenCodecUnknown, 0, 0, errorReason ?: @"nil");
                 SGLog(@"lockscreen-art: unavailable for %@ (id=%@, reason=%@)",
                       want1x1 ? @"1x1" : @"3x4", capturedID, errorReason ?: @"nil");
                 completion(nil);

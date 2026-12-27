@@ -259,6 +259,17 @@ NSString *SGMusicHapticsSummary(void) {
     return [NSString stringWithFormat:@"On · %ld%%", (long)pct];
 }
 
+NSString *SGMusicHapticsMenuStatus(void) {
+    SGSubsystemTelemetry snap = SGTelemetrySnapshot();
+    if (snap.hapticsMode == SGTelemetryHapticsAppleNative) {
+        return @"On · System";
+    }
+    if (!SGFlag(SGKeyMusicHaptics, NO)) {
+        return @"Off";
+    }
+    return @"On · 5-Band";
+}
+
 UIViewController *SGMusicHapticsSettingsPage(void) {
     BOOL (^masterOn)(void) = ^BOOL { return SGFlag(SGKeyMusicHaptics, NO); };
 

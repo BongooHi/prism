@@ -4,3 +4,6 @@
 
 @interface SGPrismHeroHeader : UIView
 @end
+
+// Renders Prism's combined borderless glass prism + spectral dispersion emblem at the requested size.
+UIImage *SGPrismEmblemImage(CGSize size);

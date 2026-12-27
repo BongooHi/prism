@@ -1,17 +1,18 @@
 // Redesigned Now Playing Animated Artwork / Canvas backdrop:
-//   - Upper section (~top 62%): unobstructed, full-bleed sharp animated artwork/canvas.
-//   - Lower controls section: vertically mirrored & stretched bottom edge of the live video
-//     referencing the EXACT same single AVQueuePlayer (companion AVPlayerLayer, zero second decoder),
-//     so live canvas colors flow seamlessly behind all controls with zero dark dead gap.
-//   - Layered progressive native blur (thin pre-feather + thick frosted lower controls blur) with
-//     multi-stop vertical alpha masks so the upper portion stays sharp while controls sit over
-//     strong frosted blur with zero harsh cut line.
-//   - Adaptive luminance-aware contrast scrim sampling dominant palette & cover bottom luminance so
-//     bright/vivid/white canvases never wash out white titles, scrubber, audio badge, or icons.
+//   - Upper section: unobstructed, full-bleed sharp animated artwork/canvas.
+//   - Lower controls section: pixel-continuous vertically mirrored bottom extension of the live
+//     video referencing the EXACT same single AVQueuePlayer (companion AVPlayerLayer, zero second
+//     decoder), so live canvas colors flow seamlessly behind all controls with zero dark dead gap.
+//   - True optically progressive variable blur (CABackdropLayer + CAFilter "variableBlur" driven by
+//     a cached quintic smootherstep 1x512 mask image, never regenerated per layout pass) starting
+//     gently with 0.0pt radius above the song title and building progressively through the controls.
+//   - 8-stop eased luminance-adaptive translucent scrim matching the blur curve so vivid colors
+//     glow brightly while bright/white canvases never wash out white titles, scrubber, or icons.
 //   - Inline Lyrics Blurred Canvas mode: smoothly blurs the live full-screen canvas behind inline
 //     lyrics while keeping SGRFluidArtwork's Metal shader strictly paused (zero dual GPU/decoder load).
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <string.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -20,6 +21,91 @@
 
 static char kCanvasBackdropKey;
 static const CGFloat kBottomBleed = 320.0;
+static const CGFloat kVariableBlurMaxRadius = 28.0;
+// Top 26% of the 1x512 mask ramps smoothly from 0.0 -> 1.0 with quintic smootherstep;
+// bottom 74% stays 1.0 for steady full blur across the controls region.
+static const double kVariableBlurRampFraction = 0.26;
+
+static CGImageRef cachedVariableBlurMaskImage(void) {
+    static CGImageRef maskImg = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const size_t h = 512;
+        uint8_t *buf = (uint8_t *)calloc(h, 4);
+        if (!buf) return;
+        for (size_t y = 0; y < h; y++) {
+            double t = (double)y / (double)(h - 1);
+            double u = t / kVariableBlurRampFraction;
+            if (u < 0.0) u = 0.0;
+            if (u > 1.0) u = 1.0;
+            // Quintic smootherstep: zero 1st & 2nd derivatives at both ends (zero visible shelf).
+            double eased = u * u * u * (u * (6.0 * u - 15.0) + 10.0);
+            uint8_t a = (uint8_t)lrint(eased * 255.0);
+            // Premultiplied RGBA8 top-down (row 0 = top of layer = radius 0).
+            buf[y * 4 + 0] = a;
+            buf[y * 4 + 1] = a;
+            buf[y * 4 + 2] = a;
+            buf[y * 4 + 3] = a;
+        }
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(buf, 1, h, 8, 4, cs,
+                                                 (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            maskImg = CGBitmapContextCreateImage(ctx);
+            CGContextRelease(ctx);
+        }
+        free(buf);
+    });
+    return maskImg;
+}
+
+@interface SGRCanvasVariableBlurView : UIView
+@property (nonatomic, readonly) BOOL usingVariableBlur;
+@end
+
+@implementation SGRCanvasVariableBlurView {
+    BOOL _usingVariableBlur;
+}
+
++ (Class)layerClass {
+    Class cls = NSClassFromString(@"CABackdropLayer");
+    return cls ?: CALayer.class;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.layer.backgroundColor = UIColor.clearColor.CGColor;
+
+    Class backdropCls = NSClassFromString(@"CABackdropLayer");
+    Class filterCls = NSClassFromString(@"CAFilter");
+    SEL filterSel = NSSelectorFromString(@"filterWithType:");
+    CGImageRef mask = cachedVariableBlurMaskImage();
+
+    if (backdropCls && [self.layer isKindOfClass:backdropCls] && [filterCls respondsToSelector:filterSel] && mask) {
+        id vblur = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, filterSel, @"variableBlur");
+        if (vblur) {
+            [vblur setValue:@(kVariableBlurMaxRadius) forKey:@"inputRadius"];
+            [vblur setValue:(__bridge id)mask forKey:@"inputMaskImage"];
+            [vblur setValue:@YES forKey:@"inputNormalizeEdges"];
+            self.layer.filters = @[vblur];
+            SEL scaleSel = NSSelectorFromString(@"setScale:");
+            if ([self.layer respondsToSelector:scaleSel]) {
+                ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.layer, scaleSel, 0.5);
+            }
+            _usingVariableBlur = YES;
+        }
+    }
+    return self;
+}
+
+- (BOOL)usingVariableBlur {
+    return _usingVariableBlur;
+}
+
+@end
 
 static CGFloat colorRelativeLuminance(UIColor *color) {
     if (!color) return 0.18;
@@ -97,11 +183,11 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     AVPlayerLayer *_mirrorPlayerLayer;
     CAGradientLayer *_topScrim;
 
-    // Progressive dual-stage frosted blur over the lower controls region (sharp upper canvas -> heavy blur below).
-    UIVisualEffectView *_lowerBlurSoft;
-    CAGradientLayer *_lowerBlurSoftMask;
-    UIVisualEffectView *_lowerBlurStrong;
-    CAGradientLayer *_lowerBlurStrongMask;
+    // Progressive variable blur over the lower controls region (true 0 -> 28pt radius ramp,
+    // zero hard shelf) with a defensive fallback blur view if variableBlur is unavailable.
+    SGRCanvasVariableBlurView *_variableBlur;
+    UIVisualEffectView *_fallbackBlur;
+    CAGradientLayer *_fallbackBlurMask;
     CAGradientLayer *_lowerGradient;
 
     // Full-screen blur + dark contrast scrim shown smoothly when Inline Lyrics uses Blurred Canvas mode.
@@ -164,40 +250,33 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _topScrim = [CAGradientLayer layer];
     [self.layer addSublayer:_topScrim];
 
-    // 4a. Gentle saturation-preserving pre-feather blur starting tightly above the song title.
-    _lowerBlurSoft = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    _lowerBlurSoft.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _lowerBlurSoft.userInteractionEnabled = NO;
-    _lowerBlurSoft.contentView.userInteractionEnabled = NO;
-    _lowerBlurSoftMask = [CAGradientLayer layer];
-    _lowerBlurSoftMask.colors = @[
-        (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.28].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.78].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
-    ];
-    _lowerBlurSoftMask.locations = @[@0.00, @0.16, @0.38, @0.60, @1.00];
-    _lowerBlurSoft.layer.mask = _lowerBlurSoftMask;
-    [self addSubview:_lowerBlurSoft];
-
-    // 4b. Secondary saturation-preserving frosted blur layer (UltraThinDark preserves vibrant
-    //     canvas hues cleanly without UIBlurEffectStyleDark's heavy charcoal/muddy wash).
-    _lowerBlurStrong = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    _lowerBlurStrong.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _lowerBlurStrong.userInteractionEnabled = NO;
-    _lowerBlurStrong.contentView.userInteractionEnabled = NO;
-    _lowerBlurStrongMask = [CAGradientLayer layer];
-    _lowerBlurStrongMask.colors = @[
-        (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.22].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.70].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.95].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
-    ];
-    _lowerBlurStrongMask.locations = @[@0.00, @0.14, @0.32, @0.50, @0.66];
-    _lowerBlurStrong.layer.mask = _lowerBlurStrongMask;
-    [self addSubview:_lowerBlurStrong];
+    // 4. Seamless progressive variable blur (CABackdropLayer + CAFilter "variableBlur")
+    //    starting gently at 0.0pt radius above the song title and ramping smoothly via quintic
+    //    smootherstep to full frosted blur behind the controls — zero visible seam or shelf.
+    _variableBlur = [[SGRCanvasVariableBlurView alloc] initWithFrame:CGRectZero];
+    if (_variableBlur.usingVariableBlur) {
+        [self addSubview:_variableBlur];
+    } else {
+        _variableBlur = nil;
+        _fallbackBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        _fallbackBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        _fallbackBlur.userInteractionEnabled = NO;
+        _fallbackBlur.contentView.userInteractionEnabled = NO;
+        _fallbackBlurMask = [CAGradientLayer layer];
+        _fallbackBlurMask.colors = @[
+            (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.05].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.18].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.42].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.72].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.93].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
+        ];
+        _fallbackBlurMask.locations = @[@0.00, @0.05, @0.10, @0.16, @0.22, @0.27, @0.32, @1.00];
+        _fallbackBlur.layer.mask = _fallbackBlurMask;
+        [self addSubview:_fallbackBlur];
+    }
 
     // 5. Adaptive luminance-aware contrast scrim over the blur so white icons & text stay ultra-crisp.
     _lowerGradient = [CAGradientLayer layer];
@@ -263,31 +342,36 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     // Normalized brightness boost in [0, 1] starting ONLY on genuinely bright/white artwork (> 0.36).
     CGFloat boost = MIN(1.0, MAX(0.0, (botLuma - 0.36) / 0.48));
 
-    // Gentle, luminance-adaptive translucent tint: lets vivid canvas hues glow cleanly through the
-    // frosted blur on colorful tracks, adding contrast ONLY where bright white frames need it.
-    CGFloat a1 = 0.02 + 0.08 * boost;  // whisper-light entry above title
-    CGFloat a2 = 0.06 + 0.16 * boost;  // song title, artist, star & ... row
-    CGFloat a3 = 0.10 + 0.18 * boost;  // scrubber + audio badge zone
-    CGFloat a4 = 0.14 + 0.18 * boost;  // transport controls zone
-    CGFloat a5 = 0.18 + 0.18 * boost;  // footer & bottom safe area (max ~0.36 on snow-white art)
+    // 8-stop eased luminance-adaptive translucent scrim matching the variableBlur S-curve:
+    // lets vivid canvas hues glow cleanly through the blur while guaranteeing crisp text/icon
+    // contrast on bright or white artwork with zero hard shelf above the song title.
+    CGFloat a1 = 0.006 + 0.02 * boost;  // whisper-soft upper entry well above title
+    CGFloat a2 = 0.022 + 0.06 * boost;  // soft feathered ramp
+    CGFloat a3 = 0.055 + 0.11 * boost;  // just above title row
+    CGFloat a4 = 0.095 + 0.16 * boost;  // song title, artist, star & ... row
+    CGFloat a5 = 0.130 + 0.18 * boost;  // scrubber & audio badge zone
+    CGFloat a6 = 0.165 + 0.18 * boost;  // transport controls zone
+    CGFloat a7 = 0.195 + 0.18 * boost;  // footer & bottom safe area (max ~0.37 on snow-white art)
 
     // Hue-preserving deep tint (never muddy charcoal or flat black).
     CGFloat h = 0, s = 0, b = 0, al = 1;
     UIColor *deepHue = [UIColor colorWithRed:0.05 green:0.06 blue:0.09 alpha:1.0];
     if ([tint getHue:&h saturation:&s brightness:&b alpha:&al]) {
-        deepHue = [UIColor colorWithHue:h saturation:MIN(0.75, MAX(0.25, s * 0.85)) brightness:0.16 alpha:1.0];
+        deepHue = [UIColor colorWithHue:h saturation:MIN(0.78, MAX(0.28, s * 0.88)) brightness:0.16 alpha:1.0];
     }
 
     _lowerGradient.colors = @[
         (id)[tint colorWithAlphaComponent:0.00].CGColor,
         (id)[tint colorWithAlphaComponent:a1].CGColor,
-        (id)[deepHue colorWithAlphaComponent:a2].CGColor,
+        (id)[tint colorWithAlphaComponent:a2].CGColor,
         (id)[deepHue colorWithAlphaComponent:a3].CGColor,
         (id)[deepHue colorWithAlphaComponent:a4].CGColor,
         (id)[deepHue colorWithAlphaComponent:a5].CGColor,
+        (id)[deepHue colorWithAlphaComponent:a6].CGColor,
+        (id)[deepHue colorWithAlphaComponent:a7].CGColor,
     ];
     if (!_lowerGradient.locations.count) {
-        _lowerGradient.locations = @[@0.00, @0.14, @0.28, @0.45, @0.64, @1.00];
+        _lowerGradient.locations = @[@0.00, @0.06, @0.12, @0.19, @0.28, @0.42, @0.62, @1.00];
     }
 
     CGFloat topBoost = MIN(1.0, MAX(0.0, (topLuma - 0.20) / 0.55));
@@ -335,29 +419,31 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     CGFloat screenH = self.window ? self.window.bounds.size.height : b.size.height;
     if (w < 100 || screenH < 200) return;
 
-    // Pull the sharp Canvas video lower down so it fills the entire upper-to-middle area cleanly
-    // right down to the song title / star / ... row, and start the progressive blur & contrast
-    // scrim tightly ~16-24pt above the song title (zero empty blurry dark gap above the controls).
+    // Pull the sharp Canvas video down cleanly to the song title row, then mirror it seamlessly
+    // pixel-for-pixel across the join while the progressive variableBlur ramps from 0.0pt radius
+    // starting gently above the title down to full 28pt frosted blur across all controls.
     CGFloat liveTitleY = SGRPlayerInfoRowTopYIn(self);
     CGFloat titleTopY = (liveTitleY > 100.0) ? round(liveTitleY) : round(screenH * 0.64);
     _lastTitleTopY = titleTopY;
 
-    CGFloat videoH = round(MIN(screenH * 0.74, titleTopY + 26.0));
+    CGFloat videoH = round(MIN(screenH * 0.74, titleTopY + 28.0));
     CGFloat totalH = MAX(b.size.height, screenH) + kBottomBleed;
     CGFloat mirrorH = MAX(1.0, totalH - videoH);
 
-    CGFloat softBlurTop = round(MAX(screenH * 0.44, titleTopY - 24.0));
-    CGFloat strongBlurTop = round(MAX(screenH * 0.46, titleTopY - 16.0));
-    CGFloat gradTop = round(MAX(screenH * 0.45, titleTopY - 20.0));
-
-    CGFloat softH = MAX(1.0, totalH - softBlurTop);
-    CGFloat strongH = MAX(1.0, totalH - strongBlurTop);
+    // Keep blurZoneH anchored to screen height (not growing scroll height) so the 26% mask ramp
+    // (~146pt physical distance) stays locked from (titleTopY - 88pt) to (titleTopY + 58pt).
+    CGFloat blurTop = round(MAX(screenH * 0.34, titleTopY - 88.0));
+    CGFloat blurZoneH = round(MAX(560.0, screenH - blurTop + 140.0));
+    CGFloat gradTop = blurTop;
     CGFloat gradH = MAX(1.0, totalH - gradTop);
 
     _videoHost.frame = CGRectMake(0, 0, w, videoH);
     _mirrorHost.frame = CGRectMake(0, videoH, w, mirrorH);
-    _lowerBlurSoft.frame = CGRectMake(0, softBlurTop, w, softH);
-    _lowerBlurStrong.frame = CGRectMake(0, strongBlurTop, w, strongH);
+    if (_variableBlur) {
+        _variableBlur.frame = CGRectMake(0, blurTop, w, blurZoneH);
+    } else if (_fallbackBlur) {
+        _fallbackBlur.frame = CGRectMake(0, blurTop, w, blurZoneH);
+    }
     _lyricsFullBlur.frame = CGRectMake(0, 0, w, totalH);
     _lyricsFullScrim.frame = CGRectMake(0, 0, w, totalH);
 
@@ -365,43 +451,27 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     [CATransaction setDisableActions:YES];
     _playerLayer.frame = _videoHost.bounds;
 
-    // Full-bleed mirrored & zoomed lower video extension: fill the ENTIRE lower controls zone
-    // with the vibrant mid-lower body of the live Canvas (both 1:1 Apple Music art and 9:16 Spotify
-    // Canvas), pulling slightly into the colorful body so dark bottom vignettes never stretch into
-    // a pure-black slab underneath the blur.
-    CGFloat extH = MAX(videoH, mirrorH);
-    _mirrorPlayerLayer.bounds = CGRectMake(0, 0, w, extH);
-    _mirrorPlayerLayer.transform = CATransform3DMakeScale(1.16, -1.16, 1.0);
-    _mirrorPlayerLayer.position = CGPointMake(w * 0.5, mirrorH * 0.5);
+    // Pixel-continuous vertical reflection of _playerLayer: exact same w x videoH bounds flipped
+    // around Y so row 0 of _mirrorHost equals the bottom row of _videoHost with zero jump or seam.
+    _mirrorPlayerLayer.bounds = CGRectMake(0, 0, w, videoH);
+    _mirrorPlayerLayer.transform = CATransform3DMakeScale(1.0, -1.0, 1.0);
+    _mirrorPlayerLayer.position = CGPointMake(w * 0.5, videoH * 0.5);
 
     _topScrim.frame = CGRectMake(0, 0, w, round(screenH * 0.14));
-    _lowerBlurSoftMask.frame = _lowerBlurSoft.bounds;
-    _lowerBlurStrongMask.frame = _lowerBlurStrong.bounds;
+    if (_fallbackBlurMask) _fallbackBlurMask.frame = _fallbackBlur.bounds;
     _lowerGradient.frame = CGRectMake(0, gradTop, w, gradH);
 
     CGFloat (^normPt)(CGFloat, CGFloat, CGFloat) = ^CGFloat(CGFloat targetY, CGFloat topY, CGFloat layerH) {
         return MIN(1.0, MAX(0.0, (targetY - topY) / layerH));
     };
-    _lowerBlurSoftMask.locations = @[
-        @0.00,
-        @(normPt(titleTopY - 6.0, softBlurTop, softH)),
-        @(normPt(titleTopY + 14.0, softBlurTop, softH)),
-        @(normPt(titleTopY + 32.0, softBlurTop, softH)),
-        @1.00,
-    ];
-    _lowerBlurStrongMask.locations = @[
-        @0.00,
-        @(normPt(titleTopY + 0.0, strongBlurTop, strongH)),
-        @(normPt(titleTopY + 22.0, strongBlurTop, strongH)),
-        @(normPt(titleTopY + 42.0, strongBlurTop, strongH)),
-        @(normPt(titleTopY + 58.0, strongBlurTop, strongH)),
-    ];
     _lowerGradient.locations = @[
         @0.00,
-        @(normPt(titleTopY + 4.0, gradTop, gradH)),
-        @(normPt(titleTopY + 32.0, gradTop, gradH)),
-        @(normPt(titleTopY + 84.0, gradTop, gradH)),
-        @(normPt(titleTopY + 150.0, gradTop, gradH)),
+        @(normPt(titleTopY - 58.0, gradTop, gradH)),
+        @(normPt(titleTopY - 30.0, gradTop, gradH)),
+        @(normPt(titleTopY - 6.0, gradTop, gradH)),
+        @(normPt(titleTopY + 24.0, gradTop, gradH)),
+        @(normPt(titleTopY + 76.0, gradTop, gradH)),
+        @(normPt(titleTopY + 146.0, gradTop, gradH)),
         @1.00,
     ];
     [CATransaction commit];
