@@ -3686,7 +3686,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var translationTask: Task<Void, Never>?
     private var annotatedLineIndices: Set<Int> = []
     private var meaningsLoadedKey: String?
-    private var fetchTask: Task<Void, Never>?
+    private var fetchGeneration: UInt64 = 0
     private var activeFetchTrackID: String?
     private var docLayout: SpicyDocumentLayout?
     private var activeConfig = SpicyChoreographyConfig(
@@ -3882,8 +3882,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        fetchTask?.cancel()
-        fetchTask = nil
+        fetchGeneration &+= 1
+        activeFetchTrackID = nil
         translationTask?.cancel()
         translationTask = nil
         toastHideWorkItem?.cancel()
@@ -3970,8 +3970,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     private func handleTrackChange(to newTrackID: String?) {
         let prevTrackID = currentTrackID
-        fetchTask?.cancel()
-        fetchTask = nil
+        fetchGeneration &+= 1
         activeFetchTrackID = nil
         translationTask?.cancel()
         translationTask = nil
@@ -3998,38 +3997,37 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     private func scheduleFetchTask(forTrackID tid: String) {
         guard !tid.isEmpty else { return }
-        if activeFetchTrackID == tid && fetchTask != nil { return }
-        fetchTask?.cancel()
+        if activeFetchTrackID == tid { return }
+        fetchGeneration &+= 1
+        let gen = fetchGeneration
         activeFetchTrackID = tid
-        fetchTask = Task { [weak self] in
-            let fetchedTrackID = tid
-            await MainActor.run {
-                guard !Task.isCancelled, let self,
-                      fetchedTrackID == self.currentTrackID,
-                      let delegate = self.hostDelegate else { return }
-                defer {
-                    if self.activeFetchTrackID == fetchedTrackID {
-                        self.fetchTask = nil
-                        self.activeFetchTrackID = nil
-                    }
+        // Avoid waking Swift Concurrency's cooperative thread pool for pure main-actor work.
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  self.fetchGeneration == gen,
+                  tid == self.currentTrackID,
+                  let delegate = self.hostDelegate else { return }
+            defer {
+                if self.activeFetchTrackID == tid {
+                    self.activeFetchTrackID = nil
                 }
-                if self.currentDocument == nil, let doc = delegate.spicyLyricsDocument(forTrackID: fetchedTrackID) {
-                    guard !Task.isCancelled, fetchedTrackID == self.currentTrackID else { return }
-                    self.currentDocument = doc
-                    self.renderedDocument = doc
-                    self.activeConfig = SpicyChoreographyConfig.current(from: delegate)
-                    if self.bounds.width > 80 {
-                        self.rebuildDocumentLayout()
-                    }
-                } else if self.currentDocument == nil {
-                    let isFetching = delegate.spicyLyricsIsFetching(forTrackID: fetchedTrackID)
-                    let isExhausted = delegate.spicyLyricsDidExhaust(forTrackID: fetchedTrackID)
-                    if !isFetching && !isExhausted {
-                        delegate.spicyLyricsRequestRefresh()
-                    }
-                }
-                self.updateStatusOverlay(trackID: fetchedTrackID)
             }
+            if self.currentDocument == nil, let doc = delegate.spicyLyricsDocument(forTrackID: tid) {
+                guard self.fetchGeneration == gen, tid == self.currentTrackID else { return }
+                self.currentDocument = doc
+                self.renderedDocument = doc
+                self.activeConfig = SpicyChoreographyConfig.current(from: delegate)
+                if self.bounds.width > 80 {
+                    self.rebuildDocumentLayout()
+                }
+            } else if self.currentDocument == nil {
+                let isFetching = delegate.spicyLyricsIsFetching(forTrackID: tid)
+                let isExhausted = delegate.spicyLyricsDidExhaust(forTrackID: tid)
+                if !isFetching && !isExhausted {
+                    delegate.spicyLyricsRequestRefresh()
+                }
+            }
+            self.updateStatusOverlay(trackID: tid)
         }
     }
 
@@ -4168,8 +4166,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
-            fetchTask?.cancel()
-            fetchTask = nil
+            fetchGeneration &+= 1
             activeFetchTrackID = nil
             translationTask?.cancel()
             translationTask = nil

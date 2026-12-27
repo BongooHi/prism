@@ -82,6 +82,8 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
 @property (nonatomic, readonly) BOOL hasShownCurrentTrack;
 - (void)setBaseTintColor:(UIColor *)color;
 - (void)updateLuminanceFromCover:(UIImage *)image trackURI:(NSString *)uri;
+- (void)prepareForSeamlessReopen;
+- (void)refreshTitleAlignmentIfNeeded;
 - (void)syncActiveVisualState;
 @end
 
@@ -110,6 +112,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     NSString *_lumaTrackURI;
     NSString *_readyTrackURI;
     NSUInteger _reopenFallbackGen;
+    CGFloat _lastTitleTopY;
     BOOL _showingVideo;
     BOOL _showingBlurredLyrics;
 }
@@ -317,20 +320,21 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     CGFloat screenH = self.window ? self.window.bounds.size.height : b.size.height;
     if (w < 100 || screenH < 200) return;
 
-    // Upper primary video spans 0 .. 55% of screen height (unobstructed sharp upper canvas).
-    // Mirror layer sits flush at y = videoH and flips + stretches the bottom edge seamlessly down
-    // through the entire lower controls area + overscroll bleed.
-    // Crucially, all blur/scrim gradient locations are normalized against screenH (NOT totalH
-    // including kBottomBleed) so full blur + contrast density arrives well ABOVE the song title,
-    // artist name, star, and ... row (~56-62% of screen height) and completely melts the mirror seam.
-    CGFloat videoH = round(screenH * 0.55);
+    // Pull the sharp Canvas video lower down so it fills the entire upper-to-middle area cleanly
+    // right down to the song title / star / ... row, and start the progressive blur & contrast
+    // scrim tightly ~16-24pt above the song title (zero empty blurry dark gap above the controls).
+    CGFloat liveTitleY = SGRPlayerInfoRowTopYIn(self);
+    CGFloat titleTopY = (liveTitleY > 100.0) ? round(liveTitleY) : round(screenH * 0.64);
+    _lastTitleTopY = titleTopY;
+
+    CGFloat videoH = round(MIN(screenH * 0.74, titleTopY + 26.0));
     CGFloat totalH = MAX(b.size.height, screenH) + kBottomBleed;
     CGFloat mirrorH = MAX(1.0, totalH - videoH);
     CGFloat stretchY = MAX(1.30, mirrorH / MAX(1.0, videoH));
 
-    CGFloat softBlurTop = round(screenH * 0.33);
-    CGFloat strongBlurTop = round(screenH * 0.37);
-    CGFloat gradTop = round(screenH * 0.34);
+    CGFloat softBlurTop = round(MAX(screenH * 0.44, titleTopY - 24.0));
+    CGFloat strongBlurTop = round(MAX(screenH * 0.46, titleTopY - 16.0));
+    CGFloat gradTop = round(MAX(screenH * 0.45, titleTopY - 20.0));
 
     CGFloat softH = MAX(1.0, totalH - softBlurTop);
     CGFloat strongH = MAX(1.0, totalH - strongBlurTop);
@@ -357,32 +361,40 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _lowerBlurStrongMask.frame = _lowerBlurStrong.bounds;
     _lowerGradient.frame = CGRectMake(0, gradTop, w, gradH);
 
-    CGFloat (^normLoc)(CGFloat, CGFloat, CGFloat) = ^CGFloat(CGFloat screenFrac, CGFloat topY, CGFloat layerH) {
-        return MIN(1.0, MAX(0.0, (screenH * screenFrac - topY) / layerH));
+    CGFloat (^normPt)(CGFloat, CGFloat, CGFloat) = ^CGFloat(CGFloat targetY, CGFloat topY, CGFloat layerH) {
+        return MIN(1.0, MAX(0.0, (targetY - topY) / layerH));
     };
     _lowerBlurSoftMask.locations = @[
         @0.00,
-        @(normLoc(0.39, softBlurTop, softH)),
-        @(normLoc(0.45, softBlurTop, softH)),
-        @(normLoc(0.50, softBlurTop, softH)),
+        @(normPt(titleTopY - 6.0, softBlurTop, softH)),
+        @(normPt(titleTopY + 14.0, softBlurTop, softH)),
+        @(normPt(titleTopY + 32.0, softBlurTop, softH)),
         @1.00,
     ];
     _lowerBlurStrongMask.locations = @[
         @0.00,
-        @(normLoc(0.43, strongBlurTop, strongH)),
-        @(normLoc(0.49, strongBlurTop, strongH)),
-        @(normLoc(0.54, strongBlurTop, strongH)),
-        @(normLoc(0.58, strongBlurTop, strongH)),
+        @(normPt(titleTopY + 0.0, strongBlurTop, strongH)),
+        @(normPt(titleTopY + 22.0, strongBlurTop, strongH)),
+        @(normPt(titleTopY + 42.0, strongBlurTop, strongH)),
+        @(normPt(titleTopY + 58.0, strongBlurTop, strongH)),
     ];
     _lowerGradient.locations = @[
         @0.00,
-        @(normLoc(0.44, gradTop, gradH)),
-        @(normLoc(0.54, gradTop, gradH)),
-        @(normLoc(0.66, gradTop, gradH)),
-        @(normLoc(0.78, gradTop, gradH)),
+        @(normPt(titleTopY + 4.0, gradTop, gradH)),
+        @(normPt(titleTopY + 32.0, gradTop, gradH)),
+        @(normPt(titleTopY + 84.0, gradTop, gradH)),
+        @(normPt(titleTopY + 150.0, gradTop, gradH)),
         @1.00,
     ];
     [CATransaction commit];
+}
+
+- (void)refreshTitleAlignmentIfNeeded {
+    if (!self.window) return;
+    CGFloat liveY = SGRPlayerInfoRowTopYIn(self);
+    if (liveY > 100.0 && fabs(liveY - _lastTitleTopY) > 1.5) {
+        [self setNeedsLayout];
+    }
 }
 
 - (void)prepareForSeamlessReopen {
@@ -531,6 +543,10 @@ BOOL SGRPlayerCanvasSuppressesStaticCover(void) {
     }
     if ((SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) && sg_npCanvasView.hasShownCurrentTrack) return YES;
     return NO;
+}
+
+void SGRPlayerCanvasRefreshLayout(void) {
+    [sg_npCanvasView refreshTitleAlignmentIfNeeded];
 }
 
 void SGRPlayerCanvasRefreshVisibility(void) {

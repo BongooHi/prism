@@ -388,9 +388,26 @@ void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPau
 
 static BOOL sg_headerTransitioning;
 
+static BOOL titleNeedsMarqueeScroll(UIView *element, CGFloat allowedWidth) {
+    if (!element || allowedWidth <= 20.0) return NO;
+    __block BOOL overflows = NO;
+    SGForEachView(element, ^(UIView *v) {
+        if (overflows) return;
+        if ([v isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)v;
+            if (lbl.text.length > 0) {
+                CGSize nat = [lbl sizeThatFits:CGSizeMake(CGFLOAT_MAX, MAX(20.0, lbl.bounds.size.height))];
+                if (nat.width > allowedWidth + 1.5) overflows = YES;
+            }
+        }
+    });
+    return overflows;
+}
+
 static void updateMarqueeTimer(void) {
     BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    BOOL shouldRun = front && sg_infoHost.window != nil && sg_titleElementRef != nil && !SGPlayerState().isPaused;
+    BOOL needsScroll = sg_titleElementRef != nil && titleNeedsMarqueeScroll(sg_titleElementRef, sg_lastAllowedWidth);
+    BOOL shouldRun = front && sg_infoHost.window != nil && needsScroll && !SGPlayerState().isPaused;
     if (!shouldRun) {
         if (sg_marqueeTimer) {
             [sg_marqueeTimer invalidate];
@@ -399,7 +416,7 @@ static void updateMarqueeTimer(void) {
         return;
     }
     if (sg_marqueeTimer) return;
-    sg_marqueeTimer = [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
+    sg_marqueeTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:YES block:^(NSTimer *timer) {
         UIView *host = sg_infoHost;
         UIView *elem = sg_titleElementRef;
         BOOL active = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
@@ -952,6 +969,21 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
     }
 
     sg_inHeaderLayout = NO;
+    if (!inlineOpen && layoutNow) {
+        SGRPlayerCanvasRefreshLayout();
+    }
+}
+
+CGFloat SGRPlayerInfoRowTopYIn(UIView *target) {
+    UIView *host = sg_infoHost;
+    if (!host || !target || !host.window || !target.window) return 0.0;
+    if (SGRPlayerLyricsOpen() || SGRPlayerQueueOpen()) return 0.0;
+    CGRect r = [host convertRect:host.bounds toView:target];
+    CGFloat h = target.window.bounds.size.height;
+    if (h < 200.0 || CGRectIsEmpty(r)) return 0.0;
+    // Sanity-clamp to the lower-middle controls band so offscreen/morph frames never pull blur off-target.
+    if (r.origin.y < h * 0.46 || r.origin.y > h * 0.78) return 0.0;
+    return r.origin.y;
 }
 
 void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {

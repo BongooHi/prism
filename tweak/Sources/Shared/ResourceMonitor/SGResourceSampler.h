@@ -3,12 +3,18 @@
 
 extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 
+typedef NS_ENUM(NSInteger, SGTemperatureSource) {
+    SGTemperatureSourceEstimatedSandbox = 0,
+    SGTemperatureSourceHardwareIOHID    = 1,
+    SGTemperatureSourceHardwareIOKit    = 2,
+};
+
 @interface SGThreadSample : NSObject
 @property (nonatomic) uint64_t threadID;
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, copy) NSString *subsystem;
-@property (nonatomic, copy) NSString *detail; // nearest symbol or GCD queue label
-@property (nonatomic) double cpuPercent;
+@property (nonatomic, copy) NSString *detail; // cached image name or GCD queue label
+@property (nonatomic) double cpuPercent;      // true delta CPU % (per-core scale)
 @property (nonatomic) BOOL isMainThread;
 @end
 
@@ -22,7 +28,10 @@ extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 
 @interface SGResourceSnapshot : NSObject
 @property (nonatomic) CFTimeInterval timestamp;
-@property (nonatomic) double totalCPUPercent;
+@property (nonatomic) NSUInteger activeCoreCount;
+@property (nonatomic) double totalCPUPercent;       // per-core sum (0 .. cores*100%)
+@property (nonatomic) double normalizedCPUPercent;  // 0 .. 100% of total chip capacity
+@property (nonatomic) double samplerSelfCPUPercent; // com.prism.resourceMonitor.sampler delta CPU %
 @property (nonatomic) double mainThreadCPUPercent;
 @property (nonatomic) double audioCPUPercent;
 @property (nonatomic) double hapticsCPUPercent;
@@ -37,8 +46,9 @@ extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 @property (nonatomic) double mediaCacheRAMMB;
 
 @property (nonatomic) NSProcessInfoThermalState thermalState;
-@property (nonatomic) NSInteger thermalPressureLevel; // Darwin com.apple.system.thermalpressurelevel (0..4, or -1 if unavailable)
-@property (nonatomic) double temperatureCelsius;      // Real IOKit sensor °C if accessible, < 0 when sandbox-blocked
+@property (nonatomic) NSInteger thermalPressureLevel;  // Darwin com.apple.system.thermalpressurelevel (0..4, or -1)
+@property (nonatomic) double temperatureCelsius;       // Real hardware °C when hardware sensor readable, else estimated °C
+@property (nonatomic) SGTemperatureSource temperatureSource;
 @property (nonatomic) BOOL powerThrottled;
 @property (nonatomic) double fps; // < 0 when FPS sampling is inactive
 
@@ -53,6 +63,7 @@ extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 @property (nonatomic, copy) NSArray<SGThreadSample *> *topThreads;
 
 - (NSString *)thermalStateLabel;
+- (NSString *)temperatureSensorLabel;
 - (NSString *)thermalSummary;
 - (NSString *)thermalShortBadge;
 - (NSString *)formattedReport;
@@ -65,5 +76,10 @@ extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 
 - (void)setDiagnosticsPageVisible:(BOOL)visible;
 - (void)setPiPVisible:(BOOL)visible;
+- (void)setPiPExpanded:(BOOL)expanded;
 - (void)refreshActivationState;
+
+// One-shot manual ARM64 frame-pointer backtrace capture for threads currently above >8% real CPU delta.
+// Zero continuous overhead; calls completion on the main queue.
+- (void)captureHotStacksWithCompletion:(void (^)(NSString *report))completion;
 @end

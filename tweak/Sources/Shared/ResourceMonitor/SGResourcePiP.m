@@ -10,8 +10,8 @@
 #import "SGResourceSampler.h"
 #import "SGResourcePiP.h"
 
-static const CGSize kPillSize = {216.0, 32.0};
-static const CGSize kCardSize = {276.0, 286.0};
+static const CGSize kPillSize = {234.0, 32.0};
+static const CGSize kCardSize = {284.0, 290.0};
 static const CGFloat kEdgeMargin = 10.0;
 
 static NSString *pipTruncateSafe(NSString *raw, NSUInteger maxChars) {
@@ -108,7 +108,17 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
                                            selector:@selector(handleSnapshot:)
                                                name:SGResourceSnapshotDidUpdateNotification
                                              object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleStateChanged)
+                                               name:SGResourceMonitorStateDidChangeNotification
+                                             object:nil];
     return self;
+}
+
+- (void)handleStateChanged {
+    if (_visible && _container) {
+        [self renderSnapshot:[SGResourceSampler shared].latestSnapshot];
+    }
 }
 
 - (void)dealloc {
@@ -147,6 +157,7 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
 - (void)showWindowIfNeeded {
     if (_visible && _window) {
         _window.hidden = NO;
+        [[SGResourceSampler shared] setPiPExpanded:_expanded];
         [[SGResourceSampler shared] setPiPVisible:YES];
         return;
     }
@@ -217,6 +228,7 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     _window.hidden = NO;
     [self applyLayoutForExpanded:_expanded corner:_corner animated:NO];
     [self renderSnapshot:[SGResourceSampler shared].latestSnapshot];
+    [[SGResourceSampler shared] setPiPExpanded:_expanded];
     [[SGResourceSampler shared] setPiPVisible:YES];
 }
 
@@ -250,13 +262,13 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     _cardDot.backgroundColor = thermalBadgeColor(NSProcessInfoThermalStateNominal);
     [_cardView addSubview:_cardDot];
 
-    _cardTitle = [[UILabel alloc] initWithFrame:CGRectMake(25, 8, 108, 18)];
+    _cardTitle = [[UILabel alloc] initWithFrame:CGRectMake(25, 8, 92, 18)];
     _cardTitle.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
     _cardTitle.textColor = UIColor.whiteColor;
     _cardTitle.text = @"Prism Monitor";
     [_cardView addSubview:_cardTitle];
 
-    _cardThermalPill = [[UILabel alloc] initWithFrame:CGRectMake(128, 9, 84, 16)];
+    _cardThermalPill = [[UILabel alloc] initWithFrame:CGRectMake(120, 9, 102, 16)];
     _cardThermalPill.font = [UIFont monospacedDigitSystemFontOfSize:9.0 weight:UIFontWeightBold];
     _cardThermalPill.textColor = UIColor.blackColor;
     _cardThermalPill.backgroundColor = thermalBadgeColor(NSProcessInfoThermalStateNominal);
@@ -371,6 +383,7 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
 - (void)setExpanded:(BOOL)expanded animated:(BOOL)animated {
     _expanded = expanded;
     SGSetEnabled(SGKeyResourceMonitorPiPExpanded, expanded);
+    [[SGResourceSampler shared] setPiPExpanded:expanded];
     [self applyLayoutForExpanded:expanded corner:_corner animated:animated];
 }
 
@@ -437,18 +450,24 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     _cardDot.backgroundColor = tColor;
     _cardThermalPill.backgroundColor = tColor;
     NSString *badge = [snap thermalShortBadge];
-    _cardThermalPill.text = [NSString stringWithFormat:@"%@ · %@", snap.thermalStateLabel.uppercaseString, badge];
+    _cardThermalPill.text = badge;
 
+    BOOL normMode = SGResourceMonitorNormalizedCPU();
+    double shownCPU = normMode ? snap.normalizedCPUPercent : snap.totalCPUPercent;
     NSString *fpsBit = snap.fps >= 0 ? [NSString stringWithFormat:@" · %.0ff", snap.fps] : @"";
-    _pillLabel.text = [NSString stringWithFormat:@"CPU %.0f%% · %.0fM · %@%@", snap.totalCPUPercent, snap.physFootprintMB, badge, fpsBit];
+    _pillLabel.text = [NSString stringWithFormat:@"CPU %.0f%% · %.0fM · %@%@", shownCPU, snap.physFootprintMB, badge, fpsBit];
 
     unsigned long long totalCacheBytes = snap.cacheRAMBytes + snap.mediaCacheRAMBytes;
     NSString *fpsStr = snap.fps >= 0 ? [NSString stringWithFormat:@"%.0f", snap.fps] : @"--";
-    _metricsLabel.text = [NSString stringWithFormat:@"CPU %5.1f%%  ·  RAM %5.1f MB\nFPS %@  ·  Cache %@",
-                          snap.totalCPUPercent,
+    NSString *cpuTag = normMode
+        ? [NSString stringWithFormat:@"%.1f%% chip (%.0f%%)", snap.normalizedCPUPercent, snap.totalCPUPercent]
+        : [NSString stringWithFormat:@"%.1f%% (%.0f%% chip)", snap.totalCPUPercent, snap.normalizedCPUPercent];
+    _metricsLabel.text = [NSString stringWithFormat:@"CPU %@ · %.0f MB\nFPS %@ · Cache %@ · Mon %.1f%%",
+                          cpuTag,
                           snap.physFootprintMB,
                           fpsStr,
-                          pipFormatCacheBytes(totalCacheBytes)];
+                          pipFormatCacheBytes(totalCacheBytes),
+                          snap.samplerSelfCPUPercent];
 
     SGSubsystemTelemetry sub = snap.subsystem;
     NSString *fluid = sub.fluidPausedForCanvas

@@ -11,6 +11,28 @@
 // instead and are registered as conforming at load; if the protocol is gone they are presented
 // rather than pushed, so a rename in some later Spotify costs the push, not the app.
 static BOOL sg_pagesConform;
+static NSInteger sg_visibleModPageCount = 0;
+
+NSNotificationName const SGModPageVisibilityDidChangeNotification = @"spotifyglass.settings.modPageVisibilityDidChange";
+
+BOOL SGModSettingsPageIsVisible(void) {
+    return sg_visibleModPageCount > 0;
+}
+
+void SGModPageDidAppear(void) {
+    BOOL wasVisible = (sg_visibleModPageCount > 0);
+    sg_visibleModPageCount++;
+    if (!wasVisible) {
+        [NSNotificationCenter.defaultCenter postNotificationName:SGModPageVisibilityDidChangeNotification object:nil];
+    }
+}
+
+void SGModPageDidDisappear(void) {
+    if (sg_visibleModPageCount > 0) sg_visibleModPageCount--;
+    if (sg_visibleModPageCount == 0) {
+        [NSNotificationCenter.defaultCenter postNotificationName:SGModPageVisibilityDidChangeNotification object:nil];
+    }
+}
 
 @implementation SGPage
 
@@ -31,6 +53,12 @@ static BOOL sg_pagesConform;
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     SGApplyTopScrollEdgeEffect(self.tableView);
+    SGModPageDidAppear();
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    SGModPageDidDisappear();
 }
 
 - (void)viewDidLayoutSubviews {

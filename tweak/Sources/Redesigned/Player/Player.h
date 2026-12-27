@@ -55,6 +55,10 @@ void SGRPlayerSetCoverHiddenForCanvas(BOOL hidden);
 void SGRPlayerSetCoverHiddenForCanvasImmediate(BOOL hidden);
 // Refreshes Now Playing Canvas visibility after inline Lyrics / Queue open or close.
 void SGRPlayerCanvasRefreshVisibility(void);
+// Re-aligns Now Playing Canvas & controls blur bounds when TrackInformationUnit lays out.
+void SGRPlayerCanvasRefreshLayout(void);
+// Live top Y of the song title / star / ... row in `target`'s coordinate space (<= 0 if unavailable).
+CGFloat SGRPlayerInfoRowTopYIn(UIView *target);
 // YES while Canvas is active or eligible to cover the static Now Playing album artwork,
 // so Lyrics/Queue transitions suppress the static cover card with zero flash.
 BOOL SGRPlayerCanvasSuppressesStaticCover(void);

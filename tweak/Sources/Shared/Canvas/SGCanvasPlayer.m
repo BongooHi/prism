@@ -13,6 +13,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import "Core/SGCore.h"
+#import "Settings/SGPage.h"
 #import "Shared/Player/PlayerState.h"
 #import "Canvas.h"
 #import "SGCanvasFetcher.h"
@@ -208,6 +209,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     [nc addObserver:self selector:@selector(screenDidUnlock) name:UIApplicationProtectedDataDidBecomeAvailable object:nil];
     [nc addObserver:self selector:@selector(powerThrottleChanged) name:SGPowerThrottleDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(memoryWarning) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    [nc addObserver:self selector:@selector(modSettingsVisibilityChanged) name:SGModPageVisibilityDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(itemDidPlayToEnd:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
     SGAddPlayerStateObserver(self);
     return self;
@@ -480,6 +482,14 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     });
 }
 
+- (void)modSettingsVisibilityChanged {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self modSettingsVisibilityChanged]; });
+        return;
+    }
+    [self reconcilePlaybackState];
+}
+
 #pragma mark - Player State Tracking
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
@@ -708,8 +718,8 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
         [self teardownDecoder];
         return;
     }
-    CGSize maxRes = fullScreen ? CGSizeMake(540.0, 960.0) : CGSizeMake(240.0, 240.0);
-    double peakBitrate = fullScreen ? 1200000.0 : 350000.0;
+    CGSize maxRes = fullScreen ? CGSizeMake(540.0, 960.0) : CGSizeMake(180.0, 180.0);
+    double peakBitrate = fullScreen ? 1200000.0 : 200000.0;
     if (_queuePlayer && _activeItem && _loadedURL && [_loadedURL isEqual:url]) {
         if (_loadedFullScreenCap != fullScreen) {
             _loadedFullScreenCap = fullScreen;
@@ -749,6 +759,30 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     [self observeCurrentItem:item];
 }
 
+static BOOL isSettingsScreenTopmost(void) {
+    if (SGModSettingsPageIsVisible()) return YES;
+    UIWindow *win = SGKeyWindow();
+    UIViewController *vc = win.rootViewController;
+    for (int depth = 0; depth < 12 && vc; depth++) {
+        if (vc.presentedViewController) {
+            vc = vc.presentedViewController;
+            continue;
+        }
+        if ([vc isKindOfClass:UINavigationController.class]) {
+            vc = ((UINavigationController *)vc).topViewController;
+            continue;
+        }
+        if ([vc isKindOfClass:UITabBarController.class]) {
+            vc = ((UITabBarController *)vc).selectedViewController;
+            continue;
+        }
+        break;
+    }
+    if (!vc) return NO;
+    NSString *cls = NSStringFromClass(vc.class);
+    return [cls containsString:@"Settings"] || [cls containsString:@"SGResourceMonitor"] || [cls containsString:@"SGPage"] || [cls containsString:@"SGModPage"];
+}
+
 - (void)reconcilePlaybackState {
     SPTPlayerState *state = SGPlayerState();
     BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && !_screenLocked;
@@ -775,6 +809,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     // Allow Now Playing to attach immediately during its open transition when this track already
     // has a verified Canvas so reopening Now Playing shows Canvas on frame 0 with zero static flash.
     BOOL allowNPNow = !_transitioning || [self hasCachedReadyCanvasForCurrentTrack];
+    BOOL inSettings = isSettingsScreenTopmost();
     NSInteger chosenRole = -1;
     if (_fullscreenLyricsOccluding && wantsBlurredLyrics &&
         _surfaceVisible[SGCanvasSurfaceFullscreenLyrics] && _surfaceLayers[SGCanvasSurfaceFullscreenLyrics]) {
@@ -782,11 +817,11 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     } else if (!_fullscreenLyricsOccluding &&
                _surfaceVisible[SGCanvasSurfaceNowPlaying] && _surfaceLayers[SGCanvasSurfaceNowPlaying] && allowNPNow) {
         chosenRole = SGCanvasSurfaceNowPlaying;
-    } else if (!_fullscreenLyricsOccluding &&
+    } else if (!_fullscreenLyricsOccluding && !inSettings &&
                _surfaceVisible[SGCanvasSurfaceQueue] && _surfaceLayers[SGCanvasSurfaceQueue] &&
                SGCanvasQueueEnabled() && [self assetEligibleForThumbnail:_currentAsset]) {
         chosenRole = SGCanvasSurfaceQueue;
-    } else if (!_fullscreenLyricsOccluding &&
+    } else if (!_fullscreenLyricsOccluding && !inSettings &&
                _surfaceVisible[SGCanvasSurfaceMiniBar] && _surfaceLayers[SGCanvasSurfaceMiniBar] &&
                SGCanvasMiniBarEnabled() && [self assetEligibleForThumbnail:_currentAsset]) {
         chosenRole = SGCanvasSurfaceMiniBar;
@@ -803,10 +838,19 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     if (fullScreen) {
         targetURL = _currentAsset.tallURL ?: _currentAsset.squareURL;
     } else {
-        if (_loadedURL && ([_loadedURL isEqual:_currentAsset.squareURL] || [_loadedURL isEqual:_currentAsset.tallURL])) {
-            targetURL = _loadedURL;
-        } else {
-            targetURL = _currentAsset.squareURL ?: _currentAsset.tallURL;
+        // Always prefer the low-resolution 1:1 HLS stream for tiny Mini Bar / Queue thumbnails
+        // instead of keeping Now Playing's tall 1080x1920 stream decoding in the background.
+        targetURL = _currentAsset.squareURL ?: _currentAsset.tallURL;
+        // If only a single-stream progressive 1080p MP4 exists (no HLS square variant), avoid
+        // burning hardware decoder cycles for a tiny 32pt Mini Bar pill when not in Now Playing.
+        if (chosenRole == SGCanvasSurfaceMiniBar && !_currentAsset.squareURL) {
+            CGSize sz = _videoSize;
+            CGFloat shortEdge = (sz.width > 0 && sz.height > 0) ? MIN(sz.width, sz.height) : 0.0;
+            if (shortEdge >= 900.0) {
+                [self detachAllSurfaces];
+                [self pausePlaybackOnly];
+                return;
+            }
         }
     }
 
@@ -850,8 +894,8 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
             if (object != self->_queuePlayer) return;
             AVPlayerItem *cur = self->_queuePlayer.currentItem;
             if (cur) {
-                cur.preferredMaximumResolution = self->_loadedFullScreenCap ? CGSizeMake(540.0, 960.0) : CGSizeMake(240.0, 240.0);
-                cur.preferredPeakBitRate = self->_loadedFullScreenCap ? 1200000.0 : 350000.0;
+                cur.preferredMaximumResolution = self->_loadedFullScreenCap ? CGSizeMake(540.0, 960.0) : CGSizeMake(180.0, 180.0);
+                cur.preferredPeakBitRate = self->_loadedFullScreenCap ? 1200000.0 : 200000.0;
                 cur.preferredForwardBufferDuration = 1.5;
                 [self observeCurrentItem:cur];
             } else {
@@ -882,6 +926,10 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
             CGSize sz = ((AVPlayerItem *)object).presentationSize;
             if (sz.width > 0 && sz.height > 0) {
                 self->_videoSize = sz;
+                if (self->_surfaceAttached[SGCanvasSurfaceMiniBar] && !self->_currentAsset.squareURL && MIN(sz.width, sz.height) >= 900.0) {
+                    [self reconcilePlaybackState];
+                    return;
+                }
                 [self publishTelemetryAndNotify];
             }
         });

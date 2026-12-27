@@ -13,3 +13,10 @@ void SGRegisterPageClass(Class cls);
 void SGShowPage(UIViewController *owner, UIViewController *page);
 // Mod Settings, pushed onto the selected tab's stack; `source` is any view on the tab bar.
 void SGOpenModSettings(UIView *source);
+
+// Posted whenever a Prism Settings/Diagnostics page appears or disappears so background
+// video surfaces (e.g. Mini Bar Canvas) pause decoding while browsing Settings.
+extern NSNotificationName const SGModPageVisibilityDidChangeNotification;
+BOOL SGModSettingsPageIsVisible(void);
+void SGModPageDidAppear(void);
+void SGModPageDidDisappear(void);

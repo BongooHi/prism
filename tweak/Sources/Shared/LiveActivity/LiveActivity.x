@@ -4,6 +4,7 @@
 // playing in the background, so the timer keeps running there too, and with it the sleep timer.
 // The activity is started only while the app is in front, the one place ActivityKit allows it.
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Headers/SPTPlayer.h"
@@ -47,6 +48,8 @@ static const NSInteger kEndOfTrackMs = 500;
 static NSTimer *sg_timer;
 static NSTimeInterval sg_tickEvery;
 static NSString *sg_shown;
+static BOOL sg_lastKnownShowing;
+static CFTimeInterval sg_lastShowingCheck;
 static NSString *sg_missingLyrics;
 static NSDate *sg_lastStart;
 static SGLiveActivityTab sg_tab;
@@ -75,7 +78,15 @@ static void stopTimer(void) API_AVAILABLE(ios(17.0)) {
 // Sends `shown`, what the activity is to show as one string, unless it is showing that already; starts
 // the activity when there is none and the app is in front.
 static void send(NSString *shown, void (^show)(void)) API_AVAILABLE(ios(17.0)) {
-    if (SGLiveActivityBridge.isShowing) {
+    CFTimeInterval now = CACurrentMediaTime();
+    // Avoid bridging into Swift ActivityKit.activities (XPC + Swift allocations) 4x/sec when unchanged.
+    if (sg_lastKnownShowing && [shown isEqualToString:sg_shown] && (now - sg_lastShowingCheck) < 3.0) {
+        return;
+    }
+    BOOL showing = SGLiveActivityBridge.isShowing;
+    sg_lastKnownShowing = showing;
+    sg_lastShowingCheck = now;
+    if (showing) {
         if ([shown isEqualToString:sg_shown]) return;
     } else {
         if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
@@ -83,6 +94,8 @@ static void send(NSString *shown, void (^show)(void)) API_AVAILABLE(ios(17.0)) {
         sg_lastStart = [NSDate date];
     }
     sg_shown = shown;
+    sg_lastKnownShowing = YES;
+    sg_lastShowingCheck = now;
     show();
 }
 

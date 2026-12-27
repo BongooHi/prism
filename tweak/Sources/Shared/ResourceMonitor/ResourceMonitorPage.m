@@ -39,6 +39,15 @@ void SGSetResourceMonitorPiPEnabled(BOOL on) {
     [NSNotificationCenter.defaultCenter postNotificationName:SGResourceMonitorStateDidChangeNotification object:nil];
 }
 
+BOOL SGResourceMonitorNormalizedCPU(void) {
+    return SGFlag(SGKeyResourceMonitorNormCPU, YES);
+}
+
+void SGSetResourceMonitorNormalizedCPU(BOOL normalized) {
+    SGSetEnabled(SGKeyResourceMonitorNormCPU, normalized);
+    [NSNotificationCenter.defaultCenter postNotificationName:SGResourceMonitorStateDidChangeNotification object:nil];
+}
+
 NSString *SGResourceMonitorSummary(void) {
     if (!SGResourceMonitorEnabled()) return @"Off";
     return SGResourceMonitorPiPEnabled() ? @"On · PiP" : @"On";
@@ -150,6 +159,7 @@ static NSString *formatRAMBytes(unsigned long long bytes) {
     // Controls card
     UISwitch *_masterSwitch;
     UISwitch *_pipSwitch;
+    UISwitch *_normCPUSwitch;
     UIButton *_pipStyleButton;
     UILabel *_idleBanner;
 
@@ -166,6 +176,12 @@ static NSString *formatRAMBytes(unsigned long long bytes) {
 
     UIView *_threadsCard;
     UILabel *_threadsText;
+
+    // Manual one-shot Hot Stack Snapshot card (hidden until user taps "Hot Stacks")
+    UIView *_stacksCard;
+    UILabel *_stacksText;
+    NSString *_lastStacksReport;
+    UIBarButtonItem *_stacksBarItem;
 }
 
 + (void)initialize {
@@ -245,10 +261,15 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     self.title = @"Resource Monitor";
     self.view.backgroundColor = SGPageBackground();
     self.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Copy"
-                                                                              style:UIBarButtonItemStylePlain
-                                                                             target:self
-                                                                             action:@selector(copyReport)];
+    UIBarButtonItem *copyItem = [[UIBarButtonItem alloc] initWithTitle:@"Copy"
+                                                                 style:UIBarButtonItemStylePlain
+                                                                target:self
+                                                                action:@selector(copyReport)];
+    _stacksBarItem = [[UIBarButtonItem alloc] initWithTitle:@"Hot Stacks"
+                                                      style:UIBarButtonItemStylePlain
+                                                     target:self
+                                                     action:@selector(snapshotHotStacks)];
+    self.navigationItem.rightBarButtonItems = @[copyItem, _stacksBarItem];
 
     _scroll = [UIScrollView new];
     _scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -297,7 +318,7 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     _masterSwitch = [UISwitch new];
     [_masterSwitch addTarget:self action:@selector(toggleMaster:) forControlEvents:UIControlEventValueChanged];
     [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Live Resource Monitor"
-                                                                        subtitle:@"Samples CPU %, phys_footprint RAM, thermals, FPS & subsystems at 1 Hz. Zero background overhead when OFF."
+                                                                        subtitle:@"True CPU delta %, phys_footprint RAM, °C / thermal pressure, FPS & subsystems (1 Hz here, 1.75s mini PiP). Zero overhead when OFF."
                                                                           toggle:_masterSwitch]];
 
     UIView *sep = [UIView new];
@@ -311,6 +332,18 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Floating PiP Overlay"
                                                                         subtitle:@"Draggable corner-snapping mini pill / breakdown card on top of Spotify. Tap to expand/collapse, long-press to hide."
                                                                           toggle:_pipSwitch]];
+
+    UIView *sep2 = [UIView new];
+    sep2.translatesAutoresizingMaskIntoConstraints = NO;
+    sep2.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.09];
+    [sep2.heightAnchor constraintEqualToConstant:0.5].active = YES;
+    [controlsStack addArrangedSubview:sep2];
+
+    _normCPUSwitch = [UISwitch new];
+    [_normCPUSwitch addTarget:self action:@selector(toggleNormCPU:) forControlEvents:UIControlEventValueChanged];
+    [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Normalize CPU % (0-100% Chip)"
+                                                                        subtitle:@"ON shows % of total multi-core capacity (0-100%). OFF shows per-core sum (0-600%)."
+                                                                          toggle:_normCPUSwitch]];
 
     _pipStyleButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _pipStyleButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -407,9 +440,9 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     ]];
     [_stack addArrangedSubview:_subsystemsCard];
 
-    // 4. Top CPU Consumers (Grouped by Subsystem / Image + Top Hot Symbol, EMA Smoothed)
+    // 4. Top CPU Consumers (Grouped by Subsystem / Image, Real Delta EMA)
     _threadsCard = makeCard();
-    UILabel *thHdr = makeSectionHeader(@"Top CPU Consumers (Subsystem · Symbol)");
+    UILabel *thHdr = makeSectionHeader(@"Top CPU Consumers (Real Delta · EMA)");
     _threadsText = [UILabel new];
     _threadsText.translatesAutoresizingMaskIntoConstraints = NO;
     _threadsText.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
@@ -430,6 +463,41 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     ]];
     [_stack addArrangedSubview:_threadsCard];
 
+    // 5. One-Shot Hot Stack Snapshot Card (zero continuous overhead; populated on demand)
+    _stacksCard = makeCard();
+    _stacksCard.hidden = YES;
+    UILabel *stHdr = makeSectionHeader(@"Hot Stack Snapshot (>8% Delta · ARM64 FP)");
+    UIButton *copyStacksBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    copyStacksBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    copyStacksBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    [copyStacksBtn setTitle:@"Copy Stacks" forState:UIControlStateNormal];
+    [copyStacksBtn setTitleColor:SGGreen() forState:UIControlStateNormal];
+    [copyStacksBtn addTarget:self action:@selector(copyStacksReport) forControlEvents:UIControlEventTouchUpInside];
+
+    _stacksText = [UILabel new];
+    _stacksText.translatesAutoresizingMaskIntoConstraints = NO;
+    _stacksText.font = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightRegular];
+    _stacksText.textColor = [UIColor colorWithWhite:0.88 alpha:1.0];
+    _stacksText.numberOfLines = 0;
+    _stacksText.text = @"";
+    [_stacksCard addSubview:stHdr];
+    [_stacksCard addSubview:copyStacksBtn];
+    [_stacksCard addSubview:_stacksText];
+    [NSLayoutConstraint activateConstraints:@[
+        [stHdr.topAnchor constraintEqualToAnchor:_stacksCard.topAnchor constant:12],
+        [stHdr.leadingAnchor constraintEqualToAnchor:_stacksCard.leadingAnchor constant:14],
+        [stHdr.trailingAnchor constraintLessThanOrEqualToAnchor:copyStacksBtn.leadingAnchor constant:-8],
+
+        [copyStacksBtn.centerYAnchor constraintEqualToAnchor:stHdr.centerYAnchor],
+        [copyStacksBtn.trailingAnchor constraintEqualToAnchor:_stacksCard.trailingAnchor constant:-14],
+
+        [_stacksText.topAnchor constraintEqualToAnchor:stHdr.bottomAnchor constant:8],
+        [_stacksText.leadingAnchor constraintEqualToAnchor:_stacksCard.leadingAnchor constant:14],
+        [_stacksText.trailingAnchor constraintEqualToAnchor:_stacksCard.trailingAnchor constant:-14],
+        [_stacksText.bottomAnchor constraintEqualToAnchor:_stacksCard.bottomAnchor constant:-12],
+    ]];
+    [_stack addArrangedSubview:_stacksCard];
+
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(handleSnapshot:) name:SGResourceSnapshotDidUpdateNotification object:nil];
     [nc addObserver:self selector:@selector(syncControls) name:SGResourceMonitorStateDidChangeNotification object:nil];
@@ -440,6 +508,11 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [[SGResourceSampler shared] setDiagnosticsPageVisible:NO];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    SGModPageDidAppear();
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -455,18 +528,27 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     [[SGResourceSampler shared] setDiagnosticsPageVisible:NO];
 }
 
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    SGModPageDidDisappear();
+}
+
 - (void)syncControls {
     BOOL on = SGResourceMonitorEnabled();
     BOOL pip = SGResourceMonitorPiPEnabled();
     _masterSwitch.on = on;
     _pipSwitch.on = pip;
     _pipSwitch.enabled = on;
+    _normCPUSwitch.on = SGResourceMonitorNormalizedCPU();
+    _normCPUSwitch.enabled = on;
     _pipStyleButton.hidden = !pip;
 
     _idleBanner.hidden = on;
     _overviewCard.hidden = !on;
     _subsystemsCard.hidden = !on;
     _threadsCard.hidden = !on;
+    SGResourceSnapshot *latest = [SGResourceSampler shared].latestSnapshot;
+    if (on && latest) [self renderSnapshot:latest];
 }
 
 - (void)toggleMaster:(UISwitch *)sw {
@@ -481,6 +563,12 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     [self syncControls];
 }
 
+- (void)toggleNormCPU:(UISwitch *)sw {
+    SGPlayFeedback(SGFeedbackToggle);
+    SGSetResourceMonitorNormalizedCPU(sw.on);
+    [self syncControls];
+}
+
 - (void)togglePiPStyle {
     SGPlayFeedback(SGFeedbackToggle);
     SGResourcePiPController *pip = [SGResourcePiPController shared];
@@ -489,8 +577,35 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
 
 - (void)copyReport {
     SGResourceSnapshot *snap = [SGResourceSampler shared].latestSnapshot;
-    UIPasteboard.generalPasteboard.string = snap ? [snap formattedReport] : @"Prism Resource Monitor is OFF.";
+    NSMutableString *txt = [NSMutableString stringWithString:snap ? [snap formattedReport] : @"Prism Resource Monitor is OFF."];
+    if (_lastStacksReport.length) {
+        [txt appendFormat:@"\n\n%@", _lastStacksReport];
+    }
+    UIPasteboard.generalPasteboard.string = txt;
     SGPlayFeedback(SGFeedbackAdd);
+}
+
+- (void)copyStacksReport {
+    if (!_lastStacksReport.length) return;
+    UIPasteboard.generalPasteboard.string = _lastStacksReport;
+    SGPlayFeedback(SGFeedbackAdd);
+}
+
+- (void)snapshotHotStacks {
+    SGPlayFeedback(SGFeedbackToggle);
+    _stacksBarItem.enabled = NO;
+    _stacksCard.hidden = NO;
+    _stacksText.text = @"Sampling 250ms delta & capturing ARM64 stacks for threads > 8% CPU...";
+    __weak typeof(self) weakSelf = self;
+    [[SGResourceSampler shared] captureHotStacksWithCompletion:^(NSString *report) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s->_stacksBarItem.enabled = YES;
+        s->_lastStacksReport = [report copy];
+        s->_stacksText.text = report.length ? report : @"No hot threads detected.";
+        s->_stacksCard.hidden = NO;
+        SGPlayFeedback(SGFeedbackAdd);
+    }];
 }
 
 - (void)handleSnapshot:(NSNotification *)note {
@@ -500,7 +615,10 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
 
 - (void)renderSnapshot:(SGResourceSnapshot *)snap {
     if (!SGResourceMonitorEnabled()) return;
-    _cpuVal.text = [NSString stringWithFormat:@"%.1f%%", snap.totalCPUPercent];
+    BOOL normMode = SGResourceMonitorNormalizedCPU();
+    _cpuVal.text = normMode
+        ? [NSString stringWithFormat:@"%.1f%%", snap.normalizedCPUPercent]
+        : [NSString stringWithFormat:@"%.1f%%", snap.totalCPUPercent];
     _ramVal.text = [NSString stringWithFormat:@"%.1f MB", snap.physFootprintMB];
     _thermalVal.text = [snap thermalSummary];
     switch (snap.thermalState) {
@@ -512,12 +630,20 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     _fpsVal.text = snap.fps >= 0 ? [NSString stringWithFormat:@"%.0f fps", snap.fps] : @"--";
 
     unsigned long long totalCacheBytes = snap.cacheRAMBytes + snap.mediaCacheRAMBytes;
-    _cacheSubLabel.text = [NSString stringWithFormat:@"SGCache RAM: %@ (Core %@ · Media %@)\nThreads: %lu · Auto-Throttle: %@",
-                           formatRAMBytes(totalCacheBytes),
-                           formatRAMBytes(snap.cacheRAMBytes),
-                           formatRAMBytes(snap.mediaCacheRAMBytes),
-                           (unsigned long)snap.threadCount,
-                           snap.powerThrottled ? @"ACTIVE" : @"Normal"];
+    _cacheSubLabel.text = [NSString stringWithFormat:
+        @"Chip: %.1f%% (%.1f%% / %luc) · Sampler: %.2f%%\n"
+         "Sensor: %@ · Throttle: %@\n"
+         "SGCache: %@ (Core %@ · Media %@) · %lu th",
+        snap.normalizedCPUPercent,
+        snap.totalCPUPercent,
+        (unsigned long)MAX((NSUInteger)1, snap.activeCoreCount),
+        snap.samplerSelfCPUPercent,
+        [snap temperatureSensorLabel],
+        snap.powerThrottled ? @"ACTIVE" : @"Normal",
+        formatRAMBytes(totalCacheBytes),
+        formatRAMBytes(snap.cacheRAMBytes),
+        formatRAMBytes(snap.mediaCacheRAMBytes),
+        (unsigned long)snap.threadCount];
 
     SGSubsystemTelemetry sub = snap.subsystem;
     NSString *hapticsMode = @"Off";
