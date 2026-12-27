@@ -386,6 +386,8 @@ void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPau
     [CATransaction commit];
 }
 
+static BOOL sg_headerTransitioning;
+
 static void updateMarqueeTimer(void) {
     BOOL front = !SGAppIsBackgrounded() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     BOOL shouldRun = front && sg_infoHost.window != nil && sg_titleElementRef != nil && !SGPlayerState().isPaused;
@@ -627,8 +629,6 @@ static char kMoreFallbackTargetKey, kMoreMenuNativeKey;
 @implementation SGRMoreFallbackTarget
 - (void)fireNativeMore { fireNativeMoreDirectly(sg_nativeMoreButton); }
 @end
-
-static BOOL sg_headerTransitioning;
 
 void SGRPlayerSetHeaderTransitioning(BOOL moving) {
     sg_headerTransitioning = moving;
