@@ -139,6 +139,7 @@ static NSString *pressureLevelName(NSInteger level) {
            self.subsystem.canvasAttachedSurfaces, matchNote]
         : @"Idle";
     [s appendFormat:@"Canvas AVPlayer:  %@\n", canvasStr];
+    [s appendFormat:@"LockScreen Art:   %@\n", SGTelemetryLockScreenSummary(self.subsystem)];
 
     NSString *spicyStr = self.subsystem.spicyDisplayLinkActive
         ? [NSString stringWithFormat:@"Active (%.0f fps, %d view)", self.spicyMeasuredFPS, self.subsystem.spicyActiveViews]

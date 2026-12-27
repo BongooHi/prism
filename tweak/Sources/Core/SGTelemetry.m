@@ -28,6 +28,14 @@ static atomic_int_fast32_t sg_lyricsNetInFlight;
 static atomic_uint_fast64_t sg_lyricsNetTotal;
 static atomic_uint_fast64_t sg_lyricsSQLiteOps;
 
+static atomic_bool sg_lsAPIPresent;
+static atomic_bool sg_lsSup1x1;
+static atomic_bool sg_lsSup3x4;
+static atomic_bool sg_lsInj1x1;
+static atomic_bool sg_lsInj3x4;
+static atomic_uint_fast32_t sg_lsHandlerCalls;
+static atomic_int_fast32_t sg_lsStatus;
+
 void SGTelemetryFluidSetState(int32_t activeViews, int32_t targetFPS, BOOL pausedForCanvas) {
     atomic_store_explicit(&sg_fluidActiveViews, activeViews, memory_order_relaxed);
     atomic_store_explicit(&sg_fluidTargetFPS, targetFPS, memory_order_relaxed);
@@ -105,6 +113,48 @@ void SGTelemetryLyricsSQLiteOp(void) {
     atomic_fetch_add_explicit(&sg_lyricsSQLiteOps, 1, memory_order_relaxed);
 }
 
+void SGTelemetryLockScreenSetSupported(BOOL apiPresent, BOOL sup1x1, BOOL sup3x4) {
+    atomic_store_explicit(&sg_lsAPIPresent, (bool)apiPresent, memory_order_relaxed);
+    atomic_store_explicit(&sg_lsSup1x1, (bool)sup1x1, memory_order_relaxed);
+    atomic_store_explicit(&sg_lsSup3x4, (bool)sup3x4, memory_order_relaxed);
+}
+
+void SGTelemetryLockScreenSetInjected(BOOL inj1x1, BOOL inj3x4) {
+    atomic_store_explicit(&sg_lsInj1x1, (bool)inj1x1, memory_order_relaxed);
+    atomic_store_explicit(&sg_lsInj3x4, (bool)inj3x4, memory_order_relaxed);
+}
+
+void SGTelemetryLockScreenNoteHandler(int32_t status) {
+    if (status == SGTelemetryLockScreenWaiting) {
+        atomic_fetch_add_explicit(&sg_lsHandlerCalls, 1, memory_order_relaxed);
+    }
+    atomic_store_explicit(&sg_lsStatus, status, memory_order_relaxed);
+}
+
+NSString *SGTelemetryLockScreenSummary(SGSubsystemTelemetry snap) {
+    if (!snap.lockScreenAPIPresent) return @"Unavailable (pre-iOS 26)";
+    NSString *keys = @"none";
+    if (snap.lockScreenSupported1x1 && snap.lockScreenSupported3x4) keys = @"1x1,3x4";
+    else if (snap.lockScreenSupported1x1) keys = @"1x1";
+    else if (snap.lockScreenSupported3x4) keys = @"3x4";
+
+    NSString *inj = @"no";
+    if (snap.lockScreenInjected1x1 && snap.lockScreenInjected3x4) inj = @"1x1+3x4";
+    else if (snap.lockScreenInjected1x1) inj = @"1x1";
+    else if (snap.lockScreenInjected3x4) inj = @"3x4";
+
+    NSString *st = @"idle";
+    switch (snap.lockScreenStatus) {
+        case SGTelemetryLockScreenWaiting: st = @"wait"; break;
+        case SGTelemetryLockScreenOK:      st = @"ok"; break;
+        case SGTelemetryLockScreenNil:     st = @"nil"; break;
+        case SGTelemetryLockScreenError:   st = @"err"; break;
+        default: break;
+    }
+    return [NSString stringWithFormat:@"keys:%@ · inj:%@ · cb:%u · %@",
+            keys, inj, (unsigned)snap.lockScreenHandlerCalls, st];
+}
+
 SGSubsystemTelemetry SGTelemetrySnapshot(void) {
     SGSubsystemTelemetry snap;
     snap.fluidActiveViews = atomic_load_explicit(&sg_fluidActiveViews, memory_order_relaxed);
@@ -131,5 +181,13 @@ SGSubsystemTelemetry SGTelemetrySnapshot(void) {
     snap.lyricsNetInFlight = atomic_load_explicit(&sg_lyricsNetInFlight, memory_order_relaxed);
     snap.lyricsNetRequestsTotal = atomic_load_explicit(&sg_lyricsNetTotal, memory_order_relaxed);
     snap.lyricsSQLiteOpsTotal = atomic_load_explicit(&sg_lyricsSQLiteOps, memory_order_relaxed);
+
+    snap.lockScreenAPIPresent = (BOOL)atomic_load_explicit(&sg_lsAPIPresent, memory_order_relaxed);
+    snap.lockScreenSupported1x1 = (BOOL)atomic_load_explicit(&sg_lsSup1x1, memory_order_relaxed);
+    snap.lockScreenSupported3x4 = (BOOL)atomic_load_explicit(&sg_lsSup3x4, memory_order_relaxed);
+    snap.lockScreenInjected1x1 = (BOOL)atomic_load_explicit(&sg_lsInj1x1, memory_order_relaxed);
+    snap.lockScreenInjected3x4 = (BOOL)atomic_load_explicit(&sg_lsInj3x4, memory_order_relaxed);
+    snap.lockScreenHandlerCalls = atomic_load_explicit(&sg_lsHandlerCalls, memory_order_relaxed);
+    snap.lockScreenStatus = atomic_load_explicit(&sg_lsStatus, memory_order_relaxed);
     return snap;
 }

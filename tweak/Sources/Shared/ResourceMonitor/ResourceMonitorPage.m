@@ -677,6 +677,7 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
          "MusicHaptics:     %@ (%.1f%% · %.0f/s)\n"
          "SGRFluidArtwork:  %@\n"
          "Canvas AVPlayer:  %@\n"
+         "LockScreen Art:   %@\n"
          "SpicyLyrics DL:   %@\n"
          "Lyrics Net/SQL:   %d active (%llu total) · %llu SQL",
         snap.mainThreadCPUPercent,
@@ -684,6 +685,7 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
         hapticsMode, snap.hapticsCPUPercent, snap.hapticsSendsPerSec,
         fluidState,
         canvasState,
+        SGTelemetryLockScreenSummary(sub),
         spicyState,
         sub.lyricsNetInFlight, (unsigned long long)sub.lyricsNetRequestsTotal,
         (unsigned long long)sub.lyricsSQLiteOpsTotal];

@@ -331,6 +331,11 @@ static NSArray<NSString *> *buildUniqueTrackKeys(NSArray<SPTPlayerTrack *> *trac
         [[SGCanvasQueueProxyManager shared] unbindCellID:self.proxyCellID];
         self.proxyCellID = nil;
     }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _canvasLayer.opacity = 0.0f;
+    _canvasLayer.player = nil;
+    [CATransaction commit];
     self.representedKey = nil;
     self.alpha = 1.0;
     _artView.image = nil;
@@ -1267,12 +1272,28 @@ static SGRQueueObserver *sg_queueObserver;
     return cell;
 }
 
+- (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    (void)table;
+    if (![cell isKindOfClass:SGRQueueTrackCell.class]) return;
+    if (path.row < 0 || (NSUInteger)path.row >= _tracks.count) return;
+    SGRQueueTrackCell *qc = (SGRQueueTrackCell *)cell;
+    SPTPlayerTrack *track = _tracks[(NSUInteger)path.row];
+    NSString *cellID = [NSString stringWithFormat:@"%p_%ld", qc, (long)path.row];
+    qc.proxyCellID = cellID;
+    if (SGCanvasQueueUpcomingEnabled() && self.window != nil) {
+        [[SGCanvasQueueProxyManager shared] bindTrack:track
+                                          staticCover:qc.artView.image
+                                              toLayer:qc.canvasLayer
+                                            forCellID:cellID];
+    }
+}
+
 - (void)tableView:(UITableView *)table didEndDisplayingCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
     (void)table;
-    (void)path;
     if ([cell isKindOfClass:SGRQueueTrackCell.class]) {
         SGRQueueTrackCell *qc = (SGRQueueTrackCell *)cell;
-        if (qc.proxyCellID.length) {
+        NSString *expectedID = [NSString stringWithFormat:@"%p_%ld", qc, (long)path.row];
+        if (qc.proxyCellID.length && [qc.proxyCellID isEqualToString:expectedID]) {
             [[SGCanvasQueueProxyManager shared] unbindCellID:qc.proxyCellID];
         }
     }

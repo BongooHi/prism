@@ -1,3 +1,10 @@
+// Lightweight 144x144 square proxy playback manager for unplayed upcoming Queue rows.
+// Guarantees:
+//   - Strictly plays ONLY tiny 144x144 (~100 KB) square proxy .mp4s (never 1080p streams).
+//   - Capped at kMaxActiveProxyPlayers (4) simultaneously playing top-down visible cells.
+//   - Drains a pending FIFO prefetch queue (max 2 concurrent fetches) so visible rows are NEVER
+//     dropped when Queue opens or scrolls; binds immediately on SGCanvasCacheDidUpdateNotification.
+//   - Immediately pauses on fast scrolling, Queue close, backgrounding, or SGPowerIsThrottled().
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import "Core/SGCore.h"
@@ -9,9 +16,17 @@
 #import "SGCanvasQueueProxy.h"
 
 static const NSUInteger kMaxActiveProxyPlayers = 4;
+static const NSUInteger kMaxConcurrentPrefetches = 2;
+
+static NSInteger parseRowIndexFromCellID(NSString *cellID) {
+    NSRange sep = [cellID rangeOfString:@"_" options:NSBackwardsSearch];
+    if (sep.location == NSNotFound || sep.location + 1 >= cellID.length) return NSIntegerMax;
+    return [[cellID substringFromIndex:sep.location + 1] integerValue];
+}
 
 @interface SGQueueProxySlot : NSObject
 @property (nonatomic, copy) NSString *cellID;
+@property (nonatomic) NSInteger rowIndex;
 @property (nonatomic, copy) NSString *trackURI;
 @property (nonatomic, strong) SPTPlayerTrack *track;
 @property (nonatomic, strong) UIImage *staticCover;
@@ -28,7 +43,10 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
 @implementation SGCanvasQueueProxyManager {
     NSMutableDictionary<NSString *, SGQueueProxySlot *> *_slots;
     NSMutableDictionary<NSString *, SGCanvasAsset *> *_assetByURI;
+    NSMutableSet<NSString *> *_noAssetURIs;
     NSMutableSet<NSString *> *_prefetchingURIs;
+    NSMutableOrderedSet<NSString *> *_pendingPrefetchURIs;
+    NSMutableDictionary<NSString *, SPTPlayerTrack *> *_pendingTrackByURI;
     BOOL _queueVisible;
     BOOL _scrolling;
 }
@@ -44,10 +62,14 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
     if (!(self = [super init])) return nil;
     _slots = [NSMutableDictionary dictionary];
     _assetByURI = [NSMutableDictionary dictionary];
+    _noAssetURIs = [NSMutableSet set];
     _prefetchingURIs = [NSMutableSet set];
+    _pendingPrefetchURIs = [NSMutableOrderedSet orderedSet];
+    _pendingTrackByURI = [NSMutableDictionary dictionary];
 
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(onItemEnded:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+    [nc addObserver:self selector:@selector(onItemStalled:) name:AVPlayerItemPlaybackStalledNotification object:nil];
     [nc addObserver:self selector:@selector(onCacheUpdated:) name:SGCanvasCacheDidUpdateNotification object:nil];
     [nc addObserver:self selector:@selector(onSettingsChanged) name:SGCanvasSettingsDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(onPowerOrLifecycleChanged) name:SGPowerThrottleDidChangeNotification object:nil];
@@ -83,6 +105,7 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
         [self pauseAndReleaseAll];
     } else {
         [self reconcileAllSlots];
+        [self drainPrefetchQueue];
     }
 }
 
@@ -102,6 +125,7 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
         }
     } else {
         [self reconcileAllSlots];
+        [self drainPrefetchQueue];
     }
 }
 
@@ -110,6 +134,8 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
         [self stopSlotPlayer:slot];
     }
     [_slots removeAllObjects];
+    [_pendingPrefetchURIs removeAllObjects];
+    [_pendingTrackByURI removeAllObjects];
 }
 
 - (void)stopSlotPlayer:(SGQueueProxySlot *)slot {
@@ -164,6 +190,7 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
         slot.trackURI = uri;
         _slots[cellID] = slot;
     }
+    slot.rowIndex = parseRowIndexFromCellID(cellID);
     slot.track = track;
     slot.layer = layer;
     if (cover) slot.staticCover = cover;
@@ -175,7 +202,9 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
         return;
     }
 
-    [self prefetchTrackIfNeeded:track uri:uri];
+    if (![_noAssetURIs containsObject:uri]) {
+        [self enqueuePrefetchForTrack:track uri:uri];
+    }
 }
 
 - (void)updateStaticCover:(UIImage *)cover forCellID:(NSString *)cellID {
@@ -186,28 +215,69 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
     if (slot.asset) [self evaluateAndPrepareSlot:slot];
 }
 
-- (void)prefetchTrackIfNeeded:(SPTPlayerTrack *)track uri:(NSString *)uri {
-    if (!track || !uri.length || ![self canAnimateNow]) return;
-    if (_prefetchingURIs.count >= 2 || [_prefetchingURIs containsObject:uri]) return;
+- (void)enqueuePrefetchForTrack:(SPTPlayerTrack *)track uri:(NSString *)uri {
+    if (!track || !uri.length) return;
+    if (_assetByURI[uri] || [_noAssetURIs containsObject:uri] || [_prefetchingURIs containsObject:uri]) return;
+    if (![_pendingPrefetchURIs containsObject:uri]) {
+        if (_pendingPrefetchURIs.count >= 24) {
+            NSString *oldest = _pendingPrefetchURIs.firstObject;
+            [_pendingPrefetchURIs removeObjectAtIndex:0];
+            if (oldest) [_pendingTrackByURI removeObjectForKey:oldest];
+        }
+        [_pendingPrefetchURIs addObject:uri];
+    }
+    _pendingTrackByURI[uri] = track;
+    [self drainPrefetchQueue];
+}
+
+- (BOOL)hasBoundSlotForURI:(NSString *)uri {
+    if (!uri.length) return NO;
+    for (SGQueueProxySlot *slot in _slots.allValues) {
+        if ([slot.trackURI isEqualToString:uri]) return YES;
+    }
+    return NO;
+}
+
+- (void)drainPrefetchQueue {
+    if (![self canAnimateNow]) return;
     NSArray<NSString *> *order = SGCanvasEnabledSourceOrder();
     if (!order.count) return;
 
-    [_prefetchingURIs addObject:uri];
-    __weak typeof(self) weakSelf = self;
-    [[SGCanvasFetcher shared] prefetchForTrack:track sourceOrder:order completion:^(SGCanvasAsset *asset) {
-        __strong typeof(weakSelf) s = weakSelf;
-        if (!s) return;
-        [s->_prefetchingURIs removeObject:uri];
-        if (!asset) return;
-        if (s->_assetByURI.count > 96) [s->_assetByURI removeAllObjects];
-        s->_assetByURI[uri] = asset;
-        for (SGQueueProxySlot *slot in s->_slots.allValues) {
-            if ([slot.trackURI isEqualToString:uri]) {
-                slot.asset = asset;
-                [s evaluateAndPrepareSlot:slot];
-            }
+    while (_prefetchingURIs.count < kMaxConcurrentPrefetches && _pendingPrefetchURIs.count > 0) {
+        NSString *uri = _pendingPrefetchURIs.firstObject;
+        [_pendingPrefetchURIs removeObjectAtIndex:0];
+        SPTPlayerTrack *track = _pendingTrackByURI[uri];
+        [_pendingTrackByURI removeObjectForKey:uri];
+
+        if (!track || !uri.length || _assetByURI[uri] || [_noAssetURIs containsObject:uri] || [_prefetchingURIs containsObject:uri]) {
+            continue;
         }
-    }];
+        // Only spend network/CPU on rows that are still bound & visible in Queue.
+        if (![self hasBoundSlotForURI:uri]) continue;
+
+        [_prefetchingURIs addObject:uri];
+        __weak typeof(self) weakSelf = self;
+        [[SGCanvasFetcher shared] prefetchForTrack:track sourceOrder:order completion:^(SGCanvasAsset *asset) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s->_prefetchingURIs removeObject:uri];
+            if (!asset) {
+                if (s->_noAssetURIs.count > 128) [s->_noAssetURIs removeAllObjects];
+                [s->_noAssetURIs addObject:uri];
+                [s drainPrefetchQueue];
+                return;
+            }
+            if (s->_assetByURI.count > 96) [s->_assetByURI removeAllObjects];
+            s->_assetByURI[uri] = asset;
+            for (SGQueueProxySlot *slot in s->_slots.allValues) {
+                if ([slot.trackURI isEqualToString:uri]) {
+                    slot.asset = asset;
+                    [s evaluateAndPrepareSlot:slot];
+                }
+            }
+            [s drainPrefetchQueue];
+        }];
+    }
 }
 
 - (BOOL)assetEligibleForQueueSlot:(SGCanvasAsset *)asset {
@@ -265,15 +335,46 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
         return;
     }
 
-    // Cap simultaneously active proxy players at kMaxActiveProxyPlayers (4) to stay feather-light.
+    // Sort visible slots top-down by rowIndex so the top visible rows deterministically get
+    // the kMaxActiveProxyPlayers (4) playback slots instead of random NSDictionary hash order.
+    NSArray<SGQueueProxySlot *> *orderedSlots = [_slots.allValues sortedArrayUsingComparator:^NSComparisonResult(SGQueueProxySlot *a, SGQueueProxySlot *b) {
+        if (a.rowIndex < b.rowIndex) return NSOrderedAscending;
+        if (a.rowIndex > b.rowIndex) return NSOrderedDescending;
+        return [a.cellID compare:b.cellID];
+    }];
+
     NSUInteger activeCount = 0;
     SGCanvasCache *cache = [SGCanvasCache shared];
-    for (SGQueueProxySlot *slot in _slots.allValues) {
+    for (SGQueueProxySlot *slot in orderedSlots) {
         AVPlayerLayer *layer = slot.layer;
-        SGCanvasAsset *asset = slot.asset;
-        NSURL *proxyURL = (asset && [self assetEligibleForQueueSlot:asset]) ? [cache localProxy144URLForAsset:asset] : nil;
+        if (!layer) {
+            [self stopSlotPlayer:slot];
+            continue;
+        }
 
-        if (!layer || !proxyURL || activeCount >= kMaxActiveProxyPlayers) {
+        SGCanvasAsset *asset = slot.asset;
+        if (!asset) {
+            if (slot.track && slot.trackURI.length && ![_noAssetURIs containsObject:slot.trackURI]) {
+                [self enqueuePrefetchForTrack:slot.track uri:slot.trackURI];
+            }
+            [self stopSlotPlayer:slot];
+            continue;
+        }
+
+        if (![self assetEligibleForQueueSlot:asset]) {
+            [self stopSlotPlayer:slot];
+            continue;
+        }
+
+        NSURL *proxyURL = [cache localProxy144URLForAsset:asset];
+        if (!proxyURL) {
+            // Proxy still transcoding or not yet kicked off: ensure it runs off-main.
+            [cache cacheProxy144OnlyForAsset:asset completion:nil];
+            [self stopSlotPlayer:slot];
+            continue;
+        }
+
+        if (activeCount >= kMaxActiveProxyPlayers) {
             [self stopSlotPlayer:slot];
             continue;
         }
@@ -326,18 +427,55 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
     });
 }
 
+- (void)onItemStalled:(NSNotification *)note {
+    AVPlayerItem *stalled = note.object;
+    if (!stalled) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self canAnimateNow]) return;
+        for (SGQueueProxySlot *slot in self->_slots.allValues) {
+            if (slot.player && slot.player.currentItem == stalled && slot.playing) {
+                [slot.player seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(__unused BOOL ok) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (slot.playing && slot.player) [slot.player play];
+                    });
+                }];
+                break;
+            }
+        }
+    });
+}
+
 - (void)onCacheUpdated:(NSNotification *)note {
     NSString *tier = note.userInfo[@"tier"];
     if (![tier isEqualToString:@"proxy"] && ![tier isEqualToString:@"clear"]) return;
+    NSString *updatedURI = note.userInfo[@"trackURI"];
+    NSString *updatedKey = note.userInfo[@"cacheKey"];
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self reconcileAllSlots];
+        if (!self->_slots.count) return;
+        if ([tier isEqualToString:@"clear"] || (!updatedURI.length && !updatedKey.length)) {
+            [self reconcileAllSlots];
+            return;
+        }
+        SGCanvasCache *cache = [SGCanvasCache shared];
+        for (SGQueueProxySlot *slot in self->_slots.allValues) {
+            BOOL uriHit = updatedURI.length && [slot.trackURI isEqualToString:updatedURI];
+            BOOL keyHit = updatedKey.length && slot.asset && [[cache cacheKeyForAsset:slot.asset] isEqualToString:updatedKey];
+            if (uriHit || keyHit) {
+                [self reconcileAllSlots];
+                return;
+            }
+        }
     });
 }
 
 - (void)onSettingsChanged {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_noAssetURIs removeAllObjects];
         if (!SGCanvasQueueUpcomingEnabled()) [self pauseAndReleaseAll];
-        else [self reconcileAllSlots];
+        else {
+            [self reconcileAllSlots];
+            [self drainPrefetchQueue];
+        }
     });
 }
 
@@ -355,6 +493,7 @@ static const NSUInteger kMaxActiveProxyPlayers = 4;
 - (void)onPowerOrLifecycleChanged {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self reconcileAllSlots];
+        [self drainPrefetchQueue];
     });
 }
 

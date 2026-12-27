@@ -1307,6 +1307,7 @@ private enum SpicyLayoutBuilder {
 
     private struct SyllableMetrics {
         let advanceWidth: CGFloat
+        let standaloneWidth: CGFloat
         let rightOverhang: CGFloat
         let inkMinX: CGFloat
         let inkMaxX: CGFloat
@@ -1316,14 +1317,28 @@ private enum SpicyLayoutBuilder {
         let attr = NSAttributedString(string: text, attributes: [.font: font])
         let ctLine = CTLineCreateWithAttributedString(attr as CFAttributedString)
         let typoW = max(1.0, CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil)))
+        let uiKitW = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        let standaloneW = max(typoW, uiKitW)
         let img = CTLineGetImageBounds(ctLine, nil)
         if !img.isNull && !img.isEmpty && img.width.isFinite && img.width > 0.2 {
             let minX = max(0.0, floor(img.minX * 2.0) * 0.5)
             let maxX = max(minX + 1.0, ceil(img.maxX * 2.0) * 0.5)
             let overhang = max(0.0, maxX - typoW)
-            return SyllableMetrics(advanceWidth: typoW, rightOverhang: overhang, inkMinX: minX, inkMaxX: maxX)
+            return SyllableMetrics(
+                advanceWidth: typoW,
+                standaloneWidth: max(standaloneW, maxX),
+                rightOverhang: overhang,
+                inkMinX: minX,
+                inkMaxX: maxX
+            )
         }
-        return SyllableMetrics(advanceWidth: typoW, rightOverhang: 0.0, inkMinX: 0.0, inkMaxX: ceil(typoW))
+        return SyllableMetrics(
+            advanceWidth: typoW,
+            standaloneWidth: standaloneW,
+            rightOverhang: 0.0,
+            inkMinX: 0.0,
+            inkMaxX: ceil(typoW)
+        )
     }
 
     private static func measureLetterPlacements(
@@ -1349,7 +1364,7 @@ private enum SpicyLayoutBuilder {
             cursorUTF16 += uLen
             let single = measureSingleText(chStr, font: font)
             let adv = max(1.0, abs(x1 - x0))
-            let w = max(1.0, ceil(adv + single.rightOverhang))
+            let w = max(1.0, ceil(max(adv, single.standaloneWidth) + single.rightOverhang) + 3.0)
             out.append(SpicyLetterPlacement(
                 char: chStr,
                 frame: CGRect(x: min(x0, x1), y: 0, width: w, height: lineH)
@@ -1409,7 +1424,7 @@ private enum SpicyLayoutBuilder {
         wrapRanges.append(clusterStart..<syllables.count)
 
         // 4. Kerning-aware advances & optical ink bounds across glued runs
-        var metrics = Array(repeating: SyllableMetrics(advanceWidth: 1, rightOverhang: 0, inkMinX: 0, inkMaxX: 1), count: syllables.count)
+        var metrics = Array(repeating: SyllableMetrics(advanceWidth: 1, standaloneWidth: 1, rightOverhang: 0, inkMinX: 0, inkMaxX: 1), count: syllables.count)
         var gIdx = 0
         while gIdx < syllables.count {
             var gEnd = gIdx + 1
@@ -1433,6 +1448,7 @@ private enum SpicyLayoutBuilder {
                     let cMax = max(cMin + 1.0, min(adv + single.rightOverhang, single.inkMaxX))
                     metrics[idx] = SyllableMetrics(
                         advanceWidth: adv,
+                        standaloneWidth: single.standaloneWidth,
                         rightOverhang: single.rightOverhang,
                         inkMinX: max(0.0, cMin),
                         inkMaxX: cMax
@@ -1450,6 +1466,7 @@ private enum SpicyLayoutBuilder {
         struct PlacedDraft {
             let x: CGFloat
             let advanceW: CGFloat
+            let standaloneW: CGFloat
             let overhangW: CGFloat
             let inkMinX: CGFloat
             let inkMaxX: CGFloat
@@ -1480,6 +1497,7 @@ private enum SpicyLayoutBuilder {
                     drafts.append(PlacedDraft(
                         x: x,
                         advanceW: m.advanceWidth,
+                        standaloneW: m.standaloneWidth,
                         overhangW: m.rightOverhang,
                         inkMinX: m.inkMinX,
                         inkMaxX: m.inkMaxX,
@@ -1507,6 +1525,7 @@ private enum SpicyLayoutBuilder {
                     drafts.append(PlacedDraft(
                         x: x,
                         advanceW: m.advanceWidth,
+                        standaloneW: m.standaloneWidth,
                         overhangW: m.rightOverhang,
                         inkMinX: m.inkMinX,
                         inkMaxX: m.inkMaxX,
@@ -1532,8 +1551,15 @@ private enum SpicyLayoutBuilder {
         for i in 0..<drafts.count {
             let item = drafts[i]
             var frame = rects[i]
+            // Give each syllable's label frame >= standalone glyph width + 4pt horizontal slack without
+            // disturbing x-cursor spacing, so UILabel never truncates short syllables like "lit" to "...".
+            let safeW = max(1.0, ceil(max(item.advanceW, item.standaloneW) + item.overhangW) + 4.0)
             if !isRTL {
-                frame.size.width = max(1.0, ceil(item.advanceW + item.overhangW))
+                frame.size.width = safeW
+            } else if safeW > frame.size.width {
+                let delta = safeW - frame.size.width
+                frame.origin.x -= delta
+                frame.size.width = safeW
             }
             let gMin = max(0.0, min(frame.size.width - 0.5, isRTL ? (frame.size.width - item.inkMaxX) : item.inkMinX))
             let gMax = max(gMin + 0.5, min(frame.size.width, isRTL ? (frame.size.width - item.inkMinX) : item.inkMaxX))
@@ -1923,12 +1949,23 @@ private final class SpicyGlyphFragmentView: UIView {
         self.solidMaskWidth = max(6.0, localBounds.width + 64.0)
         super.init(frame: frame)
         self.isUserInteractionEnabled = false
+        self.clipsToBounds = false
 
         layer.anchorPoint = CGPoint(x: anchorX, y: 0.5)
         self.frame = frame
 
         Self.configureLabel(dimLabel, text: text, font: font, color: UIColor(white: 1.0, alpha: dimAlpha), isRTL: isRTL)
         Self.configureLabel(litLabel, text: text, font: font, color: UIColor(white: 1.0, alpha: brightAlpha), isRTL: isRTL)
+
+        // Re-verify width against the actual post-swizzle UILabel.font so custom/global fonts never clip or truncate.
+        let renderedFont = dimLabel.font ?? font
+        let renderedW = ceil((text as NSString).size(withAttributes: [.font: renderedFont]).width) + 4.0
+        if renderedW > localBounds.width {
+            let widened = CGRect(x: isRTL ? (localBounds.width - renderedW) : 0.0, y: 0.0, width: renderedW, height: localBounds.height)
+            dimLabel.frame = widened
+            litLabel.frame = CGRect(origin: .zero, size: widened.size)
+            glowContainerView.frame = widened
+        }
 
         glowContainerView.backgroundColor = .clear
         glowContainerView.isUserInteractionEnabled = false
@@ -1964,11 +2001,16 @@ private final class SpicyGlyphFragmentView: UIView {
         label.textColor = color
         label.backgroundColor = .clear
         label.clipsToBounds = false
+        label.lineBreakMode = .byClipping
+        label.allowsDefaultTighteningForTruncation = false
+        label.adjustsFontSizeToFitWidth = false
         if isRTL {
             let style = NSMutableParagraphStyle()
             style.baseWritingDirection = .rightToLeft
+            style.alignment = .right
+            style.lineBreakMode = .byClipping
             label.attributedText = NSAttributedString(string: text, attributes: [
-                .font: font,
+                .font: label.font ?? font,
                 .foregroundColor: color,
                 .paragraphStyle: style,
             ])

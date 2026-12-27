@@ -206,6 +206,8 @@ static NSDictionary *miniBarNoActions(void) {
                                                name:SGRNowPlayingArtworkDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncMiniBarCanvas)
                                                name:SGCanvasDidUpdateNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncMiniBarCanvas)
+                                               name:SGCanvasCacheDidUpdateNotification object:nil];
     [self syncFromState:SGPlayerState()];
     return self;
 }
@@ -747,6 +749,7 @@ static void styleNowPlayingBar(UIViewController *container) {
         mini.hidden = NO;
         if (mini.superview != container.view) [container.view addSubview:mini];
         else if (container.view.subviews.lastObject != mini) [container.view bringSubviewToFront:mini];
+        [mini syncMiniBarCanvas];
         sg_appleMiniBar = mini;
         sg_cardGlass = mini.glassView;
         sg_cardArtwork = mini.artworkView;
@@ -852,6 +855,12 @@ UIView *SGRNowPlayingBarHitTest(UIView *fromView, CGPoint point, UIEvent *event)
         sg_cachedAppleBars = readAppleMusicBarsFromDefaults() ? 1 : 0;
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:SGCanvasDidUpdateNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        if (!SGRUsesAppleMusicBars() && sg_cardArtwork) syncClassicBarCanvas(sg_cardArtwork);
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:SGCanvasCacheDidUpdateNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *note) {

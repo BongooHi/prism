@@ -101,16 +101,32 @@ static BOOL alignsRight(SGKaraokeLine *line) {
 
 static UILabel *wordLabel(NSString *text, UIFont *font, UIColor *color, CGRect frame, BOOL rightToLeft) {
     UILabel *label = [[UILabel alloc] initWithFrame:frame];
-    label.text = text;
     label.font = font;
     label.textColor = color;
-    if (!rightToLeft) return label;
+    label.lineBreakMode = NSLineBreakByClipping;
+    label.allowsDefaultTighteningForTruncation = NO;
+    label.adjustsFontSizeToFitWidth = NO;
+    label.clipsToBounds = NO;
+    // Measure post-swizzle label.font so custom App Fonts never clip or truncate mid-word.
+    UIFont *renderedFont = label.font ?: font;
+    CGFloat neededW = ceil([text sizeWithAttributes:@{NSFontAttributeName: renderedFont}].width) + 4.0;
+    if (neededW > frame.size.width) {
+        CGRect widened = frame;
+        if (rightToLeft) widened.origin.x -= (neededW - frame.size.width);
+        widened.size.width = neededW;
+        label.frame = widened;
+    }
+    if (!rightToLeft) {
+        label.text = text;
+        return label;
+    }
     // A word of a line written right to left is set in the line's direction, so the punctuation at its
     // ends falls where the whole line would put it, a word of a left to right script among them too.
     NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
     paragraph.baseWritingDirection = NSWritingDirectionRightToLeft;
+    paragraph.lineBreakMode = NSLineBreakByClipping;
     label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:@{
-        NSFontAttributeName: font, NSForegroundColorAttributeName: color, NSParagraphStyleAttributeName: paragraph}];
+        NSFontAttributeName: renderedFont, NSForegroundColorAttributeName: color, NSParagraphStyleAttributeName: paragraph}];
     return label;
 }
 
@@ -141,12 +157,14 @@ static UILabel *wordLabel(NSString *text, UIFont *font, UIColor *color, CGRect f
     CGSize size = [word.text sizeWithAttributes:@{NSFontAttributeName: font}];
     self = [super initWithFrame:CGRectMake(0, 0, ceil(size.width), ceil(font.lineHeight))];
     if (!self) return nil;
+    self.clipsToBounds = NO;
     _word = word;
     _riseStart = word.start;
     _riseEnd = word.end;
     _rightToLeft = rightToLeft;
-    [self addSubview:wordLabel(word.text, font, [UIColor colorWithWhite:1 alpha:kDimAlpha], self.bounds, rightToLeft)];
-    _lit = wordLabel(word.text, font, UIColor.whiteColor, self.bounds, rightToLeft);
+    CGRect labelBounds = CGRectMake(0, 0, self.bounds.size.width + 4.0, self.bounds.size.height);
+    [self addSubview:wordLabel(word.text, font, [UIColor colorWithWhite:1 alpha:kDimAlpha], labelBounds, rightToLeft)];
+    _lit = wordLabel(word.text, font, UIColor.whiteColor, labelBounds, rightToLeft);
     // Hidden until the line is sung: a masked layer is drawn offscreen every frame even when the
     // mask leaves nothing of it, and a song has hundreds of words waiting their turn.
     _lit.hidden = YES;

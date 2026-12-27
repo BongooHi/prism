@@ -114,6 +114,7 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
     [self addSubview:_thumb];
     [[SGCanvasManager shared] registerSurface:_queueCanvasLayer role:SGCanvasSurfaceQueue];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncQueueCanvas) name:SGCanvasDidUpdateNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncQueueCanvas) name:SGCanvasCacheDidUpdateNotification object:nil];
     return self;
 }
 

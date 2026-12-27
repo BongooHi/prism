@@ -559,9 +559,18 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
         dispatch_async(dispatch_get_main_queue(), ^{ [self canvasCacheDidUpdate:note]; });
         return;
     }
+    NSString *tier = note.userInfo[@"tier"];
     NSString *updatedURI = note.userInfo[@"trackURI"];
-    if (updatedURI.length && _currentTrackURI.length && ![updatedURI isEqualToString:_currentTrackURI]) return;
+    NSString *updatedKey = note.userInfo[@"cacheKey"];
+    NSString *curKey = _currentAsset ? [[SGCanvasCache shared] cacheKeyForAsset:_currentAsset] : nil;
+    BOOL matchesTrack = (!updatedURI.length || !_currentTrackURI.length || [updatedURI isEqualToString:_currentTrackURI]);
+    BOOL matchesKey = (updatedKey.length && curKey.length && [updatedKey isEqualToString:curKey]);
+    if (![tier isEqualToString:@"clear"] && !matchesTrack && !matchesKey) return;
     [self reconcilePlaybackState];
+    if ([tier isEqualToString:@"proxy"]) {
+        // Ensure Mini Bar / Queue observers always receive a fresh sync when the 144x144 proxy arrives on disk.
+        [NSNotificationCenter.defaultCenter postNotificationName:SGCanvasDidUpdateNotification object:self];
+    }
 }
 
 - (void)audioRouteChanged:(NSNotification *)note {

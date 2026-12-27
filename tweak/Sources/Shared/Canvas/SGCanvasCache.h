@@ -28,6 +28,15 @@
 - (void)cacheProxy144OnlyForAsset:(SGCanvasAsset *)asset
                        completion:(void (^)(NSURL *proxy144URL))completion;
 
+// Lock Screen (MPMediaItemAnimatedArtwork) async helper:
+// Returns a symlink-resolved, faststart local file:// .mp4 URL for 1x1 or 3x4, waiting up to
+// timeoutSec for an in-flight download (and generating a 540x540 center-cropped 1:1 .mp4 from
+// a tall stream when want1x1 is requested on a tall-only Canvas). Always calls completion once.
+- (void)waitForLocalFullMP4ForAsset:(SGCanvasAsset *)asset
+                            want1x1:(BOOL)want1x1
+                         timeoutSec:(NSTimeInterval)timeoutSec
+                         completion:(void (^)(NSURL *fileURL, NSString *errorReason))completion;
+
 - (void)unpinAsset:(SGCanvasAsset *)asset;
 - (void)enforceLRULimit;
 - (void)clearCacheIncludingPinned:(BOOL)includePinned;

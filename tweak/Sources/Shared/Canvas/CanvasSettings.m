@@ -347,6 +347,11 @@ UIViewController *SGCanvasSettingsPage(void) {
     };
     lockScreenRow.visible = ^BOOL { return masterOn() && hasLockScreenAPI; };
 
+    SGModRow *lockScreenStatusRow = SGStatRow(@"LockScreen Art", ^NSString *{
+        return SGTelemetryLockScreenSummary(SGTelemetrySnapshot());
+    });
+    lockScreenStatusRow.visible = ^BOOL { return masterOn() && hasLockScreenAPI && SGCanvasLockScreenEnabled(); };
+
     // Cache & Downloads section
     SGModRow *cacheToggle = SGSwitchRow(@"Cache Animated Artworks",
                                         @"Save full-res .mp4 (Now Playing & Lock Screen) + tiny 144×144 proxies (Mini Bar & Queue)",
@@ -440,6 +445,7 @@ UIViewController *SGCanvasSettingsPage(void) {
     ]];
     if (hasLockScreenAPI) {
         [everywhereRows addObject:SGWithSymbol(lockScreenRow, @"lock.display")];
+        [everywhereRows addObject:lockScreenStatusRow];
     }
 
     return [[SGModPage alloc] initWithTitle:@"Animated Artwork & Canvas"

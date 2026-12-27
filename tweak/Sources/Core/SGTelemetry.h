@@ -17,6 +17,14 @@ typedef NS_ENUM(NSInteger, SGTelemetryCanvasSource) {
     SGTelemetryCanvasSourceSpotify = 2,
 };
 
+typedef NS_ENUM(NSInteger, SGTelemetryLockScreenStatus) {
+    SGTelemetryLockScreenIdle = 0,
+    SGTelemetryLockScreenWaiting = 1,
+    SGTelemetryLockScreenOK = 2,
+    SGTelemetryLockScreenNil = 3,
+    SGTelemetryLockScreenError = 4,
+};
+
 typedef struct {
     // SGRFluidArtwork (Metal shader)
     int32_t fluidActiveViews;
@@ -47,6 +55,15 @@ typedef struct {
     int32_t lyricsNetInFlight;
     uint64_t lyricsNetRequestsTotal;
     uint64_t lyricsSQLiteOpsTotal;
+
+    // iOS 26+ Lock Screen MPMediaItemAnimatedArtwork
+    BOOL lockScreenAPIPresent;
+    BOOL lockScreenSupported1x1;
+    BOOL lockScreenSupported3x4;
+    BOOL lockScreenInjected1x1;
+    BOOL lockScreenInjected3x4;
+    uint32_t lockScreenHandlerCalls;
+    int32_t lockScreenStatus;
 } SGSubsystemTelemetry;
 
 // Posted on the main queue whenever full-bleed Now Playing Canvas rendering starts or stops,
@@ -84,6 +101,12 @@ void SGTelemetryHapticsNoteParamSend(void);
 void SGTelemetryLyricsNetBegan(void);
 void SGTelemetryLyricsNetEnded(void);
 void SGTelemetryLyricsSQLiteOp(void);
+
+// Lock Screen MPMediaItemAnimatedArtwork probes
+void SGTelemetryLockScreenSetSupported(BOOL apiPresent, BOOL sup1x1, BOOL sup3x4);
+void SGTelemetryLockScreenSetInjected(BOOL inj1x1, BOOL inj3x4);
+void SGTelemetryLockScreenNoteHandler(int32_t status);
+NSString *SGTelemetryLockScreenSummary(SGSubsystemTelemetry snap);
 
 // Atomic snapshot read by Resource Monitor (~1 Hz, only when enabled).
 SGSubsystemTelemetry SGTelemetrySnapshot(void);

@@ -10,6 +10,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <UIKit/UIKit.h>
 #import <os/lock.h>
+#import <unistd.h>
 #import "Core/SGCore.h"
 #import "SGCanvasCache.h"
 
@@ -144,23 +145,65 @@ static NSURL *pickBestHLSVariantURL(NSString *masterText, NSURL *masterURL, NSIn
     return pool.firstObject[@"url"];
 }
 
-static NSData *syncDownloadURL(NSURLSession *session, NSURL *url, NSTimeInterval timeoutSec) {
+static NSData *syncDownloadURLWithRange(NSURLSession *session, NSURL *url, NSString *rangeHeader, NSTimeInterval timeoutSec) {
     if (!session || !url) return nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    __block NSData *result = nil;
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
-                                                       cachePolicy:NSURLRequestUseProtocolCachePolicy
-                                                   timeoutInterval:timeoutSec];
-    NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 200;
-        if (!err && code >= 200 && code < 300 && data.length > 0) {
-            result = data;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+            if (SGAppIsBackgrounded()) return nil;
+            usleep(350000);
         }
-        dispatch_semaphore_signal(sem);
-    }];
-    [task resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeoutSec + 2.0) * NSEC_PER_SEC)));
-    return result;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block NSData *result = nil;
+        __block NSInteger statusCode = 0;
+        __block NSError *lastErr = nil;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                           cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                       timeoutInterval:timeoutSec];
+        if (rangeHeader.length) {
+            [req setValue:rangeHeader forHTTPHeaderField:@"Range"];
+        }
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            statusCode = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 200;
+            lastErr = err;
+            if (!err && statusCode >= 200 && statusCode < 300 && data.length > 0) {
+                result = data;
+            }
+            dispatch_semaphore_signal(sem);
+        }];
+        [task resume];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeoutSec + 2.0) * NSEC_PER_SEC)));
+        if (result.length > 0) return result;
+        if (statusCode == 403 || statusCode == 404 || statusCode == 410) {
+            SGLog(@"canvas-cache: HTTP %ld for %@", (long)statusCode, url.lastPathComponent ?: url.absoluteString);
+            return nil;
+        }
+        if (attempt == 1) {
+            SGLog(@"canvas-cache: download failed (HTTP %ld, err=%@) for %@",
+                  (long)statusCode, lastErr.localizedDescription ?: @"empty", url.lastPathComponent ?: url.absoluteString);
+        }
+    }
+    return nil;
+}
+
+static NSData *syncDownloadURL(NSURLSession *session, NSURL *url, NSTimeInterval timeoutSec) {
+    return syncDownloadURLWithRange(session, url, nil, timeoutSec);
+}
+
+static BOOL parseHLSByteRange(NSString *spec, long long *lenOut, long long *offOut, BOOL *hasOffOut) {
+    if (!spec.length) return NO;
+    NSString *clean = [spec stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\" \t\r\n"]];
+    NSArray<NSString *> *parts = [clean componentsSeparatedByString:@"@"];
+    if (!parts.count) return NO;
+    long long len = [parts[0] longLongValue];
+    if (len <= 0) return NO;
+    if (lenOut) *lenOut = len;
+    if (parts.count >= 2 && parts[1].length > 0) {
+        if (offOut) *offOut = [parts[1] longLongValue];
+        if (hasOffOut) *hasOffOut = YES;
+    } else {
+        if (hasOffOut) *hasOffOut = NO;
+    }
+    return YES;
 }
 
 #pragma clang diagnostic push
@@ -240,9 +283,17 @@ static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSU
         if (!mediaText.length) return NO;
     }
 
-    // Parse #EXT-X-MAP:URI="..." and media segment URIs (Apple Music motion artwork uses CMAF fMP4).
+    // Parse #EXT-X-MAP (with optional BYTERANGE="len@off"), #EXT-X-BYTERANGE:len[@off], and media segment URIs.
     NSURL *initURL = nil;
-    NSMutableArray<NSURL *> *segURLs = [NSMutableArray array];
+    NSString *initRangeHdr = nil;
+    NSMutableArray<NSDictionary *> *segments = [NSMutableArray array];
+    BOOL pendingHasRange = NO;
+    long long pendingLen = 0;
+    long long runningOffset = 0;
+    long long pendingOff = 0;
+    BOOL sawByteRange = NO;
+    NSMutableSet<NSString *> *uniqueSegURIs = [NSMutableSet set];
+
     NSArray<NSString *> *lines = [mediaText componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
     for (NSString *rawLine in lines) {
         NSString *line = [rawLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -255,28 +306,75 @@ static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSU
                 if (uEnd.location != NSNotFound) {
                     NSString *uStr = [rest substringToIndex:uEnd.location];
                     initURL = [NSURL URLWithString:uStr relativeToURL:mediaURL].absoluteURL;
+                    if (initURL.absoluteString.length) [uniqueSegURIs addObject:initURL.absoluteString];
                 }
+            }
+            NSRange brStart = [line rangeOfString:@"BYTERANGE=\""];
+            if (brStart.location != NSNotFound) {
+                NSString *rest = [line substringFromIndex:NSMaxRange(brStart)];
+                NSRange brEnd = [rest rangeOfString:@"\""];
+                if (brEnd.location != NSNotFound) {
+                    long long mLen = 0, mOff = 0;
+                    BOOL mHasOff = NO;
+                    if (parseHLSByteRange([rest substringToIndex:brEnd.location], &mLen, &mOff, &mHasOff)) {
+                        long long start = mHasOff ? mOff : 0;
+                        initRangeHdr = [NSString stringWithFormat:@"bytes=%lld-%lld", start, start + mLen - 1];
+                        sawByteRange = YES;
+                    }
+                }
+            }
+        } else if ([line hasPrefix:@"#EXT-X-BYTERANGE:"]) {
+            NSString *spec = [line substringFromIndex:17];
+            long long sLen = 0, sOff = 0;
+            BOOL sHasOff = NO;
+            if (parseHLSByteRange(spec, &sLen, &sOff, &sHasOff)) {
+                pendingLen = sLen;
+                pendingOff = sHasOff ? sOff : runningOffset;
+                runningOffset = pendingOff + pendingLen;
+                pendingHasRange = YES;
+                sawByteRange = YES;
             }
         } else if (![line hasPrefix:@"#"]) {
             NSURL *seg = [NSURL URLWithString:line relativeToURL:mediaURL].absoluteURL;
-            if (seg) [segURLs addObject:seg];
-            if (segURLs.count >= 16) break; // safety cap (~16-24s max)
+            if (seg) {
+                if (seg.absoluteString.length) [uniqueSegURIs addObject:seg.absoluteString];
+                NSString *rng = pendingHasRange
+                    ? [NSString stringWithFormat:@"bytes=%lld-%lld", pendingOff, pendingOff + pendingLen - 1]
+                    : @"";
+                [segments addObject:@{@"url": seg, @"range": rng}];
+            }
+            pendingHasRange = NO;
+            if (segments.count >= 16) break; // safety cap (~16-24s max)
         }
     }
 
-    if (!segURLs.count) return NO;
+    if (!segments.count) return NO;
 
     NSMutableData *combined = [NSMutableData dataWithCapacity:512 * 1024];
-    if (initURL) {
-        NSData *initData = syncDownloadURL(session, initURL, 10.0);
-        if (!initData.length) return NO;
-        [combined appendData:initData];
+    if (sawByteRange && uniqueSegURIs.count == 1) {
+        // Single-file CMAF byte-range MP4 (very common in Apple Music motion artwork): fetch the file once!
+        NSURL *singleURL = initURL ?: segments.firstObject[@"url"];
+        NSData *whole = syncDownloadURL(session, singleURL, 15.0);
+        if (whole.length >= 4096) {
+            [combined appendData:whole];
+        }
     }
-    for (NSURL *seg in segURLs) {
-        NSData *segData = syncDownloadURL(session, seg, 10.0);
-        if (!segData.length) return NO;
-        [combined appendData:segData];
-        if (combined.length > 18 * 1024 * 1024) break; // hard 18 MB single-file ceiling
+
+    if (combined.length < 4096) {
+        [combined setLength:0];
+        if (initURL) {
+            NSData *initData = syncDownloadURLWithRange(session, initURL, initRangeHdr, 10.0);
+            if (!initData.length) return NO;
+            [combined appendData:initData];
+        }
+        for (NSDictionary *segInfo in segments) {
+            NSURL *seg = segInfo[@"url"];
+            NSString *rng = segInfo[@"range"];
+            NSData *segData = syncDownloadURLWithRange(session, seg, rng.length ? rng : nil, 10.0);
+            if (!segData.length) return NO;
+            [combined appendData:segData];
+            if (combined.length > 18 * 1024 * 1024) break; // hard 18 MB single-file ceiling
+        }
     }
     if (combined.length < 4096) return NO;
 
@@ -301,15 +399,45 @@ static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSU
     return NO;
 }
 
-#pragma mark - Tiny 144x144 Square Proxy Transcoder (15 fps, ~165 kbps, Muted)
+#pragma mark - Square MP4 Transcoder (144x144 Proxy & 540x540 Lock Screen 1:1)
 
-static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
+static BOOL exportSquareWithSessionFallback(AVURLAsset *asset, AVMutableVideoComposition *vc, CMTime dur, NSURL *destURL, CGFloat side) {
+    NSString *preset = (side >= 360.0) ? AVAssetExportPresetMediumQuality : AVAssetExportPresetLowQuality;
+    AVAssetExportSession *exporter = [[AVAssetExportSession alloc] initWithAsset:asset presetName:preset];
+    if (!exporter) return NO;
+    NSURL *tmpDest = [destURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.exp.mp4", NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+    exporter.outputURL = tmpDest;
+    exporter.outputFileType = AVFileTypeMPEG4;
+    exporter.videoComposition = vc;
+    exporter.timeRange = CMTimeRangeMake(kCMTimeZero, dur);
+    exporter.shouldOptimizeForNetworkUse = YES;
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [exporter exportAsynchronouslyWithCompletionHandler:^{
+        dispatch_semaphore_signal(sem);
+    }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(22.0 * NSEC_PER_SEC)));
+    BOOL ok = (exporter.status == AVAssetExportSessionStatusCompleted) && fileExistsNonEmpty(tmpDest);
+    if (ok) {
+        [NSFileManager.defaultManager removeItemAtURL:destURL error:nil];
+        ok = [NSFileManager.defaultManager moveItemAtURL:tmpDest toURL:destURL error:nil];
+    } else {
+        SGLog(@"canvas-cache: export fallback failed (side=%.0f, err=%@)", side, exporter.error.localizedDescription ?: @"unknown");
+    }
+    if (!ok) [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+    return ok;
+}
+
+static BOOL transcodeSquareMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat side, NSInteger fps, NSInteger bitrate, NSTimeInterval maxSeconds) {
     if (!srcURL || !destURL) return NO;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:srcURL options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @NO}];
     AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
-    if (!track) return NO;
+    if (!track) {
+        SGLog(@"canvas-cache: transcode no video track for %@", srcURL.lastPathComponent);
+        return NO;
+    }
 
-    static const CGFloat kProxySide = 144.0;
     CGAffineTransform pref = track.preferredTransform;
     CGSize nat = track.naturalSize;
     CGRect transformedRect = CGRectApplyAffineTransform(CGRectMake(0, 0, nat.width, nat.height), pref);
@@ -317,24 +445,24 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
     CGFloat dispH = fabs(transformedRect.size.height);
     if (dispW < 4.0 || dispH < 4.0) return NO;
 
-    // Normalize preferredTransform origin to (0, 0), then aspect-fill & center-crop to 144x144.
+    // Normalize preferredTransform origin to (0, 0), then aspect-fill & center-crop to side x side.
     CGAffineTransform norm = CGAffineTransformConcat(
         pref,
         CGAffineTransformMakeTranslation(-transformedRect.origin.x, -transformedRect.origin.y)
     );
-    CGFloat scale = kProxySide / MIN(dispW, dispH);
+    CGFloat scale = side / MIN(dispW, dispH);
     CGFloat scaledW = dispW * scale;
     CGFloat scaledH = dispH * scale;
-    CGFloat tx = (kProxySide - scaledW) * 0.5;
-    CGFloat ty = (kProxySide - scaledH) * 0.5;
+    CGFloat tx = (side - scaledW) * 0.5;
+    CGFloat ty = (side - scaledH) * 0.5;
     CGAffineTransform finalTx = CGAffineTransformConcat(
         CGAffineTransformConcat(norm, CGAffineTransformMakeScale(scale, scale)),
         CGAffineTransformMakeTranslation(tx, ty)
     );
 
     AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
-    vc.renderSize = CGSizeMake(kProxySide, kProxySide);
-    vc.frameDuration = CMTimeMake(1, 16); // 16 fps: silky smooth in a 44pt square, tiny bitrate!
+    vc.renderSize = CGSizeMake(side, side);
+    vc.frameDuration = CMTimeMake(1, (int32_t)MAX(10, fps));
 
     AVMutableVideoCompositionLayerInstruction *layerInstr = [AVMutableVideoCompositionLayerInstruction videoCompositionLayerInstructionWithAssetTrack:track];
     [layerInstr setTransform:finalTx atTime:kCMTimeZero];
@@ -343,8 +471,7 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
     CMTime dur = asset.duration;
     if (CMTIME_IS_INVALID(dur) || CMTimeGetSeconds(dur) <= 0.1) dur = track.timeRange.duration;
     if (CMTIME_IS_INVALID(dur) || CMTimeGetSeconds(dur) <= 0.1) dur = CMTimeMakeWithSeconds(10.0, 600);
-    // Cap proxy duration at 12 seconds so tiny thumbnails stay ~80-150 KB.
-    CMTime maxDur = CMTimeMakeWithSeconds(12.0, 600);
+    CMTime maxDur = CMTimeMakeWithSeconds(maxSeconds, 600);
     if (CMTimeCompare(dur, maxDur) > 0) dur = maxDur;
     instr.timeRange = CMTimeRangeMake(kCMTimeZero, dur);
     instr.layerInstructions = @[layerInstr];
@@ -352,7 +479,9 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
 
     NSError *err = nil;
     AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&err];
-    if (!reader || err) return NO;
+    if (!reader || err) {
+        return exportSquareWithSessionFallback(asset, vc, dur, destURL, side);
+    }
     reader.timeRange = CMTimeRangeMake(kCMTimeZero, dur);
 
     NSDictionary *readerSettings = @{
@@ -362,33 +491,44 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
                                                                                                                             videoSettings:readerSettings];
     readerOut.videoComposition = vc;
     readerOut.alwaysCopiesSampleData = NO;
-    if (![reader canAddOutput:readerOut]) return NO;
+    if (![reader canAddOutput:readerOut]) {
+        return exportSquareWithSessionFallback(asset, vc, dur, destURL, side);
+    }
     [reader addOutput:readerOut];
 
-    NSURL *tmpDest = [destURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.p144.mp4", NSUUID.UUID.UUIDString]];
+    NSURL *tmpDest = [destURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.sq%.0f.mp4", NSUUID.UUID.UUIDString, side]];
     [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
 
     AVAssetWriter *writer = [[AVAssetWriter alloc] initWithURL:tmpDest fileType:AVFileTypeMPEG4 error:&err];
-    if (!writer || err) return NO;
+    if (!writer || err) {
+        return exportSquareWithSessionFallback(asset, vc, dur, destURL, side);
+    }
     writer.shouldOptimizeForNetworkUse = YES;
 
     NSDictionary *writerSettings = @{
         AVVideoCodecKey: AVVideoCodecTypeH264,
-        AVVideoWidthKey: @((NSInteger)kProxySide),
-        AVVideoHeightKey: @((NSInteger)kProxySide),
+        AVVideoWidthKey: @((NSInteger)side),
+        AVVideoHeightKey: @((NSInteger)side),
         AVVideoCompressionPropertiesKey: @{
-            AVVideoAverageBitRateKey: @(150000),
-            AVVideoExpectedSourceFrameRateKey: @(16),
-            AVVideoMaxKeyFrameIntervalKey: @(32),
-            AVVideoProfileLevelKey: AVVideoProfileLevelH264BaselineAutoLevel,
+            AVVideoAverageBitRateKey: @(bitrate),
+            AVVideoExpectedSourceFrameRateKey: @(fps),
+            AVVideoMaxKeyFrameIntervalKey: @(fps * 2),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
         },
     };
     AVAssetWriterInput *writerIn = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:writerSettings];
     writerIn.expectsMediaDataInRealTime = NO;
-    if (![writer canAddInput:writerIn]) return NO;
+    if (![writer canAddInput:writerIn]) {
+        return exportSquareWithSessionFallback(asset, vc, dur, destURL, side);
+    }
     [writer addInput:writerIn];
 
-    if (![reader startReading] || ![writer startWriting]) return NO;
+    if (![reader startReading] || ![writer startWriting]) {
+        SGLog(@"canvas-cache: reader/writer start failed (r=%@, w=%@), falling back to export session",
+              reader.error.localizedDescription ?: @"ok", writer.error.localizedDescription ?: @"ok");
+        [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+        return exportSquareWithSessionFallback(asset, vc, dur, destURL, side);
+    }
     [writer startSessionAtSourceTime:kCMTimeZero];
 
     dispatch_queue_t pumpQ = dispatch_queue_create("com.prism.canvas.proxyPump",
@@ -426,8 +566,13 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
 
     dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)));
     if (aborted || reader.status == AVAssetReaderStatusFailed) {
+        SGLog(@"canvas-cache: reader/writer aborted (r=%@, w=%@)",
+              reader.error.localizedDescription ?: @"none", writer.error.localizedDescription ?: @"none");
         [writer cancelWriting];
         [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+        if (!SGAppIsBackgrounded()) {
+            return exportSquareWithSessionFallback(asset, vc, dur, destURL, side);
+        }
         return NO;
     }
 
@@ -441,9 +586,27 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
     if (ok) {
         [NSFileManager.defaultManager removeItemAtURL:destURL error:nil];
         ok = [NSFileManager.defaultManager moveItemAtURL:tmpDest toURL:destURL error:nil];
+    } else {
+        SGLog(@"canvas-cache: writer finish failed (err=%@), trying export fallback", writer.error.localizedDescription ?: @"none");
+        [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+        if (!SGAppIsBackgrounded()) {
+            return exportSquareWithSessionFallback(asset, vc, dur, destURL, side);
+        }
     }
     if (!ok) [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
     return ok;
+}
+
+static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
+    if (transcodeSquareMP4Once(srcURL, destURL, 144.0, 16, 150000, 12.0)) return YES;
+    if (SGAppIsBackgrounded()) return NO;
+    usleep(250000);
+    SGLog(@"canvas-cache: retrying 144x144 proxy transcode for %@", srcURL.lastPathComponent);
+    return transcodeSquareMP4Once(srcURL, destURL, 144.0, 16, 150000, 12.0);
+}
+
+static BOOL transcodeSquareLockScreen540(NSURL *srcURL, NSURL *destURL) {
+    return transcodeSquareMP4Once(srcURL, destURL, 540.0, 24, 900000, 15.0);
 }
 #pragma clang diagnostic pop
 
@@ -453,9 +616,11 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
     os_unfair_lock _lock;
     NSURL *_cacheDir;
     NSURL *_pinnedDir;
+    NSURL *_lockScreenDir;
     NSURL *_manifestURL;
     NSMutableDictionary<NSString *, SGCanvasCacheEntry *> *_entries;
     NSMutableSet<NSString *> *_inFlightKeys;
+    NSMutableDictionary<NSString *, NSMutableArray<dispatch_block_t> *> *_fullWaitersByKey;
     dispatch_queue_t _workQueue;
     dispatch_semaphore_t _concurrencySem;
     NSURLSession *_session;
@@ -473,6 +638,7 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
     _lock = OS_UNFAIR_LOCK_INIT;
     _entries = [NSMutableDictionary dictionary];
     _inFlightKeys = [NSMutableSet set];
+    _fullWaitersByKey = [NSMutableDictionary dictionary];
     _workQueue = dispatch_queue_create("com.prism.canvas.cache",
                                        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_UTILITY, 0));
     _concurrencySem = dispatch_semaphore_create(2); // strictly max 2 concurrent downloads/transcodes
@@ -489,14 +655,21 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
     NSURL *supportBase = [fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject
         ?: cachesBase;
 
-    _cacheDir = [cachesBase URLByAppendingPathComponent:@"PrismCanvas" isDirectory:YES];
-    _pinnedDir = [[supportBase URLByAppendingPathComponent:@"Prism" isDirectory:YES]
-                  URLByAppendingPathComponent:@"PinnedCanvas" isDirectory:YES];
+    NSURL *rawCacheDir = [cachesBase URLByAppendingPathComponent:@"PrismCanvas" isDirectory:YES];
+    NSURL *rawPinnedDir = [[supportBase URLByAppendingPathComponent:@"Prism" isDirectory:YES]
+                           URLByAppendingPathComponent:@"PinnedCanvas" isDirectory:YES];
+    NSURL *rawLSDir = [cachesBase URLByAppendingPathComponent:@"PrismLockScreenArt" isDirectory:YES];
+
+    [fm createDirectoryAtURL:rawCacheDir withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtURL:rawPinnedDir withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtURL:rawLSDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    // Resolve symlinks (e.g. /var -> /private/var and LiveContainer container links) for out-of-process mediaremoted.
+    _cacheDir = rawCacheDir.URLByResolvingSymlinksInPath ?: rawCacheDir;
+    _pinnedDir = rawPinnedDir.URLByResolvingSymlinksInPath ?: rawPinnedDir;
+    _lockScreenDir = rawLSDir.URLByResolvingSymlinksInPath ?: rawLSDir;
     _manifestURL = [[supportBase URLByAppendingPathComponent:@"Prism" isDirectory:YES]
                     URLByAppendingPathComponent:@"canvas-cache-manifest.json"];
-
-    [fm createDirectoryAtURL:_cacheDir withIntermediateDirectories:YES attributes:nil error:nil];
-    [fm createDirectoryAtURL:_pinnedDir withIntermediateDirectories:YES attributes:nil error:nil];
 
     [self loadManifest];
     return self;
@@ -576,7 +749,7 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
         NSURL *cand = [self fileURLForName:e.tallFile pinned:e.pinned];
         if (fileExistsNonEmpty(cand)) {
             e.lastAccess = NSDate.date.timeIntervalSince1970;
-            url = cand;
+            url = cand.URLByResolvingSymlinksInPath ?: cand;
         }
     }
     os_unfair_lock_unlock(&_lock);
@@ -593,7 +766,7 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
         NSURL *cand = [self fileURLForName:e.squareFile pinned:e.pinned];
         if (fileExistsNonEmpty(cand)) {
             e.lastAccess = NSDate.date.timeIntervalSince1970;
-            url = cand;
+            url = cand.URLByResolvingSymlinksInPath ?: cand;
         }
     }
     os_unfair_lock_unlock(&_lock);
@@ -610,7 +783,7 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
         NSURL *cand = [self fileURLForName:e.proxyFile pinned:e.pinned];
         if (fileExistsNonEmpty(cand)) {
             e.lastAccess = NSDate.date.timeIntervalSince1970;
-            url = cand;
+            url = cand.URLByResolvingSymlinksInPath ?: cand;
         }
     }
     os_unfair_lock_unlock(&_lock);
@@ -641,23 +814,80 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
     e.pinned = pinned;
 }
 
-- (void)postCacheUpdatedForKey:(NSString *)key trackURI:(NSString *)uri tier:(NSString *)tier {
+- (void)signalFullWaitersForKey:(NSString *)key {
+    if (!key.length) return;
+    NSArray<dispatch_block_t> *waiters = nil;
+    os_unfair_lock_lock(&_lock);
+    NSMutableArray<dispatch_block_t> *list = _fullWaitersByKey[key];
+    if (list.count) {
+        waiters = [list copy];
+        [_fullWaitersByKey removeObjectForKey:key];
+    }
+    os_unfair_lock_unlock(&_lock);
+    for (dispatch_block_t blk in waiters) {
+        dispatch_async(_workQueue, blk);
+    }
+}
+
+- (NSURL *)stageLockScreenMP4FromSource:(NSURL *)srcURL cacheKey:(NSString *)key aspectTag:(NSString *)aspectTag {
+    if (!srcURL || !fileExistsNonEmpty(srcURL) || !key.length || !aspectTag.length) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *dst = [_lockScreenDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@_%@.mp4", key, aspectTag]];
+    if (!fileExistsNonEmpty(dst)) {
+        [fm removeItemAtURL:dst error:nil];
+        NSError *linkErr = nil;
+        if (![fm linkItemAtURL:srcURL toURL:dst error:&linkErr]) {
+            NSError *copyErr = nil;
+            if (![fm copyItemAtURL:srcURL toURL:dst error:&copyErr]) {
+                return srcURL.URLByResolvingSymlinksInPath ?: srcURL;
+            }
+        }
+    }
+    // Keep only the 8 most recent Lock Screen files (~4 tracks x 2 aspects) so disk footprint stays tiny.
+    NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:_lockScreenDir
+                                includingPropertiesForKeys:@[NSURLContentModificationDateKey]
+                                                   options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                     error:nil];
+    if (files.count > 8) {
+        NSArray<NSURL *> *sorted = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+            NSDate *da = nil, *db = nil;
+            [a getResourceValue:&da forKey:NSURLContentModificationDateKey error:nil];
+            [b getResourceValue:&db forKey:NSURLContentModificationDateKey error:nil];
+            return [(da ?: [NSDate distantPast]) compare:(db ?: [NSDate distantPast])];
+        }];
+        NSUInteger toDelete = sorted.count - 8;
+        for (NSUInteger i = 0; i < toDelete; i++) {
+            if (![sorted[i].lastPathComponent isEqualToString:dst.lastPathComponent]) {
+                [fm removeItemAtURL:sorted[i] error:nil];
+            }
+        }
+    }
+    return dst.URLByResolvingSymlinksInPath ?: dst;
+}
+
+- (void)postCacheUpdatedForKey:(NSString *)key trackURI:(NSString *)uri tier:(NSString *)tier proxyURL:(NSURL *)proxyURL {
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSMutableDictionary *info = [@{
+            @"cacheKey": key ?: @"",
+            @"trackURI": uri ?: @"",
+            @"tier": tier ?: @"",
+        } mutableCopy];
+        if (proxyURL) info[@"proxyURL"] = proxyURL;
         [NSNotificationCenter.defaultCenter postNotificationName:SGCanvasCacheDidUpdateNotification
                                                           object:self
-                                                        userInfo:@{
-                                                            @"cacheKey": key ?: @"",
-                                                            @"trackURI": uri ?: @"",
-                                                            @"tier": tier ?: @"",
-                                                        }];
+                                                        userInfo:info];
     });
+}
+
+- (void)postCacheUpdatedForKey:(NSString *)key trackURI:(NSString *)uri tier:(NSString *)tier {
+    [self postCacheUpdatedForKey:key trackURI:uri tier:tier proxyURL:nil];
 }
 
 - (void)cacheFullAndProxyForAsset:(SGCanvasAsset *)asset
                          forcePin:(BOOL)forcePin
                        completion:(void (^)(NSURL *fullTallURL, NSURL *fullSquareURL, NSURL *proxy144URL))completion {
     NSString *key = [self cacheKeyForAsset:asset];
-    if (!key.length || (!SGCanvasCacheEnabled() && !forcePin)) {
+    if (!key.length || (!SGCanvasCacheEnabled() && !SGCanvasLockScreenEnabled() && !forcePin)) {
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil, nil); });
         }
@@ -751,6 +981,7 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
             if (e.bytes > 0) self->_entries[key] = e;
             [self saveManifestLocked];
             os_unfair_lock_unlock(&self->_lock);
+            [self signalFullWaitersForKey:key];
             [self postCacheUpdatedForKey:key trackURI:trackURI tier:@"full"];
         }
 
@@ -780,8 +1011,11 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
         [self->_inFlightKeys removeObject:flightKey];
         os_unfair_lock_unlock(&self->_lock);
 
+        // Wake any Lock Screen waiter even if download failed so it never sits until timeout.
+        [self signalFullWaitersForKey:key];
+
         if (proxyUpdated) {
-            [self postCacheUpdatedForKey:key trackURI:trackURI tier:@"proxy"];
+            [self postCacheUpdatedForKey:key trackURI:trackURI tier:@"proxy" proxyURL:pxURL.URLByResolvingSymlinksInPath ?: pxURL];
         }
         [self enforceLRULimit];
         dispatch_semaphore_signal(self->_concurrencySem);
@@ -850,7 +1084,7 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
                     self->_entries[key] = e;
                     [self saveManifestLocked];
                     os_unfair_lock_unlock(&self->_lock);
-                    [self postCacheUpdatedForKey:key trackURI:trackURI tier:@"proxy"];
+                    [self postCacheUpdatedForKey:key trackURI:trackURI tier:@"proxy" proxyURL:pxURL.URLByResolvingSymlinksInPath ?: pxURL];
                 }
             }
             if (tempSrc) [NSFileManager.defaultManager removeItemAtURL:tempSrc error:nil];
@@ -866,6 +1100,94 @@ static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(pxURL); });
         }
+    });
+}
+
+- (void)waitForLocalFullMP4ForAsset:(SGCanvasAsset *)asset
+                            want1x1:(BOOL)want1x1
+                         timeoutSec:(NSTimeInterval)timeoutSec
+                         completion:(void (^)(NSURL *fileURL, NSString *errorReason))completion {
+    if (!completion) return;
+    NSString *key = [self cacheKeyForAsset:asset];
+    if (!key.length || (!asset.tallURL && !asset.squareURL)) {
+        completion(nil, @"no-asset");
+        return;
+    }
+
+    NSString *aspectTag = want1x1 ? @"1x1" : @"3x4";
+    NSURL * (^resolveReady)(void) = ^NSURL *{
+        NSURL *sq = [self localFullSquareURLForAsset:asset];
+        NSURL *tall = [self localFullTallURLForAsset:asset];
+        if (want1x1) {
+            if (sq) return [self stageLockScreenMP4FromSource:sq cacheKey:key aspectTag:aspectTag];
+            if (tall) {
+                // Generate a clean 540x540 center-cropped 1:1 faststart .mp4 from tall Canvas for Lock Screen 1x1!
+                BOOL pinned = [self isAssetPinned:asset];
+                NSURL *dir = [self dirForPinned:pinned];
+                NSString *sqName = [NSString stringWithFormat:@"%@_square.mp4", key];
+                NSURL *sqDest = [dir URLByAppendingPathComponent:sqName];
+                if (transcodeSquareLockScreen540(tall, sqDest)) {
+                    os_unfair_lock_lock(&self->_lock);
+                    SGCanvasCacheEntry *e = self->_entries[key] ?: [SGCanvasCacheEntry new];
+                    e.key = key;
+                    e.squareFile = sqName;
+                    e.lastAccess = NSDate.date.timeIntervalSince1970;
+                    e.bytes = fileSizeAtURL([self fileURLForName:e.tallFile pinned:e.pinned])
+                            + fileSizeAtURL([self fileURLForName:e.squareFile pinned:e.pinned])
+                            + fileSizeAtURL([self fileURLForName:e.proxyFile pinned:e.pinned]);
+                    self->_entries[key] = e;
+                    [self saveManifestLocked];
+                    os_unfair_lock_unlock(&self->_lock);
+                    return [self stageLockScreenMP4FromSource:sqDest cacheKey:key aspectTag:aspectTag];
+                }
+                return [self stageLockScreenMP4FromSource:tall cacheKey:key aspectTag:aspectTag];
+            }
+            return nil;
+        } else {
+            NSURL *src = tall ?: sq;
+            return src ? [self stageLockScreenMP4FromSource:src cacheKey:key aspectTag:aspectTag] : nil;
+        }
+    };
+
+    dispatch_async(_workQueue, ^{
+        NSURL *immediate = resolveReady();
+        if (immediate) {
+            completion(immediate, nil);
+            return;
+        }
+
+        // Kick off full download if not already in flight, and await completion up to timeoutSec.
+        __block BOOL finished = NO;
+        void (^finishOnce)(NSURL *, NSString *) = ^(NSURL *url, NSString *err) {
+            BOOL shouldCall = NO;
+            os_unfair_lock_lock(&self->_lock);
+            if (!finished) {
+                finished = YES;
+                shouldCall = YES;
+            }
+            os_unfair_lock_unlock(&self->_lock);
+            if (shouldCall) completion(url, err);
+        };
+
+        os_unfair_lock_lock(&self->_lock);
+        NSMutableArray<dispatch_block_t> *list = self->_fullWaitersByKey[key];
+        if (!list) {
+            list = [NSMutableArray array];
+            self->_fullWaitersByKey[key] = list;
+        }
+        [list addObject:^{
+            NSURL *u = resolveReady();
+            finishOnce(u, u ? nil : @"download-failed");
+        }];
+        os_unfair_lock_unlock(&self->_lock);
+
+        [self cacheFullAndProxyForAsset:asset forcePin:NO completion:nil];
+
+        NSTimeInterval waitSec = MAX(2.0, MIN(20.0, timeoutSec));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waitSec * NSEC_PER_SEC)), self->_workQueue, ^{
+            NSURL *u = resolveReady();
+            finishOnce(u, u ? nil : @"timeout");
+        });
     });
 }
 
