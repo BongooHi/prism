@@ -655,7 +655,7 @@ UIFont *SGAppFontTransformWithDescriptor(UIFontDescriptor *descriptor, CGFloat s
 NSAttributedString *SGAppFontTransformAttributedString(NSAttributedString *attributed) {
     if (!attributed.length || !sg_overrideActive || sg_inFontHook) return attributed;
     __block BOOL anyChanged = NO;
-    NSMutableAttributedString *mut = nil;
+    __block NSMutableAttributedString *mut = nil;
     NSRange full = NSMakeRange(0, attributed.length);
     [attributed enumerateAttribute:NSFontAttributeName inRange:full options:0 usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
         if (![val isKindOfClass:UIFont.class]) return;
