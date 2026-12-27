@@ -4,7 +4,9 @@
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
 #import "Settings/SGModPage.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Canvas.h"
+#import "SGCanvasCache.h"
 
 #pragma mark - Sortable Source Priority Cell & Page
 
@@ -321,12 +323,100 @@ UIViewController *SGCanvasSettingsPage(void) {
     miniBar.visible = masterOn;
 
     SGModRow *queueRow = SGSwitchRow(@"Queue active track",
-                                     @"Animate the currently playing thumbnail in Queue",
+                                     @"Animate the currently playing thumbnail in Queue using a tiny 144×144 proxy",
                                      SGKeyCanvasQueue);
     queueRow.changed = ^(__unused BOOL on) {
         [[SGCanvasManager shared] settingsDidChange];
     };
     queueRow.visible = masterOn;
+
+    SGModRow *queueUpcomingRow = SGSwitchRow(@"Animate unplayed Queue tracks",
+                                             @"Prefetch & animate upcoming Queue rows using tiny 144×144 proxies (~100 KB each)",
+                                             SGKeyCanvasQueueUpcoming);
+    queueUpcomingRow.changed = ^(__unused BOOL on) {
+        [[SGCanvasManager shared] settingsDidChange];
+    };
+    queueUpcomingRow.visible = masterOn;
+
+    BOOL hasLockScreenAPI = (NSClassFromString(@"MPMediaItemAnimatedArtwork") != nil);
+    SGModRow *lockScreenRow = SGSwitchRow(@"Lock Screen Animated Artwork",
+                                          @"Native iOS 26+ Lock Screen animated cover from local cached .mp4",
+                                          SGKeyCanvasLockScreen);
+    lockScreenRow.changed = ^(__unused BOOL on) {
+        [[SGCanvasManager shared] settingsDidChange];
+    };
+    lockScreenRow.visible = ^BOOL { return masterOn() && hasLockScreenAPI; };
+
+    // Cache & Downloads section
+    SGModRow *cacheToggle = SGSwitchRow(@"Cache Animated Artworks",
+                                        @"Save full-res .mp4 (Now Playing & Lock Screen) + tiny 144×144 proxies (Mini Bar & Queue)",
+                                        SGKeyCanvasCacheEnabled);
+    cacheToggle.changed = ^(__unused BOOL on) {
+        [[SGCanvasManager shared] settingsDidChange];
+    };
+    cacheToggle.visible = masterOn;
+
+    NSArray<NSNumber *> *limitValues = @[@100, @250, @500, @1024, @0];
+    NSArray<NSString *> *limitLabels = @[@"100 MB", @"250 MB", @"500 MB", @"1 GB", @"Unlimited"];
+    SGModRow *limitRow = SGStatActionRow(@"Cache size limit", nil, ^NSString *{
+        NSInteger cur = SGCanvasCacheLimitMB();
+        NSUInteger idx = [limitValues indexOfObject:@(cur)];
+        return (idx != NSNotFound) ? limitLabels[idx] : @"250 MB";
+    }, ^{
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Cache Size Limit"
+                                                                       message:@"Pinned artworks are exempt from LRU eviction."
+                                                                preferredStyle:UIAlertControllerStyleActionSheet];
+        for (NSUInteger i = 0; i < limitLabels.count; i++) {
+            NSInteger mb = limitValues[i].integerValue;
+            [sheet addAction:[UIAlertAction actionWithTitle:limitLabels[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                SGSetInt(SGKeyCanvasCacheLimitMB, mb);
+                [[SGCanvasCache shared] enforceLRULimit];
+                SGPlayFeedback(SGFeedbackToggle);
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [SGTopController() presentViewController:sheet animated:YES completion:nil];
+    });
+    limitRow.disclosure = YES;
+    limitRow.visible = ^BOOL { return masterOn() && SGCanvasCacheEnabled(); };
+
+    SGModRow *pinCurrentRow = SGStatActionRow(@"Pin current artwork",
+                                              @"Save permanently (exempt from LRU cache eviction)",
+                                              ^NSString *{
+        SGCanvasManager *mgr = [SGCanvasManager shared];
+        if (!mgr.currentAsset) return @"None active";
+        return [mgr isCurrentAssetPinned] ? @"Pinned" : @"Save";
+    }, ^{
+        SGCanvasManager *mgr = [SGCanvasManager shared];
+        if (!mgr.currentAsset) return;
+        SGPlayFeedback(SGFeedbackAdd);
+        [mgr togglePinCurrentAssetWithCompletion:^(__unused BOOL pinned) {
+            [NSNotificationCenter.defaultCenter postNotificationName:SGCanvasDidUpdateNotification object:mgr];
+        }];
+    });
+    pinCurrentRow.visible = masterOn;
+
+    SGModRow *usageRow = SGStatRow(@"Cached artworks", ^NSString *{
+        return [[SGCanvasCache shared] formattedUsageSummary];
+    });
+    usageRow.visible = masterOn;
+
+    SGModRow *clearRow = SGActionRow(@"Clear artwork cache", @"Remove cached videos and proxies from disk", ^{
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear Artwork Cache"
+                                                                       message:@"Keep your permanently pinned artworks or clear everything?"
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Clear Cache (Keep Pinned)" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            [[SGCanvasCache shared] clearCacheIncludingPinned:NO];
+            SGPlayFeedback(SGFeedbackToggle);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Clear All (Including Pinned)" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+            [[SGCanvasCache shared] clearCacheIncludingPinned:YES];
+            SGPlayFeedback(SGFeedbackToggle);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [SGTopController() presentViewController:alert animated:YES completion:nil];
+    });
+    clearRow.visible = masterOn;
 
     SGModRow *statusRow = SGStatRow(@"Active stream", ^NSString *{
         SGCanvasManager *mgr = [SGCanvasManager shared];
@@ -342,6 +432,16 @@ UIViewController *SGCanvasSettingsPage(void) {
     });
     statusRow.visible = masterOn;
 
+    NSMutableArray<SGModRow *> *everywhereRows = [NSMutableArray arrayWithArray:@[
+        SGWithSymbol(thumbModeRow, @"checkmark.seal.fill"),
+        SGWithSymbol(miniBar, @"dock.rectangle"),
+        SGWithSymbol(queueRow, @"music.note.list"),
+        SGWithSymbol(queueUpcomingRow, @"list.bullet.rectangle.portrait"),
+    ]];
+    if (hasLockScreenAPI) {
+        [everywhereRows addObject:SGWithSymbol(lockScreenRow, @"lock.display")];
+    }
+
     return [[SGModPage alloc] initWithTitle:@"Animated Artwork & Canvas"
                                       intro:@"All Animated Artwork & Canvas settings apply live during playback."
                                    sections:@[
@@ -349,15 +449,20 @@ UIViewController *SGCanvasSettingsPage(void) {
                                                       @[SGWithSymbol(master, @"sparkles.tv.fill"),
                                                         SGWithSymbol(sourceRow, @"arrow.up.arrow.down.circle.fill"),
                                                         statusRow],
-                                                      @"Uses a single shared AVQueuePlayer capped at 720p, mirrors the bottom edge into frosted controls with zero second decoder, pauses SGRFluidArtwork's Metal shader while full-bleed video renders, and pauses on pause, lock, background, or Auto Low-Power Throttle."),
+                                                      @"Plays cached local .mp4 files first with automatic stall/route recovery, pauses SGRFluidArtwork's Metal shader while full-bleed video renders, and pauses on pause, lock, background, or Auto Low-Power Throttle."),
                                        SGNotedSection(@"Lyrics Screen",
                                                       @[lyricsBgRow],
                                                       @"Choose whether inline and fullscreen Lyrics run over Moving Background (Metal) or Blurred Canvas."),
-                                       SGNotedSection(@"Canvas Everywhere",
-                                                      @[SGWithSymbol(thumbModeRow, @"checkmark.seal.fill"),
-                                                        SGWithSymbol(miniBar, @"dock.rectangle"),
-                                                        SGWithSymbol(queueRow, @"music.note.list")],
-                                                      @"Strict mode keeps non-matching Spotify Canvas clips static in small thumbnails; Always mode animates every available Canvas in centered square framing."),
+                                       SGNotedSection(@"Canvas Everywhere & Lock Screen",
+                                                      everywhereRows,
+                                                      @"Mini Bar and Queue thumbnails strictly play tiny 144×144 (~100 KB) square proxies and never decode 1080p video. Queue animations pause automatically during fast scrolling."),
+                                       SGNotedSection(@"Cache & Downloads",
+                                                      @[SGWithSymbol(cacheToggle, @"internaldrive.fill"),
+                                                        SGWithSymbol(limitRow, @"externaldrive.badge.timemachine"),
+                                                        SGWithSymbol(pinCurrentRow, @"pin.fill"),
+                                                        usageRow,
+                                                        SGWithSymbol(clearRow, @"trash.fill")],
+                                                      @"Full-res .mp4 files power Now Playing & iOS 26+ Lock Screen; tiny 144×144 square proxies power Mini Bar & Queue. Pinned artworks are exempt from LRU eviction."),
                                    ]
                                      footer:nil];
 }

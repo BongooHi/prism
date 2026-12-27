@@ -16,6 +16,7 @@
 #import "Settings/SGPage.h"
 #import "Shared/Player/PlayerState.h"
 #import "Canvas.h"
+#import "SGCanvasCache.h"
 #import "SGCanvasFetcher.h"
 #import "SGCanvasCoverMatcher.h"
 
@@ -30,6 +31,7 @@ enum {
 };
 
 static void *kPlayerCurrentItemCtx = &kPlayerCurrentItemCtx;
+static void *kPlayerTimeControlCtx = &kPlayerTimeControlCtx;
 static void *kItemStatusCtx = &kItemStatusCtx;
 static void *kItemSizeCtx = &kItemSizeCtx;
 static void *kItemTracksCtx = &kItemTracksCtx;
@@ -88,6 +90,26 @@ BOOL SGCanvasMiniBarEnabled(void) {
 
 BOOL SGCanvasQueueEnabled(void) {
     return SGCanvasEnabled() && SGFlag(SGKeyCanvasQueue, YES);
+}
+
+BOOL SGCanvasQueueUpcomingEnabled(void) {
+    return SGCanvasEnabled() && SGFlag(SGKeyCanvasQueueUpcoming, YES);
+}
+
+BOOL SGCanvasLockScreenEnabled(void) {
+    if (!SGCanvasEnabled() || !NSClassFromString(@"MPMediaItemAnimatedArtwork")) return NO;
+    return SGFlag(SGKeyCanvasLockScreen, YES);
+}
+
+BOOL SGCanvasCacheEnabled(void) {
+    return SGFlag(SGKeyCanvasCacheEnabled, YES);
+}
+
+NSInteger SGCanvasCacheLimitMB(void) {
+    // 0 = Unlimited; default 250 MB.
+    NSInteger v = SGInt(SGKeyCanvasCacheLimitMB, 250);
+    if (v == 0 || v == 100 || v == 250 || v == 500 || v == 1024) return v;
+    return 250;
 }
 
 SGCanvasThumbnailMode SGCanvasCurrentThumbnailMode(void) {
@@ -177,6 +199,11 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     BOOL _isPlaying;
     CGSize _videoSize;
 
+    // Self-healing playback recovery state (prevents random freezes without tight-looping).
+    NSUInteger _recoveryAttempts;
+    NSUInteger _recoveryGen;
+    NSUInteger _transitionWatchdogGen;
+
     // Telemetry deduplication to avoid spamming SGCanvasDidUpdateNotification on unchanged player ticks.
     BOOL _hasPublishedTelemetry;
     BOOL _lastPubActive;
@@ -210,7 +237,11 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     [nc addObserver:self selector:@selector(powerThrottleChanged) name:SGPowerThrottleDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(memoryWarning) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [nc addObserver:self selector:@selector(modSettingsVisibilityChanged) name:SGModPageVisibilityDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(canvasCacheDidUpdate:) name:SGCanvasCacheDidUpdateNotification object:nil];
     [nc addObserver:self selector:@selector(itemDidPlayToEnd:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+    [nc addObserver:self selector:@selector(itemPlaybackStalled:) name:AVPlayerItemPlaybackStalledNotification object:nil];
+    [nc addObserver:self selector:@selector(itemFailedToPlayToEnd:) name:AVPlayerItemFailedToPlayToEndTimeNotification object:nil];
+    [nc addObserver:self selector:@selector(audioRouteChanged:) name:AVAudioSessionRouteChangeNotification object:nil];
     SGAddPlayerStateObserver(self);
     return self;
 }
@@ -223,7 +254,27 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 #pragma mark - Properties
 
 - (SGCanvasAsset *)currentAsset { return _currentAsset; }
+- (UIImage *)currentStaticCover { return _currentStaticCover; }
 - (BOOL)isPlaying { return _isPlaying; }
+- (BOOL)isCurrentAssetPinned { return _currentAsset ? [[SGCanvasCache shared] isAssetPinned:_currentAsset] : NO; }
+
+- (void)togglePinCurrentAssetWithCompletion:(void (^)(BOOL pinned))completion {
+    SGCanvasAsset *asset = _currentAsset;
+    if (!asset) {
+        if (completion) completion(NO);
+        return;
+    }
+    SGCanvasCache *cache = [SGCanvasCache shared];
+    if ([cache isAssetPinned:asset]) {
+        [cache unpinAsset:asset];
+        if (completion) completion(NO);
+    } else {
+        [cache cacheFullAndProxyForAsset:asset forcePin:YES completion:^(NSURL *tall, NSURL *sq, NSURL *px) {
+            BOOL ok = (tall != nil || sq != nil || px != nil);
+            if (completion) completion(ok);
+        }];
+    }
+}
 - (BOOL)isReadyToDisplay { return _playerItemReady && _layerReadyForDisplay; }
 
 - (BOOL)isFullScreenNowPlayingActive {
@@ -382,6 +433,17 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     }
     if (_transitioning == transitioning) return;
     _transitioning = transitioning;
+    NSUInteger wdGen = ++_transitionWatchdogGen;
+    if (transitioning) {
+        // Safety watchdog: an interrupted interactive swipe gesture can never leave _transitioning stuck YES.
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || s->_transitionWatchdogGen != wdGen || !s->_transitioning) return;
+            s->_transitioning = NO;
+            [s reconcilePlaybackState];
+        });
+    }
     [self reconcilePlaybackState];
 }
 
@@ -443,6 +505,8 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 - (void)appDidBecomeActive {
     dispatch_async(dispatch_get_main_queue(), ^{
         self->_screenLocked = NO;
+        self->_transitioning = NO; // clear any stale transition gate left by background interruption
+        self->_recoveryAttempts = 0;
         [self reconcilePlaybackState];
     });
 }
@@ -490,6 +554,67 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     [self reconcilePlaybackState];
 }
 
+- (void)canvasCacheDidUpdate:(NSNotification *)note {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self canvasCacheDidUpdate:note]; });
+        return;
+    }
+    NSString *updatedURI = note.userInfo[@"trackURI"];
+    if (updatedURI.length && _currentTrackURI.length && ![updatedURI isEqualToString:_currentTrackURI]) return;
+    [self reconcilePlaybackState];
+}
+
+- (void)audioRouteChanged:(NSNotification *)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_isPlaying && self->_queuePlayer && self->_queuePlayer.rate == 0.0f) {
+            [self scheduleRecoveryWithReason:@"audio-route-change" rebuild:NO];
+        } else {
+            [self reconcilePlaybackState];
+        }
+    });
+}
+
+- (void)itemPlaybackStalled:(NSNotification *)note {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self->_isPlaying || note.object != self->_activeItem) return;
+        [self scheduleRecoveryWithReason:@"stalled" rebuild:(self->_recoveryAttempts >= 1)];
+    });
+}
+
+- (void)itemFailedToPlayToEnd:(NSNotification *)note {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self->_isPlaying || note.object != self->_activeItem) return;
+        [self scheduleRecoveryWithReason:@"failed-to-end" rebuild:YES];
+    });
+}
+
+- (void)scheduleRecoveryWithReason:(NSString *)reason rebuild:(BOOL)rebuild {
+    if (!_isPlaying || !_currentAsset || SGAppIsBackgrounded() || _screenLocked || SGPowerIsThrottled()) return;
+    if (_recoveryAttempts >= 3) return;
+    _recoveryAttempts++;
+    NSTimeInterval delay = (_recoveryAttempts == 1) ? 0.55 : ((_recoveryAttempts == 2) ? 1.4 : 2.8);
+    NSUInteger gen = ++_recoveryGen;
+    SGLog(@"canvas: scheduling recovery #%lu (%@, rebuild=%d) in %.2fs", (unsigned long)_recoveryAttempts, reason, rebuild, delay);
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s->_recoveryGen != gen || !s->_isPlaying || SGAppIsBackgrounded()) return;
+        if (rebuild || !s->_queuePlayer || s->_activeItem.status == AVPlayerItemStatusFailed) {
+            [s teardownDecoder];
+            [s reconcilePlaybackState];
+            return;
+        }
+        [s->_queuePlayer seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(__unused BOOL ok) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (s->_isPlaying && s->_queuePlayer) {
+                    [s->_queuePlayer play];
+                }
+            });
+        }];
+    });
+}
+
 #pragma mark - Player State Tracking
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
@@ -514,6 +639,8 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     if (trackChanged) {
         _currentTrackURI = [uri copy];
         _currentAsset = nil;
+        _recoveryAttempts = 0;
+        _recoveryGen++;
         _lastFetchedSourceOrder = [order copy];
         [[SGCanvasCoverMatcher shared] cancelPending];
         [self teardownDecoder];
@@ -524,6 +651,9 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
             [[SGCanvasFetcher shared] fetchForTrack:track sourceOrder:order completion:^(SGCanvasAsset *asset) {
                 if (![wantedURI isEqualToString:self->_currentTrackURI]) return;
                 self->_currentAsset = asset;
+                if (asset && (SGCanvasCacheEnabled() || SGCanvasLockScreenEnabled())) {
+                    [[SGCanvasCache shared] cacheFullAndProxyForAsset:asset forcePin:NO completion:nil];
+                }
                 [self evaluateCoverMatchIfNeeded];
                 [self reconcilePlaybackState];
             }];
@@ -542,6 +672,9 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
                 if (![wantedURI isEqualToString:self->_currentTrackURI]) return;
                 if (asset) {
                     self->_currentAsset = asset;
+                    if (SGCanvasCacheEnabled() || SGCanvasLockScreenEnabled()) {
+                        [[SGCanvasCache shared] cacheFullAndProxyForAsset:asset forcePin:NO completion:nil];
+                    }
                     [self evaluateCoverMatchIfNeeded];
                     [self reconcilePlaybackState];
                 }
@@ -669,11 +802,14 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     }
     AVPlayerItem *finished = note.object;
     if (!finished || finished != _activeItem || !_queuePlayer || !_isPlaying) return;
-    [_queuePlayer seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL completed) {
-        if (!completed) return;
+    __weak typeof(self) weakSelf = self;
+    [_queuePlayer seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(__unused BOOL completed) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self->_isPlaying && self->_queuePlayer && self->_queuePlayer.rate == 0.0f) {
-                [self->_queuePlayer play];
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !s->_isPlaying || !s->_queuePlayer) return;
+            // Always resume even if a transient seek interruption returned completed=NO so loops never freeze.
+            if (s->_queuePlayer.rate == 0.0f) {
+                [s->_queuePlayer play];
             }
         });
     }];
@@ -697,6 +833,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     [self stopObservingCurrentItem];
     if (_queuePlayer) {
         @try { [_queuePlayer removeObserver:self forKeyPath:@"currentItem" context:kPlayerCurrentItemCtx]; } @catch (__unused NSException *e) {}
+        @try { [_queuePlayer removeObserver:self forKeyPath:@"timeControlStatus" context:kPlayerTimeControlCtx]; } @catch (__unused NSException *e) {}
     }
     if (_queuePlayer) {
         [_queuePlayer pause];
@@ -756,6 +893,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     _videoSize = CGSizeZero;
 
     [qp addObserver:self forKeyPath:@"currentItem" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionInitial context:kPlayerCurrentItemCtx];
+    [qp addObserver:self forKeyPath:@"timeControlStatus" options:NSKeyValueObservingOptionNew context:kPlayerTimeControlCtx];
     [self observeCurrentItem:item];
 }
 
@@ -849,23 +987,25 @@ static BOOL isSettingsScreenTopmost(void) {
     }
 
     BOOL fullScreen = (chosenRole == SGCanvasSurfaceNowPlaying || chosenRole == SGCanvasSurfaceFullscreenLyrics);
+    SGCanvasCache *cache = [SGCanvasCache shared];
     NSURL *targetURL = nil;
     if (fullScreen) {
-        targetURL = _currentAsset.tallURL ?: _currentAsset.squareURL;
+        // Always play local cached full-res .mp4 FIRST (instant, zero re-buffering); stream remote while caching.
+        NSURL *localFull = [cache localFullTallURLForAsset:_currentAsset] ?: [cache localFullSquareURLForAsset:_currentAsset];
+        targetURL = localFull ?: (_currentAsset.tallURL ?: _currentAsset.squareURL);
     } else {
-        // Always prefer the low-resolution 1:1 HLS stream for tiny Mini Bar / Queue thumbnails
-        // instead of keeping Now Playing's tall 1080x1920 stream decoding in the background.
-        targetURL = _currentAsset.squareURL ?: _currentAsset.tallURL;
-        // If only a single-stream progressive 1080p MP4 exists (no HLS square variant), avoid
-        // burning hardware decoder cycles for a tiny 32pt Mini Bar pill when not in Now Playing.
-        if (chosenRole == SGCanvasSurfaceMiniBar && !_currentAsset.squareURL) {
-            CGSize sz = _videoSize;
-            CGFloat shortEdge = (sz.width > 0 && sz.height > 0) ? MIN(sz.width, sz.height) : 0.0;
-            if (shortEdge >= 900.0) {
-                [self detachAllSurfaces];
-                [self pausePlaybackOnly];
-                return;
+        // Strictly play ONLY the tiny 144x144 local square proxy .mp4 for Mini Bar & Queue thumbnails
+        // (never spin up a full-res 1080p/720p decoder for tiny ~44pt thumbnails).
+        targetURL = [cache localProxy144URLForAsset:_currentAsset];
+        if (!targetURL) {
+            if (SGCanvasCacheEnabled()) {
+                [cache cacheFullAndProxyForAsset:_currentAsset forcePin:NO completion:nil];
+            } else {
+                [cache cacheProxy144OnlyForAsset:_currentAsset completion:nil];
             }
+            [self detachAllSurfaces];
+            [self pausePlaybackOnly];
+            return;
         }
     }
 
@@ -919,6 +1059,19 @@ static BOOL isSettingsScreenTopmost(void) {
         });
         return;
     }
+    if (context == kPlayerTimeControlCtx) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (object != self->_queuePlayer || !self->_isPlaying) return;
+            AVPlayerTimeControlStatus st = self->_queuePlayer.timeControlStatus;
+            if (st == AVPlayerTimeControlStatusPlaying) {
+                self->_recoveryAttempts = 0;
+            } else if (st == AVPlayerTimeControlStatusPaused && self->_playerItemReady) {
+                // Unexpected pause while visible & playing (e.g. interruption/route quirk): recover cleanly.
+                [self scheduleRecoveryWithReason:@"unexpected-pause" rebuild:NO];
+            }
+        });
+        return;
+    }
     if (context == kItemStatusCtx) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (object != self->_observedCurrentItem) return;
@@ -929,8 +1082,7 @@ static BOOL isSettingsScreenTopmost(void) {
                 [self publishTelemetryAndNotify];
             } else if (item.status == AVPlayerItemStatusFailed) {
                 SGLog(@"canvas: AVPlayerItem failed: %@", item.error.localizedDescription);
-                [self teardownDecoder];
-                [self publishTelemetryAndNotify];
+                [self scheduleRecoveryWithReason:@"item-failed" rebuild:YES];
             }
         });
         return;

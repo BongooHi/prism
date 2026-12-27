@@ -1,14 +1,13 @@
 // Animated Artwork / Canvas (Apple Music HLS motionDetailSquare & motionDetailTall + Direct Spotify Canvas).
 //
-// Thermal & memory architecture:
-//   - Single shared AVQueuePlayer + AVPlayerLooper process-wide (zero duplicate decoders).
-//   - Lightweight AVPlayerLayers attached only to the currently visible eligible surface (plus an
-//     optional companion mirror layer on Now Playing referencing the exact same AVQueuePlayer).
-//   - 720p / 2 Mbps cap for Now Playing & Blurred Canvas Lyrics, 360p / 600 kbps cap for thumbnail-only
-//     playback; audio disabled.
-//   - Pauses SGRFluidArtwork Metal shader automatically while full-bleed Canvas renders (Now Playing
-//     or Lyrics Blurred Canvas).
-//   - Off-main cover similarity check gates Spotify Canvas in Mini Bar & Queue thumbnails in Strict mode.
+// Thermal, Cache & Lock Screen architecture:
+//   - Dual-tier persistent disk cache (SGCanvasCache):
+//       1) Full-res local .mp4 (Now Playing & iOS 26+ Lock Screen MPMediaItemAnimatedArtwork ONLY).
+//       2) Tiny 144x144, 15 fps, ~100 KB muted square proxy .mp4 (Mini Bar & Queue ONLY).
+//   - Single shared AVQueuePlayer for Now Playing / Mini Bar / Active Queue / Blurred Lyrics,
+//     always playing local cached files first with automatic stall/route/error recovery.
+//   - Optional bounded 144x144 proxy animations for unplayed upcoming Queue rows.
+//   - Pauses SGRFluidArtwork Metal shader automatically while full-bleed Canvas renders.
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 
@@ -19,8 +18,12 @@
 #define SGKeyCanvasSourceOrder      @"spotifyglass.canvas.sourceOrder"      // NSArray<NSString *> of enabled keys
 #define SGKeyCanvasMiniBar          @"spotifyglass.canvas.miniBar"
 #define SGKeyCanvasQueue            @"spotifyglass.canvas.queue"
+#define SGKeyCanvasQueueUpcoming    @"spotifyglass.canvas.queueUpcoming"
 #define SGKeyCanvasThumbnailMode    @"spotifyglass.canvas.thumbnailMode"
 #define SGKeyCanvasLyricsBackground @"spotifyglass.canvas.lyricsBackground"
+#define SGKeyCanvasLockScreen       @"spotifyglass.canvas.lockScreen"
+#define SGKeyCanvasCacheEnabled     @"spotifyglass.canvas.cacheEnabled"
+#define SGKeyCanvasCacheLimitMB     @"spotifyglass.canvas.cacheLimitMB"
 
 extern NSString *const SGCanvasSourceKeyAppleMusic;
 extern NSString *const SGCanvasSourceKeySpotify;
@@ -57,6 +60,7 @@ typedef NS_ENUM(NSInteger, SGCanvasLyricsBackgroundMode) {
 
 extern NSNotificationName const SGCanvasDidUpdateNotification;
 extern NSNotificationName const SGCanvasSettingsDidChangeNotification;
+extern NSNotificationName const SGCanvasCacheDidUpdateNotification;
 
 @interface SGCanvasAsset : NSObject
 @property (nonatomic, copy) NSString *trackURI;
@@ -77,6 +81,10 @@ NSArray<NSString *> *SGCanvasEnabledSourceOrder(void);
 void SGCanvasSetSourceOrder(NSArray<NSString *> *enabledOrder);
 BOOL SGCanvasMiniBarEnabled(void);
 BOOL SGCanvasQueueEnabled(void);
+BOOL SGCanvasQueueUpcomingEnabled(void);
+BOOL SGCanvasLockScreenEnabled(void);
+BOOL SGCanvasCacheEnabled(void);
+NSInteger SGCanvasCacheLimitMB(void); // 0 = Unlimited
 SGCanvasThumbnailMode SGCanvasCurrentThumbnailMode(void);
 SGCanvasLyricsBackgroundMode SGCanvasCurrentLyricsBackgroundMode(void);
 NSString *SGCanvasSummary(void);
@@ -93,6 +101,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 + (instancetype)shared;
 
 @property (nonatomic, readonly) SGCanvasAsset *currentAsset;
+@property (nonatomic, readonly) UIImage *currentStaticCover;
 @property (nonatomic, readonly) BOOL isReadyToDisplay;
 @property (nonatomic, readonly) BOOL isPlaying;
 @property (nonatomic, readonly) BOOL isFullScreenNowPlayingActive;
@@ -115,9 +124,11 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 - (void)setPlayerTransitioning:(BOOL)transitioning;
 
 // Supplies the static cover art for the current track so Spotify Canvas can be verified off-main
-// for Mini Bar / Queue thumbnail eligibility in Strict mode.
+// for Mini Bar / Queue thumbnail eligibility in Strict mode and Lock Screen preview images.
 - (void)provideStaticCoverImage:(UIImage *)image forTrackURI:(NSString *)trackURI;
 
 - (BOOL)isRoleActiveAndReady:(SGCanvasSurfaceRole)role;
+- (BOOL)isCurrentAssetPinned;
+- (void)togglePinCurrentAssetWithCompletion:(void (^)(BOOL pinned))completion;
 - (void)settingsDidChange;
 @end

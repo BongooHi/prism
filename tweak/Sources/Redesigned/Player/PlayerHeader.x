@@ -762,6 +762,14 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
     }
 
     if (host.clipsToBounds) host.clipsToBounds = NO;
+    // Subtle legibility drop shadow so white title/artist/star/... remain crisp over bright
+    // colorful Canvas blurs without needing a heavy dark charcoal scrim.
+    if (host.layer.shadowOpacity < 0.01f) {
+        host.layer.shadowColor = UIColor.blackColor.CGColor;
+        host.layer.shadowOpacity = 0.28f;
+        host.layer.shadowRadius = 4.0f;
+        host.layer.shadowOffset = CGSizeMake(0, 1.0);
+    }
     moreBtn.layer.zPosition = 2;
     if (titleElement) {
         titleElement.layer.zPosition = 0;

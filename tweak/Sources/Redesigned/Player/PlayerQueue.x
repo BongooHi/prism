@@ -1,7 +1,10 @@
+#import <AVFoundation/AVFoundation.h>
 #import <objc/message.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/Canvas/Canvas.h"
+#import "Shared/Canvas/SGCanvasQueueProxy.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Player/PlayerState.h"
 #import "Player.h"
@@ -144,7 +147,28 @@ static BOOL isGenericContextName(NSString *name) {
 static NSString *formatFromContext(NSString *raw) {
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!trimmed.length) return nil;
-    if ([trimmed.lowercaseString hasPrefix:@"from "]) return trimmed;
+    NSString *lower = trimmed.lowercaseString;
+
+    // Autoplay / recommendation contexts: display clean Apple Music-style labels, never "from Playing recommended tracks".
+    if ([lower containsString:@"similar"]) return @"Similar songs";
+    if ([lower containsString:@"recommended"] ||
+        [lower containsString:@"autoplay"] ||
+        [lower containsString:@"auto-play"] ||
+        [lower containsString:@"smart shuffle"] ||
+        [lower containsString:@"radio"] ||
+        [lower containsString:@"based on"]) {
+        return @"Autoplay";
+    }
+
+    // Strip redundant Spotify leading prefixes ("Playing from ", "Playing ", "from ") before formatting.
+    if ([lower hasPrefix:@"playing from "]) {
+        trimmed = [[trimmed substringFromIndex:13] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    } else if ([lower hasPrefix:@"playing "]) {
+        trimmed = [[trimmed substringFromIndex:8] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    } else if ([lower hasPrefix:@"from "]) {
+        trimmed = [[trimmed substringFromIndex:5] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    }
+    if (!trimmed.length || isGenericContextName(trimmed)) return nil;
     return [@"from " stringByAppendingString:trimmed];
 }
 
@@ -153,27 +177,32 @@ static NSString *contextSubtitleForState(SPTPlayerState *state) {
     NSString *uri = SGURIString(state.contextURI);
 
     if ([uri containsString:@":collection"]) return @"from Liked Songs";
+    if ([uri containsString:@":station:"] || [uri containsString:@":radio:"] || [uri containsString:@"autoplay"]) {
+        return @"Autoplay";
+    }
 
     for (NSString *key in @[@"context_description", @"context_title", @"context_name"]) {
         NSString *val = meta[key];
         if ([val isKindOfClass:NSString.class] && !isGenericContextName(val)) {
-            return formatFromContext(val);
+            NSString *fmt = formatFromContext(val);
+            if (fmt.length) return fmt;
         }
     }
 
     // Read Spotify's real playlist/album/artist name directly from the hidden native header unit.
     NSString *headerCtx = SGRPlayerNativeContextTitle();
     if (headerCtx.length && !isGenericContextName(headerCtx)) {
-        return formatFromContext(headerCtx);
+        NSString *fmt = formatFromContext(headerCtx);
+        if (fmt.length) return fmt;
     }
 
     if ([uri containsString:@":album:"]) {
         NSString *album = meta[@"album_title"];
-        return album.length ? formatFromContext(album) : @"from Album";
+        return album.length ? (formatFromContext(album) ?: @"from Album") : @"from Album";
     }
     if ([uri containsString:@":artist:"]) {
         NSString *artist = state.track.artistName;
-        return artist.length ? formatFromContext(artist) : @"from Artist";
+        return artist.length ? (formatFromContext(artist) ?: @"from Artist") : @"from Artist";
     }
     if ([uri containsString:@":playlist:"]) return @"from Playlist";
     return @"Up next";
@@ -240,11 +269,13 @@ static NSArray<NSString *> *buildUniqueTrackKeys(NSArray<SPTPlayerTrack *> *trac
 
 @interface SGRQueueTrackCell : UITableViewCell
 @property (nonatomic, readonly) UIImageView *artView;
+@property (nonatomic, readonly) AVPlayerLayer *canvasLayer;
 @property (nonatomic, readonly) UILabel *titleLabel;
 @property (nonatomic, readonly) UILabel *artistLabel;
 @property (nonatomic, readonly) UILabel *durationLabel;
 @property (nonatomic, readonly) UIImageView *reorderHandle;
 @property (nonatomic, copy) NSString *representedKey;
+@property (nonatomic, copy) NSString *proxyCellID;
 @end
 
 @implementation SGRQueueTrackCell
@@ -262,6 +293,11 @@ static NSArray<NSString *> *buildUniqueTrackKeys(NSArray<SPTPlayerTrack *> *trac
     _artView.layer.cornerRadius = 7;
     _artView.layer.cornerCurve = kCACornerCurveContinuous;
     _artView.backgroundColor = [UIColor colorWithWhite:1 alpha:0.08];
+
+    _canvasLayer = [AVPlayerLayer layer];
+    _canvasLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    _canvasLayer.opacity = 0.0f;
+    [_artView.layer addSublayer:_canvasLayer];
 
     _titleLabel = [UILabel new];
     _titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
@@ -291,6 +327,10 @@ static NSArray<NSString *> *buildUniqueTrackKeys(NSArray<SPTPlayerTrack *> *trac
 
 - (void)prepareForReuse {
     [super prepareForReuse];
+    if (self.proxyCellID.length) {
+        [[SGCanvasQueueProxyManager shared] unbindCellID:self.proxyCellID];
+        self.proxyCellID = nil;
+    }
     self.representedKey = nil;
     self.alpha = 1.0;
     _artView.image = nil;
@@ -315,6 +355,7 @@ static NSArray<NSString *> *buildUniqueTrackKeys(NSArray<SPTPlayerTrack *> *trac
     CGFloat pad = 20;
     CGFloat artSide = 44;
     _artView.frame = CGRectMake(pad, round((b.size.height - artSide) / 2.0), artSide, artSide);
+    SGCanvasLayoutSquareLayer(_canvasLayer, _artView, 7.0);
 
     CGFloat rightEdge = b.size.width - pad;
     CGFloat handleW = self.editing ? 0.0 : 22.0;
@@ -856,6 +897,7 @@ static SGRQueueObserver *sg_queueObserver;
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    [[SGCanvasQueueProxyManager shared] setQueueVisible:NO];
     [_sleepTick invalidate];
     _sleepTick = nil;
     [_dragScrollLink invalidate];
@@ -864,7 +906,9 @@ static SGRQueueObserver *sg_queueObserver;
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window) {
+    BOOL visible = (self.window != nil);
+    [[SGCanvasQueueProxyManager shared] setQueueVisible:visible];
+    if (visible) {
         pullExpandedQueueFromPlayers();
         [self syncFromState:SGPlayerState()];
     }
@@ -1189,19 +1233,66 @@ static SGRQueueObserver *sg_queueObserver;
     cell.representedKey = cacheKey;
     cell.artView.image = nil;
 
+    NSString *cellID = [NSString stringWithFormat:@"%p_%ld", cell, (long)path.row];
+    cell.proxyCellID = cellID;
+
+    UIImage *initialCover = nil;
     if (cacheKey.length && url) {
         UIImage *cached = SGCacheReadObject(@"artwork-img", cacheKey);
         if ([cached isKindOfClass:UIImage.class]) {
             cell.artView.image = cached;
+            initialCover = cached;
         } else if (!SGAppIsBackgrounded()) {
             __weak SGRQueueTrackCell *weakCell = cell;
             SGCacheFetchArtwork(url, ^(UIImage *img) {
                 if (!img) return;
-                if ([weakCell.representedKey isEqualToString:cacheKey]) weakCell.artView.image = img;
+                if ([weakCell.representedKey isEqualToString:cacheKey]) {
+                    weakCell.artView.image = img;
+                    if (weakCell.proxyCellID.length) {
+                        [[SGCanvasQueueProxyManager shared] updateStaticCover:img forCellID:weakCell.proxyCellID];
+                    }
+                }
             });
         }
     }
+
+    if (SGCanvasQueueUpcomingEnabled() && self.window != nil) {
+        [[SGCanvasQueueProxyManager shared] bindTrack:track
+                                          staticCover:initialCover
+                                              toLayer:cell.canvasLayer
+                                            forCellID:cellID];
+    } else {
+        [[SGCanvasQueueProxyManager shared] unbindCellID:cellID];
+    }
     return cell;
+}
+
+- (void)tableView:(UITableView *)table didEndDisplayingCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    (void)table;
+    (void)path;
+    if ([cell isKindOfClass:SGRQueueTrackCell.class]) {
+        SGRQueueTrackCell *qc = (SGRQueueTrackCell *)cell;
+        if (qc.proxyCellID.length) {
+            [[SGCanvasQueueProxyManager shared] unbindCellID:qc.proxyCellID];
+        }
+    }
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    (void)scrollView;
+    [[SGCanvasQueueProxyManager shared] setQueueScrolling:YES];
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    (void)scrollView;
+    if (!decelerate) {
+        [[SGCanvasQueueProxyManager shared] setQueueScrolling:NO];
+    }
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    (void)scrollView;
+    [[SGCanvasQueueProxyManager shared] setQueueScrolling:NO];
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {

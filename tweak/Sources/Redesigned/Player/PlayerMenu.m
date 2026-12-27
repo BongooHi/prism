@@ -2,6 +2,7 @@
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/AudioEffects/AudioEffectsPage.h"
+#import "Shared/Canvas/Canvas.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Player.h"
 #import "PlayerQueue.h"
@@ -371,7 +372,25 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
                                                 options:UIMenuOptionsDisplayInline
                                                children:@[native]];
 
-        completion(@[quickRow, audioRoute, dsp, haptics, sleep, fallbackSection]);
+        // Optional Pin / Download Animated Artwork action when current track has a Canvas.
+        NSMutableArray<UIMenuElement *> *menuItems = [NSMutableArray arrayWithArray:@[quickRow, audioRoute, dsp, haptics, sleep]];
+        SGCanvasManager *cm = [SGCanvasManager shared];
+        if (SGCanvasEnabled() && cm.currentAsset) {
+            BOOL pinned = [cm isCurrentAssetPinned];
+            UIAction *pinArt = [UIAction actionWithTitle:(pinned ? @"Unpin Animated Artwork" : @"Pin Animated Artwork")
+                                                   image:[UIImage systemImageNamed:(pinned ? @"pin.slash.fill" : @"pin.fill")]
+                                              identifier:nil
+                                                 handler:^(__unused UIAction *a) {
+                SGPlayFeedback(SGFeedbackAdd);
+                [[SGCanvasManager shared] togglePinCurrentAssetWithCompletion:nil];
+            }];
+            pinArt.subtitle = pinned ? @"Saved permanently" : @"Save offline (exempt from cache limit)";
+            if (pinned) pinArt.state = UIMenuElementStateOn;
+            [menuItems addObject:pinArt];
+        }
+        [menuItems addObject:fallbackSection];
+
+        completion(menuItems);
     }];
 
     return [UIMenu menuWithChildren:@[provider]];

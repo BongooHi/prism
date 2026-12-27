@@ -33,16 +33,16 @@ static CGFloat colorRelativeLuminance(UIColor *color) {
 }
 
 static UIColor *deepControlBackdropTint(UIColor *raw) {
-    if (!raw) return [UIColor colorWithRed:0.08 green:0.09 blue:0.13 alpha:1.0];
+    if (!raw) return [UIColor colorWithRed:0.12 green:0.14 blue:0.20 alpha:1.0];
     CGFloat h = 0, s = 0, b = 0, a = 1;
     if ([raw getHue:&h saturation:&s brightness:&b alpha:&a]) {
-        // Keep rich, luminous artwork color behind the blur so 1:1 & dark-edged canvases
-        // NEVER collapse into a pitch-black void under the lower controls.
-        CGFloat richSat = MIN(0.78, MAX(0.28, s * 0.92));
-        CGFloat richBri = MIN(0.42, MAX(0.18, b * 0.62));
+        // Preserve rich, vibrant artwork hues behind the frosted blur so colorful canvases
+        // glow warmly all the way down instead of turning dark charcoal.
+        CGFloat richSat = MIN(0.90, MAX(0.38, s * 1.05));
+        CGFloat richBri = MIN(0.52, MAX(0.24, b * 0.78));
         return [UIColor colorWithHue:h saturation:richSat brightness:richBri alpha:1.0];
     }
-    return [UIColor colorWithRed:0.08 green:0.09 blue:0.13 alpha:1.0];
+    return [UIColor colorWithRed:0.12 green:0.14 blue:0.20 alpha:1.0];
 }
 
 // Fast 8x8 downsampled luminance estimate of the artwork's top and bottom halves so bright/white
@@ -164,7 +164,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _topScrim = [CAGradientLayer layer];
     [self.layer addSublayer:_topScrim];
 
-    // 4a. Progressive pre-feather blur (gentle ultra-thin feather starting tightly above the song title).
+    // 4a. Gentle saturation-preserving pre-feather blur starting tightly above the song title.
     _lowerBlurSoft = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
     _lowerBlurSoft.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _lowerBlurSoft.userInteractionEnabled = NO;
@@ -172,8 +172,8 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _lowerBlurSoftMask = [CAGradientLayer layer];
     _lowerBlurSoftMask.colors = @[
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.26].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.74].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.28].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.78].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
     ];
@@ -181,18 +181,18 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _lowerBlurSoft.layer.mask = _lowerBlurSoftMask;
     [self addSubview:_lowerBlurSoft];
 
-    // 4b. Heavy vibrant blur (UIBlurEffectStyleDark lets live artwork colors glow smoothly through
-    //     without SystemThickMaterialDark's opaque dark-grey slab).
-    _lowerBlurStrong = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+    // 4b. Secondary saturation-preserving frosted blur layer (UltraThinDark preserves vibrant
+    //     canvas hues cleanly without UIBlurEffectStyleDark's heavy charcoal/muddy wash).
+    _lowerBlurStrong = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
     _lowerBlurStrong.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _lowerBlurStrong.userInteractionEnabled = NO;
     _lowerBlurStrong.contentView.userInteractionEnabled = NO;
     _lowerBlurStrongMask = [CAGradientLayer layer];
     _lowerBlurStrongMask.colors = @[
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.18].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.64].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.94].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.22].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.70].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.95].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
     ];
     _lowerBlurStrongMask.locations = @[@0.00, @0.14, @0.32, @0.50, @0.66];
@@ -260,22 +260,22 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     // Combine dominant color luminance with sampled artwork bottom-half luminance (0 = dark, 1 = bright white).
     CGFloat botLuma = MAX(_colorLuma, _coverBottomLuma);
     CGFloat topLuma = MAX(_colorLuma * 0.85, _coverTopLuma);
-    // Normalized brightness boost in [0, 1] starting above dark threshold (0.18).
-    CGFloat boost = MIN(1.0, MAX(0.0, (botLuma - 0.18) / 0.56));
+    // Normalized brightness boost in [0, 1] starting ONLY on genuinely bright/white artwork (> 0.36).
+    CGFloat boost = MIN(1.0, MAX(0.0, (botLuma - 0.36) / 0.48));
 
-    // Balanced translucent contrast scrim: guarantees crisp white title/scrubber/button contrast
-    // over bright videos, while NEVER turning the lower controls zone into a pure-black slab.
-    CGFloat a1 = 0.06 + 0.12 * boost;  // gentle entry tightly above song title
-    CGFloat a2 = 0.18 + 0.18 * boost;  // song title, artist, star & ... row
-    CGFloat a3 = 0.26 + 0.20 * boost;  // scrubber + audio badge zone
-    CGFloat a4 = 0.32 + 0.20 * boost;  // transport controls zone
-    CGFloat a5 = 0.38 + 0.18 * boost;  // footer & bottom safe area (lush colored blur always visible)
+    // Gentle, luminance-adaptive translucent tint: lets vivid canvas hues glow cleanly through the
+    // frosted blur on colorful tracks, adding contrast ONLY where bright white frames need it.
+    CGFloat a1 = 0.02 + 0.08 * boost;  // whisper-light entry above title
+    CGFloat a2 = 0.06 + 0.16 * boost;  // song title, artist, star & ... row
+    CGFloat a3 = 0.10 + 0.18 * boost;  // scrubber + audio badge zone
+    CGFloat a4 = 0.14 + 0.18 * boost;  // transport controls zone
+    CGFloat a5 = 0.18 + 0.18 * boost;  // footer & bottom safe area (max ~0.36 on snow-white art)
 
-    // Hue-tinted dark shade (blended from the artwork's own color, never flat #000000).
+    // Hue-preserving deep tint (never muddy charcoal or flat black).
     CGFloat h = 0, s = 0, b = 0, al = 1;
-    UIColor *deepHue = [UIColor colorWithRed:0.04 green:0.04 blue:0.06 alpha:1.0];
+    UIColor *deepHue = [UIColor colorWithRed:0.05 green:0.06 blue:0.09 alpha:1.0];
     if ([tint getHue:&h saturation:&s brightness:&b alpha:&al]) {
-        deepHue = [UIColor colorWithHue:h saturation:MIN(0.60, s * 0.75) brightness:0.09 alpha:1.0];
+        deepHue = [UIColor colorWithHue:h saturation:MIN(0.75, MAX(0.25, s * 0.85)) brightness:0.16 alpha:1.0];
     }
 
     _lowerGradient.colors = @[

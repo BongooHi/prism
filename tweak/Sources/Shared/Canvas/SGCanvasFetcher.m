@@ -399,7 +399,7 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
               metadata:(NSDictionary *)meta
                    gen:(NSUInteger)gen
                deliver:(void (^)(SGCanvasAsset *asset))deliver {
-    if (gen != _generation) return;
+    if (gen != 0 && gen != _generation) return;
     if (idx >= order.count) {
         deliver(nil);
         return;
@@ -462,7 +462,7 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
 
         void (^deliver)(SGCanvasAsset *) = ^(SGCanvasAsset *asset) {
             dispatch_async(self->_queue, ^{
-                if (gen != self->_generation) return;
+                if (gen != 0 && gen != self->_generation) return;
                 dispatch_async(dispatch_get_main_queue(), ^{
                     completion(asset);
                 });
@@ -472,6 +472,44 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
         [self runSourceOrder:orderCopy index:0 trackURI:trackURI trackID:trackID
                        title:title artist:artist album:album durationSec:durationSec
                         isrc:isrc metadata:meta gen:gen deliver:deliver];
+    });
+}
+
+- (void)prefetchForTrack:(SPTPlayerTrack *)track
+             sourceOrder:(NSArray<NSString *> *)sourceOrder
+              completion:(void (^)(SGCanvasAsset *asset))completion {
+    if (!completion) return;
+    if (!track || !sourceOrder.count) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+        return;
+    }
+    NSString *trackURI = SGURIString(track.URI);
+    NSString *trackID = extractTrackID(trackURI);
+    if (!trackURI.length || !trackID.length) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+        return;
+    }
+
+    NSArray<NSString *> *orderCopy = [sourceOrder copy];
+    NSDictionary *meta = [track respondsToSelector:@selector(metadata)] && [track.metadata isKindOfClass:NSDictionary.class]
+        ? [track.metadata copy] : @{};
+    NSString *title = [track.trackTitle copy] ?: @"";
+    NSString *artist = [track.artistName copy] ?: @"";
+    NSString *album = [meta[@"album_title"] isKindOfClass:NSString.class] ? [meta[@"album_title"] copy] : @"";
+    NSInteger durationSec = ([meta[@"duration"] isKindOfClass:NSString.class] ? (NSInteger)([meta[@"duration"] doubleValue] / 1000.0) : 0);
+    NSString *isrc = normalizeISRC(meta[@"isrc"])
+                  ?: normalizeISRC(meta[@"external_id_isrc"])
+                  ?: normalizeISRC(SGLyricsISRCForTrack(trackID));
+
+    dispatch_async(_queue, ^{
+        void (^deliver)(SGCanvasAsset *) = ^(SGCanvasAsset *asset) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(asset);
+            });
+        };
+        [self runSourceOrder:orderCopy index:0 trackURI:trackURI trackID:trackID
+                       title:title artist:artist album:album durationSec:durationSec
+                        isrc:isrc metadata:meta gen:0 deliver:deliver];
     });
 }
 
@@ -524,7 +562,7 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
     task = [_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         [self untrackTask:task];
         dispatch_async(self->_queue, ^{
-            if (gen != self->_generation) return;
+            if (gen != 0 && gen != self->_generation) return;
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
             if (!error && status >= 200 && status < 300) {
                 SGCanvasAsset *asset = spotifyCanvasFromProtobuf(data, trackURI, trackID);
@@ -616,7 +654,7 @@ static SGCanvasAsset *spotifyCanvasFromProtobuf(NSData *body, NSString *trackURI
                   cacheKey:(NSString *)cacheKey
                        gen:(NSUInteger)gen
                 completion:(void (^)(SGCanvasAsset *asset))completion {
-    if (gen != _generation) return;
+    if (gen != 0 && gen != _generation) return;
     if (index >= albumIDs.count) {
         if (!triedUS && ![storefront isEqualToString:@"us"] && albumIDs.count > 0) {
             [self probeAppleAlbumIDs:albumIDs index:0 storefront:@"us" triedUS:YES
@@ -663,7 +701,7 @@ forHTTPHeaderField:@"User-Agent"];
     task = [_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         [self untrackTask:task];
         dispatch_async(self->_queue, ^{
-            if (gen != self->_generation) return;
+            if (gen != 0 && gen != self->_generation) return;
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
             SGCanvasAsset *asset = nil;
             if (!error && status >= 200 && status < 300 && data.length) {
@@ -721,7 +759,7 @@ forHTTPHeaderField:@"User-Agent"];
     task = [_session dataTaskWithURL:comps.URL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         [self untrackTask:task];
         dispatch_async(self->_queue, ^{
-            if (gen != self->_generation) return;
+            if (gen != 0 && gen != self->_generation) return;
             NSArray<NSString *> *cids = nil;
             if (!error && data.length) {
                 id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -784,7 +822,7 @@ forHTTPHeaderField:@"User-Agent"];
             dzTask = [_session dataTaskWithURL:dzURL completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
                 [self untrackTask:dzTask];
                 dispatch_async(self->_queue, ^{
-                    if (gen != self->_generation) return;
+                    if (gen != 0 && gen != self->_generation) return;
                     NSString *bestTitle = title;
                     NSString *bestArtist = artist;
                     NSString *bestAlbum = album;
