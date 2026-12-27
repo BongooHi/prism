@@ -413,7 +413,7 @@ static UIColor *hexColor(uint32_t hex, CGFloat alpha) {
             [UIView animateWithDuration:0.46
                                   delay:0.02
                  usingSpringWithDamping:0.88
-                  initialVelocity:0.2
+                  initialSpringVelocity:0.2
                                 options:UIViewAnimationOptionCurveEaseOut
                              animations:^{
                 self->_contentContainer.alpha = 1.0;
