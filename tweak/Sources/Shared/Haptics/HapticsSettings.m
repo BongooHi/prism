@@ -299,9 +299,33 @@ UIViewController *SGMusicHapticsSettingsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Music Haptics" intro:nil sections:sections footer:nil];
 }
 
+NSString *SGInterfaceHapticsSummary(void) {
+    if (!SGEnabled(SGKeyControlHaptics)) return @"Off";
+    NSInteger pct = lround(SGHapticsStrength(SGKeyControlStrength) * 100.0);
+    return [NSString stringWithFormat:@"On · %ld%%", (long)pct];
+}
+
+UIViewController *SGInterfaceHapticsSettingsPage(void) {
+    SGModRow *controls = SGSwitchRow(@"Interface Haptics", @"Subtle taps on playback, lyrics, queue, and tab buttons", SGKeyControlHaptics);
+    SGModRow *controlStrength = percentageSliderRow(@"Intensity", nil, SGKeyControlStrength,
+                                                    SGControlStrengthMin, SGControlStrengthMax, 100, ^{
+        SGPlayFeedback(SGFeedbackAdd);
+    });
+    controlStrength.visible = ^BOOL { return SGEnabled(SGKeyControlHaptics); };
+
+    return [[SGModPage alloc] initWithTitle:@"Interface Haptics"
+                                      intro:nil
+                                   sections:@[
+                                       SGNotedSection(@"Touch Feedback",
+                                                      @[SGWithSymbol(controls, @"hand.tap.fill"), controlStrength],
+                                                      @"Applies immediately across player controls, scrubbers, tabs, and sheets."),
+                                   ]
+                                     footer:nil];
+}
+
 NSArray<SGModSection *> *SGVibrationsSections(void) {
-    SGModRow *controls = SGSwitchRow(@"Controls", @"Subtle haptic taps on playback, lyrics, queue & tab buttons", SGKeyControlHaptics);
-    SGModRow *controlStrength = percentageSliderRow(@"Strength", nil, SGKeyControlStrength,
+    SGModRow *controls = SGSwitchRow(@"Interface Haptics", @"Subtle taps on playback, lyrics, queue, and tab buttons", SGKeyControlHaptics);
+    SGModRow *controlStrength = percentageSliderRow(@"Intensity", nil, SGKeyControlStrength,
                                                     SGControlStrengthMin, SGControlStrengthMax, 100, ^{
         // Felt as it is set: a tap at the new strength with each step.
         SGPlayFeedback(SGFeedbackAdd);
@@ -314,6 +338,6 @@ NSArray<SGModSection *> *SGVibrationsSections(void) {
     musicPage.value = ^NSString *{ return SGMusicHapticsSummary(); };
 
     return @[
-        SGSection(@"Vibrations", @[SGWithSymbol(controls, @"hand.tap"), controlStrength, musicPage]),
+        SGSection(@"Haptics", @[SGWithSymbol(controls, @"hand.tap.fill"), controlStrength, musicPage]),
     ];
 }

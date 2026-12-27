@@ -603,8 +603,8 @@ SGModSection *SGRFluidMotionSection(BOOL includeToggle) {
     NSMutableArray<SGModRow *> *rows = [NSMutableArray array];
 
     if (includeToggle) {
-        SGModRow *toggle = SGWithSymbol(SGSwitchRow(@"Moving background", @"Fluid Metal artwork field behind Now Playing & Lyrics", SGRKeyPlayerMotion), @"sparkles");
-        toggle.changed = ^(BOOL on) {
+        SGModRow *toggle = SGWithSymbol(SGSwitchRow(@"Fluid Background", @"Animated color field behind Now Playing and Lyrics", SGRKeyPlayerMotion), @"sparkles");
+        toggle.changed = ^(__unused BOOL on) {
             [NSNotificationCenter.defaultCenter postNotificationName:SGRFluidArtworkSettingsDidChangeNotification object:nil];
         };
         [rows addObject:toggle];
@@ -615,7 +615,7 @@ SGModSection *SGRFluidMotionSection(BOOL includeToggle) {
     pickerRow.customHeight = 152;
     [rows addObject:pickerRow];
 
-    SGModRow *fineTune = SGWithSymbol(SGActionRow(@"Fine-tune", nil, ^{
+    SGModRow *fineTune = SGWithSymbol(SGActionRow(@"Fine-Tune", nil, ^{
         UIViewController *top = SGTopController();
         SGRPresentFluidFineTuneSheet(top, ^{
             refreshModPagesIn(top);
@@ -628,5 +628,5 @@ SGModSection *SGRFluidMotionSection(BOOL includeToggle) {
     };
     [rows addObject:fineTune];
 
-    return SGNotedSection(@"Motion", rows, @"Automatically throttles frame rate in Low Power Mode or under thermal load.");
+    return SGNotedSection(@"Presets & Motion", rows, @"Automatically reduces frame rate in Low Power Mode or under thermal load.");
 }

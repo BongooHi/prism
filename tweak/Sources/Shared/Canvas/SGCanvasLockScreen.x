@@ -1,20 +1,23 @@
 // Native iOS 26+ Lock Screen Animated Artwork (MPMediaItemAnimatedArtwork):
 //   - Hooks MPNowPlayingInfoCenter -setNowPlayingInfo: cleanly alongside MusicHaptics ISRC injection.
-//   - Dynamically resolves MPNowPlayingInfoProperty1x1AnimatedArtwork / MPNowPlayingInfoProperty3x4AnimatedArtwork
-//     via dlsym(RTLD_DEFAULT, ...) and inspects supportedAnimatedArtworkKeys at runtime.
-//   - Injects MPMediaItemAnimatedArtwork immediately for the active Canvas asset (even while the local .mp4 is
-//     still downloading) using the exact Obj-C initializer signature:
-//       initWithArtworkID:previewImageRequestHandler:videoAssetFileURLRequestHandler:
-//   - Awaits in-flight local .mp4 download (up to 12s) inside videoAssetFileURLRequestHandler, returns a
-//     symlink-resolved faststart file:// .mp4 URL, supplies both 1x1 and 3x4 keys, and bumps artworkID (#vN)
-//     when a freshly cached .mp4 completes so iOS immediately re-requests it.
-//   - Publishes live LockScreen Art telemetry into SGTelemetry for Resource Monitor & Canvas Settings.
+//   - Retains & reuses the exact same MPMediaItemAnimatedArtwork instance per (cacheKey, version) across
+//     all of Spotify's frequent elapsed-time setNowPlayingInfo: ticks so iOS / mediaremoted never has
+//     an in-flight artwork request cancelled by mid-load deallocation.
+//   - Populates MPNowPlayingInfoPropertyExternalContentIdentifier (stable per track URI) alongside
+//     MPMediaItemPropertyArtwork and both 1x1 + 3x4 animated artwork keys.
+//   - Copies Obj-C completion-handler blocks cleanly ([block copy]) with exact ABI:
+//       (CGSize, void (^)(UIImage * _Nullable)) and (CGSize, void (^)(NSURL * _Nullable)).
+//   - Inspects returned local faststart .mp4 size & codec (H264/HEVC) and publishes crystal-clear
+//     telemetry (keys, inj, prev, vid, result + size + codec) to Resource Monitor.
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <os/lock.h>
 #import "Core/SGCore.h"
+#import "Shared/Player/PlayerState.h"
 #import "Canvas.h"
 #import "SGCanvasCache.h"
 
@@ -60,10 +63,42 @@ static NSSet<NSString *> *supportedAnimatedKeys(MPNowPlayingInfoCenter *center) 
     return nil;
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static void inspectLockScreenMP4(NSURL *fileURL, uint32_t *kbOut, int32_t *codecOut) {
+    uint32_t kb = 0;
+    int32_t codec = SGTelemetryLockScreenCodecUnknown;
+    if (fileURL.isFileURL) {
+        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:fileURL.path error:nil];
+        unsigned long long bytes = [attrs[NSFileSize] unsignedLongLongValue];
+        kb = (uint32_t)MAX(1ULL, (bytes + 512ULL) / 1024ULL);
+
+        AVURLAsset *av = [AVURLAsset URLAssetWithURL:fileURL options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @NO}];
+        AVAssetTrack *vt = [av tracksWithMediaType:AVMediaTypeVideo].firstObject;
+        if (vt && vt.formatDescriptions.count > 0) {
+            CMFormatDescriptionRef desc = (__bridge CMFormatDescriptionRef)vt.formatDescriptions.firstObject;
+            FourCharCode fcc = CMFormatDescriptionGetMediaSubType(desc);
+            if (fcc == kCMVideoCodecType_H264) {
+                codec = SGTelemetryLockScreenCodecH264;
+            } else if (fcc == kCMVideoCodecType_HEVC || fcc == 'hev1') {
+                codec = SGTelemetryLockScreenCodecHEVC;
+            } else {
+                codec = SGTelemetryLockScreenCodecOther;
+            }
+        }
+    }
+    if (kbOut) *kbOut = kb;
+    if (codecOut) *codecOut = codec;
+}
+#pragma clang diagnostic pop
+
 static os_unfair_lock sg_lsLock = OS_UNFAIR_LOCK_INIT;
 static NSDictionary<NSString *, id> *sg_lastSpotifyNPInfo;
 static NSString *sg_lastInjectedSignature;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_artworkVersionByKey;
+static NSString *sg_retainedSig;
+static id sg_retained1x1Artwork;
+static id sg_retained3x4Artwork;
 static BOOL sg_injectingLockScreen;
 
 static NSUInteger artworkVersionForKey(NSString *cacheKey, BOOL bump) {
@@ -92,15 +127,16 @@ static id makeAnimatedArtwork(NSString *artworkID,
     SGCanvasAsset *capturedAsset = asset;
     NSString *capturedID = [artworkID copy];
 
-    SGPreviewImageHandler previewBlock = ^(__unused CGSize size, SGPreviewImageCompletion completion) {
+    SGPreviewImageHandler previewBlock = [^(__unused CGSize size, SGPreviewImageCompletion completion) {
+        SGTelemetryLockScreenNotePreviewCall();
         if (!completion) return;
         UIImage *img = capturedPreview ?: [SGCanvasManager shared].currentStaticCover;
         completion(img);
-    };
+    } copy];
 
-    SGVideoURLHandler videoBlock = ^(__unused CGSize size, SGVideoURLCompletion completion) {
+    SGVideoURLHandler videoBlock = [^(__unused CGSize size, SGVideoURLCompletion completion) {
         if (!completion) return;
-        SGTelemetryLockScreenNoteHandler(SGTelemetryLockScreenWaiting);
+        SGTelemetryLockScreenNoteVideoCall(SGTelemetryLockScreenWaiting, 0, SGTelemetryLockScreenCodecUnknown);
         SGLog(@"lockscreen-art: iOS requested %@ (id=%@)", want1x1 ? @"1x1" : @"3x4", capturedID);
 
         [[SGCanvasCache shared] waitForLocalFullMP4ForAsset:capturedAsset
@@ -110,17 +146,22 @@ static id makeAnimatedArtwork(NSString *artworkID,
             NSURL *resolved = fileURL.URLByResolvingSymlinksInPath ?: fileURL;
             BOOL ok = resolved.isFileURL && [NSFileManager.defaultManager fileExistsAtPath:resolved.path];
             if (ok) {
-                SGTelemetryLockScreenNoteHandler(SGTelemetryLockScreenOK);
-                SGLog(@"lockscreen-art: returned %@ -> %@", want1x1 ? @"1x1" : @"3x4", resolved.path);
+                uint32_t kb = 0;
+                int32_t codec = SGTelemetryLockScreenCodecUnknown;
+                inspectLockScreenMP4(resolved, &kb, &codec);
+                SGTelemetryLockScreenNoteVideoCall(SGTelemetryLockScreenOK, kb, codec);
+                SGLog(@"lockscreen-art: returned %@ (%u KB, codec=%d) -> %@",
+                      want1x1 ? @"1x1" : @"3x4", (unsigned)kb, (int)codec, resolved.path);
                 completion(resolved);
             } else {
-                SGTelemetryLockScreenNoteHandler(errorReason.length ? SGTelemetryLockScreenError : SGTelemetryLockScreenNil);
+                SGTelemetryLockScreenNoteVideoCall(errorReason.length ? SGTelemetryLockScreenError : SGTelemetryLockScreenNil,
+                                                   0, SGTelemetryLockScreenCodecUnknown);
                 SGLog(@"lockscreen-art: unavailable for %@ (id=%@, reason=%@)",
                       want1x1 ? @"1x1" : @"3x4", capturedID, errorReason ?: @"nil");
                 completion(nil);
             }
         }];
-    };
+    } copy];
 
     id allocObj = [cls alloc];
     return ((id (*)(id, SEL, NSString *, SGPreviewImageHandler, SGVideoURLHandler))objc_msgSend)(
@@ -163,45 +204,72 @@ static NSDictionary<NSString *, id> *augmentNowPlayingInfo(MPNowPlayingInfoCente
     // Ensure full-res caching is started immediately so it is ready before or during the Lock Screen request.
     [cache cacheFullAndProxyForAsset:asset forcePin:NO completion:nil];
 
-    UIImage *preview = mgr.currentStaticCover;
-    if (!preview) {
-        MPMediaItemArtwork *mpArt = info[MPMediaItemPropertyArtwork];
-        if ([mpArt isKindOfClass:MPMediaItemArtwork.class]) {
-            preview = [mpArt imageWithSize:CGSizeMake(600, 600)];
-        }
-    }
-
     NSUInteger ver = artworkVersionForKey(cacheKey, NO);
-    NSMutableDictionary *mut = [info mutableCopy];
-    BOOL inj1x1 = NO;
-    BOOL inj3x4 = NO;
+    NSString *sig = [NSString stringWithFormat:@"%@#v%lu|%d|%d", cacheKey, (unsigned long)ver, allow1x1 ? 1 : 0, allow3x4 ? 1 : 0];
 
-    // Supply BOTH 1x1 (Apple Music 1:1 or center-cropped 540x540 MP4) and 3x4 (3:4 Apple Music or Spotify Canvas)
-    // alongside standard MPMediaItemPropertyArtwork.
-    if (allow1x1) {
-        NSString *artID = [NSString stringWithFormat:@"prism.1x1.%@#v%lu", cacheKey, (unsigned long)ver];
-        id anim = makeAnimatedArtwork(artID, preview, asset, YES);
-        if (anim) {
-            mut[k1x1] = anim;
-            inj1x1 = YES;
-        }
+    // Retain and reuse the exact same MPMediaItemAnimatedArtwork instances across all elapsed-time updates
+    // for the active track so MediaPlayer / mediaremoted never deallocates them mid-load!
+    id anim1x1 = nil;
+    id anim3x4 = nil;
+    os_unfair_lock_lock(&sg_lsLock);
+    if ([sg_retainedSig isEqualToString:sig]) {
+        anim1x1 = sg_retained1x1Artwork;
+        anim3x4 = sg_retained3x4Artwork;
     }
-    if (allow3x4 && (asset.tallURL != nil || asset.squareURL != nil)) {
-        NSString *artID = [NSString stringWithFormat:@"prism.3x4.%@#v%lu", cacheKey, (unsigned long)ver];
-        id anim = makeAnimatedArtwork(artID, preview, asset, NO);
-        if (anim) {
-            mut[k3x4] = anim;
-            inj3x4 = YES;
+    os_unfair_lock_unlock(&sg_lsLock);
+
+    if (!anim1x1 && !anim3x4) {
+        UIImage *preview = mgr.currentStaticCover;
+        if (!preview) {
+            MPMediaItemArtwork *mpArt = info[MPMediaItemPropertyArtwork];
+            if ([mpArt isKindOfClass:MPMediaItemArtwork.class]) {
+                preview = [mpArt imageWithSize:CGSizeMake(600, 600)];
+            }
         }
+        if (allow1x1) {
+            NSString *artID = [NSString stringWithFormat:@"prism.1x1.%@#v%lu", cacheKey, (unsigned long)ver];
+            anim1x1 = makeAnimatedArtwork(artID, preview, asset, YES);
+        }
+        if (allow3x4) {
+            NSString *artID = [NSString stringWithFormat:@"prism.3x4.%@#v%lu", cacheKey, (unsigned long)ver];
+            anim3x4 = makeAnimatedArtwork(artID, preview, asset, NO);
+        }
+        os_unfair_lock_lock(&sg_lsLock);
+        sg_retainedSig = [sig copy];
+        sg_retained1x1Artwork = anim1x1;
+        sg_retained3x4Artwork = anim3x4;
+        os_unfair_lock_unlock(&sg_lsLock);
     }
 
+    BOOL inj1x1 = (anim1x1 != nil);
+    BOOL inj3x4 = (anim3x4 != nil);
     SGTelemetryLockScreenSetInjected(inj1x1, inj3x4);
     if (!inj1x1 && !inj3x4) return info;
 
-    if (sigOut) {
-        *sigOut = [NSString stringWithFormat:@"%@|v%lu|%d|%d", cacheKey, (unsigned long)ver, inj1x1 ? 1 : 0, inj3x4 ? 1 : 0];
+    NSMutableDictionary *mut = [info mutableCopy];
+    if (inj1x1) mut[k1x1] = anim1x1;
+    if (inj3x4) mut[k3x4] = anim3x4;
+
+    // Always supply a stable MPNowPlayingInfoPropertyExternalContentIdentifier per track URI so iOS
+    // recognizes repeated elapsed-time updates as the same item instead of resetting Lock Screen artwork.
+    if (![mut[MPNowPlayingInfoPropertyExternalContentIdentifier] length]) {
+        NSString *extID = asset.trackURI.length ? asset.trackURI : SGURIString(SGPlayerState().track.URI);
+        if (extID.length) {
+            mut[MPNowPlayingInfoPropertyExternalContentIdentifier] = extID;
+        }
     }
+
+    if (sigOut) *sigOut = sig;
     return [mut copy];
+}
+
+static void clearRetainedArtworks(void) {
+    os_unfair_lock_lock(&sg_lsLock);
+    sg_retainedSig = nil;
+    sg_retained1x1Artwork = nil;
+    sg_retained3x4Artwork = nil;
+    sg_lastInjectedSignature = nil;
+    os_unfair_lock_unlock(&sg_lsLock);
 }
 
 static void repushLockScreenAnimatedArtworkIfNeeded(BOOL force) {
@@ -229,13 +297,11 @@ static void repushLockScreenAnimatedArtworkIfNeeded(BOOL force) {
     NSString *k3x4 = key3x4AnimatedArtwork();
     if (!SGCanvasLockScreenEnabled()) {
         SGTelemetryLockScreenSetInjected(NO, NO);
+        clearRetainedArtworks();
         if ((k1x1.length && base[k1x1]) || (k3x4.length && base[k3x4])) {
             NSMutableDictionary *stripped = [base mutableCopy];
             if (k1x1.length) [stripped removeObjectForKey:k1x1];
             if (k3x4.length) [stripped removeObjectForKey:k3x4];
-            os_unfair_lock_lock(&sg_lsLock);
-            sg_lastInjectedSignature = nil;
-            os_unfair_lock_unlock(&sg_lsLock);
             sg_injectingLockScreen = YES;
             center.nowPlayingInfo = [stripped copy];
             sg_injectingLockScreen = NO;
@@ -302,7 +368,7 @@ static void repushLockScreenAnimatedArtworkIfNeeded(BOOL force) {
         SGCanvasAsset *cur = [SGCanvasManager shared].currentAsset;
         NSString *curKey = cur ? [[SGCanvasCache shared] cacheKeyForAsset:cur] : nil;
         if (curKey.length && (!updatedKey.length || [updatedKey isEqualToString:curKey])) {
-            // Bump artworkID version (#v2, #v3...) so iOS immediately re-requests the newly cached local .mp4!
+            // Bump artworkID version (#v2, #v3...) and re-push so iOS immediately re-requests the newly cached .mp4!
             artworkVersionForKey(curKey, YES);
             repushLockScreenAnimatedArtworkIfNeeded(YES);
         }
@@ -311,6 +377,7 @@ static void repushLockScreenAnimatedArtworkIfNeeded(BOOL force) {
         repushLockScreenAnimatedArtworkIfNeeded(NO);
     }];
     [nc addObserverForName:SGCanvasSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        clearRetainedArtworks();
         repushLockScreenAnimatedArtworkIfNeeded(YES);
     }];
 }

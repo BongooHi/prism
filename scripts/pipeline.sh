@@ -136,6 +136,11 @@ if [ -d "$ROOT/design/icons" ]; then
   "$ROOT/scripts/inject-icons.py" "$OUT" "$APP_DIR" "$ROOT/design/icons"
 fi
 
+if [ -d "$ROOT/design/fonts" ]; then
+  echo "==> bundling Prism built-in fonts (Nunito OFL)"
+  "$ROOT/scripts/inject-fonts.py" "$OUT" "$APP_DIR" "$ROOT/design/fonts"
+fi
+
 echo "==> loading the App Group shim in the home screen widget"
 WIDGET_BIN="${APP_DIR}PlugIns/WidgetExtension.appex/WidgetExtension"
 if unzip -l "$OUT" "$WIDGET_BIN" >/dev/null 2>&1; then

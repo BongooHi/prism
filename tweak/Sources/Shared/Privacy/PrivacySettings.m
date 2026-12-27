@@ -32,20 +32,19 @@ static SGModSection *countersSection(void) {
     [counts addObject:SGStatRow(@"Total", ^NSString *{
         return @(SGBlockedCount(nil)).stringValue;
     })];
-    [counts addObject:SGActionRow(@"Reset the telemetry counters", nil, ^{ SGResetBlocked(); })];
-    return SGSection(@"Telemetry blocked so far", counts);
+    [counts addObject:SGActionRow(@"Reset Counters", nil, ^{ SGResetBlocked(); })];
+    return SGSection(@"Blocked Requests", counts);
 }
 
-// The switches first and what they have stopped last, so the counters bury no setting.
 UIViewController *SGPrivacySettingsPage(void) {
-    return [[SGModPage alloc] initWithTitle:@"Privacy & clutter" intro:SGRestartNote sections:@[
+    return [[SGModPage alloc] initWithTitle:@"Privacy & Clutter" intro:SGRestartNote sections:@[
         SGSection(@"Privacy", @[
-            SGWithSymbol(SGSwitchRow(@"Block telemetry", @"Spotify's own events still go out, since Recents is built from them", SGKeyBlockTelemetry), @"antenna.radiowaves.left.and.right.slash"),
+            SGWithSymbol(SGSwitchRow(@"Block Analytics", @"Preserves playback history and Recents", SGKeyBlockTelemetry), @"antenna.radiowaves.left.and.right.slash"),
         ]),
-        SGSection(@"Clutter", @[
-            SGWithSymbol(SGOptionRow(@"Hide the video carousel in Search", nil, SGKeyHideSearchVideos), @"play.rectangle.on.rectangle"),
-            SGWithSymbol(SGOptionRow(@"Hide social proof in Search", nil, SGKeyHideSocialProof), @"person.2"),
-            SGWithSymbol(SGPageRow(@"Tips", ^UIViewController *{ return tipsPage(); }), @"lightbulb"),
+        SGSection(@"Interface Cleanup", @[
+            SGWithSymbol(SGOptionRow(@"Hide Search Video Carousel", nil, SGKeyHideSearchVideos), @"play.rectangle.on.rectangle"),
+            SGWithSymbol(SGOptionRow(@"Hide Social Proof in Search", nil, SGKeyHideSocialProof), @"person.2"),
+            SGWithSymbol(SGPageRow(@"In-App Tips & Prompts", ^UIViewController *{ return tipsPage(); }), @"lightbulb"),
         ]),
         countersSection(),
     ] footer:nil];

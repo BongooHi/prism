@@ -318,7 +318,7 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     _masterSwitch = [UISwitch new];
     [_masterSwitch addTarget:self action:@selector(toggleMaster:) forControlEvents:UIControlEventValueChanged];
     [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Live Resource Monitor"
-                                                                        subtitle:@"True CPU delta %, phys_footprint RAM, °C / thermal pressure, FPS & subsystems (1 Hz here, 1.75s mini PiP). Zero overhead when OFF."
+                                                                        subtitle:@"Monitor CPU, memory, thermal level, and frame rate. Zero overhead when off."
                                                                           toggle:_masterSwitch]];
 
     UIView *sep = [UIView new];
@@ -329,8 +329,8 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
 
     _pipSwitch = [UISwitch new];
     [_pipSwitch addTarget:self action:@selector(togglePiP:) forControlEvents:UIControlEventValueChanged];
-    [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Floating PiP Overlay"
-                                                                        subtitle:@"Draggable corner-snapping mini pill / breakdown card on top of Spotify. Tap to expand/collapse, long-press to hide."
+    [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Floating Overlay"
+                                                                        subtitle:@"Draggable corner-snapping pill over Spotify. Tap to expand, hold to hide."
                                                                           toggle:_pipSwitch]];
 
     UIView *sep2 = [UIView new];
@@ -341,8 +341,8 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
 
     _normCPUSwitch = [UISwitch new];
     [_normCPUSwitch addTarget:self action:@selector(toggleNormCPU:) forControlEvents:UIControlEventValueChanged];
-    [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Normalize CPU % (0-100% Chip)"
-                                                                        subtitle:@"ON shows % of total multi-core capacity (0-100%). OFF shows per-core sum (0-600%)."
+    [controlsStack addArrangedSubview:[[SGResourceSwitchRow alloc] initWithTitle:@"Total Chip CPU Scale"
+                                                                        subtitle:@"Show 0–100% of full chip capacity instead of per-core sum."
                                                                           toggle:_normCPUSwitch]];
 
     _pipStyleButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -363,16 +363,16 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     _idleBanner.textColor = [UIColor colorWithWhite:0.64 alpha:1.0];
     _idleBanner.textAlignment = NSTextAlignmentCenter;
     _idleBanner.numberOfLines = 0;
-    _idleBanner.text = @"Resource Monitor is OFF.\nZero sampling timers, Mach hooks, FPS display links, or floating overlays are active.";
+    _idleBanner.text = @"Resource Monitor is off.\nNo sampling timers or floating overlays are running.";
     [_stack addArrangedSubview:_idleBanner];
 
     // 2. System Overview Card
     _overviewCard = makeCard();
-    UILabel *ovHdr = makeSectionHeader(@"System Overview (1 Hz)");
+    UILabel *ovHdr = makeSectionHeader(@"System Overview");
     UIView *t1 = makeTile(@"App CPU", &_cpuVal);
-    UIView *t2 = makeTile(@"RAM (phys_footprint)", &_ramVal);
+    UIView *t2 = makeTile(@"Memory", &_ramVal);
     UIView *t3 = makeTile(@"Thermal", &_thermalVal);
-    UIView *t4 = makeTile(@"Live FPS", &_fpsVal);
+    UIView *t4 = makeTile(@"Frame Rate", &_fpsVal);
 
     UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[t1, t2]];
     row1.translatesAutoresizingMaskIntoConstraints = NO;

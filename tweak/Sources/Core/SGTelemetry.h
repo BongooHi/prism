@@ -25,6 +25,13 @@ typedef NS_ENUM(NSInteger, SGTelemetryLockScreenStatus) {
     SGTelemetryLockScreenError = 4,
 };
 
+typedef NS_ENUM(NSInteger, SGTelemetryLockScreenCodec) {
+    SGTelemetryLockScreenCodecUnknown = 0,
+    SGTelemetryLockScreenCodecH264 = 1,
+    SGTelemetryLockScreenCodecHEVC = 2,
+    SGTelemetryLockScreenCodecOther = 3,
+};
+
 typedef struct {
     // SGRFluidArtwork (Metal shader)
     int32_t fluidActiveViews;
@@ -62,7 +69,10 @@ typedef struct {
     BOOL lockScreenSupported3x4;
     BOOL lockScreenInjected1x1;
     BOOL lockScreenInjected3x4;
-    uint32_t lockScreenHandlerCalls;
+    uint32_t lockScreenPreviewCalls;
+    uint32_t lockScreenVideoCalls;
+    uint32_t lockScreenResultKB;
+    int32_t lockScreenCodec;
     int32_t lockScreenStatus;
 } SGSubsystemTelemetry;
 
@@ -105,7 +115,8 @@ void SGTelemetryLyricsSQLiteOp(void);
 // Lock Screen MPMediaItemAnimatedArtwork probes
 void SGTelemetryLockScreenSetSupported(BOOL apiPresent, BOOL sup1x1, BOOL sup3x4);
 void SGTelemetryLockScreenSetInjected(BOOL inj1x1, BOOL inj3x4);
-void SGTelemetryLockScreenNoteHandler(int32_t status);
+void SGTelemetryLockScreenNotePreviewCall(void);
+void SGTelemetryLockScreenNoteVideoCall(int32_t status, uint32_t fileKB, int32_t codecKind);
 NSString *SGTelemetryLockScreenSummary(SGSubsystemTelemetry snap);
 
 // Atomic snapshot read by Resource Monitor (~1 Hz, only when enabled).

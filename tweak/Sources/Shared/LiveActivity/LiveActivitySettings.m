@@ -4,13 +4,13 @@
 #import "LiveActivity.h"
 
 static NSArray<NSString *> *viewNames(void) {
-    return @[@"Lyrics", @"Queue", @"Control menu"];
+    return @[@"Lyrics", @"Queue", @"Controls"];
 }
 
 UIViewController *SGLiveActivitySettingsPage(void) {
-    SGModRow *on = SGOptionRow(@"Live Activity", nil, SGKeyLiveActivity);
+    SGModRow *on = SGWithSymbol(SGOptionRow(@"Live Activity", @"Display live playback details in Dynamic Island and Lock Screen", SGKeyLiveActivity), @"platter.filled.top.iphone");
     on.changed = ^(BOOL value) { SGSetLiveActivityEnabled(value); };
-    SGModRow *view = SGChoiceRow(@"Shows", nil, SGKeyLiveActivityView, viewNames(), SGLiveActivityLyrics);
+    SGModRow *view = SGWithSymbol(SGChoiceRow(@"Display Mode", nil, SGKeyLiveActivityView, viewNames(), SGLiveActivityLyrics), @"rectangle.3.group");
     return [[SGModPage alloc] initWithTitle:@"Live Activity" intro:nil sections:@[
         SGSection(nil, @[on, view]),
     ] footer:nil];

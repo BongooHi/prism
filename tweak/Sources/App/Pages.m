@@ -5,47 +5,55 @@
 #import "Pages.h"
 #import "Shared/ArtistBlock/ArtistBlock.h"
 #import "Shared/ArtistHeaders/ArtistHeaders.h"
+#import "Shared/AudioEffects/AudioEffectsPage.h"
 #import "Shared/Canvas/Canvas.h"
+#import "Shared/Flags/Flags.h"
 #import "Shared/Gestures/Gestures.h"
+#import "Shared/Haptics/Haptics.h"
+#import "Shared/LiveActivity/LiveActivity.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsMeanings/Meanings.h"
+#import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Player/PlayerSettings.h"
+#import "Shared/Power/Power.h"
+#import "Shared/Privacy/Privacy.h"
+#import "Shared/Typography/Typography.h"
 #import "Native/Appearance/Appearance.h"
+#import "Native/Home/Home.h"
 #import "Native/Navbar/Navbar.h"
 #import "Native/NowPlayingBar/NowPlayingBar.h"
 #import "Native/Player/NowPlaying.h"
-#import "Shared/Haptics/Haptics.h"
-#import "Shared/LiveActivity/LiveActivity.h"
-#import "Shared/Typography/Typography.h"
+#import "Redesigned/Home/Home.h"
+#import "Redesigned/Kit/SGRAccent.h"
+#import "Redesigned/Kit/SGRFluidArtwork.h"
 #import "Redesigned/Lyrics/LyricsText.h"
 #import "Redesigned/Navbar/Navbar.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Redesigned/Player/PlayerLayout.h"
-#import "Redesigned/Kit/SGRAccent.h"
 
-NSString *const SGRedesignedUIInfo = @"Prism's Liquid Glass interface, inspired by Apple Music. Turning this off reverts to stock/legacy Spotify UI without wiping your saved settings.\n\nThe legacy look keeps Spotify's own screens while letting you customize them.";
+NSString *const SGRedesignedUIInfo =
+    @"Prism's Liquid Glass interface, designed around translucent materials, full-bleed artwork, and Apple Music-inspired layouts.\n\n"
+     "Turning this off restores Spotify's standard interface without resetting your saved preferences.";
 
 void SGSetRedesignedUI(BOOL on) {
     SGSetEnabled(SGKeyRedesign, on);
 }
 
-// The whole look changes hands at launch, so the switch asks for the restart straight away rather than
-// leaving Spotify half in the old look.
 static void offerRestart(BOOL on) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart Spotify"
-        message:on ? @"The redesign takes over when Spotify starts again. Spotify closes now; open it again to see it." : @"Spotify's own look comes back when Spotify starts again. Spotify closes now; open it again to see it."
+        message:on ? @"Liquid Glass Interface will take effect the next time Spotify opens." : @"Spotify's standard interface will be restored the next time Spotify opens."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Restart now" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGRestartSpotify(); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        SGRestartSpotify();
+    }]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
-// Below iOS 26 the row is not a switch: Liquid Glass is the redesign, and the system draws it from
-// that version on, so the row reads out what is missing and the card carries the native look's rows alone.
 static SGModRow *unavailableRow(void) {
-    SGModRow *row = SGStatActionRow(@"Redesigned UI", nil, ^NSString *{ return @"Needs iOS 26"; }, ^{
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Redesigned UI"
-            message:[NSString stringWithFormat:@"The redesign is built on Liquid Glass, which iOS 26 draws and no earlier version can. This phone runs iOS %@, so the mod gives you its legacy look instead: Spotify's own screens with everything else the mod adds on them.", UIDevice.currentDevice.systemVersion]
+    SGModRow *row = SGStatActionRow(@"Liquid Glass Interface", nil, ^NSString *{ return @"Requires iOS 26"; }, ^{
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Requires iOS 26"
+            message:[NSString stringWithFormat:@"Liquid Glass Interface requires iOS 26 or later. This device is running iOS %@, so Prism uses Spotify's standard layout with all compatible enhancements enabled.", UIDevice.currentDevice.systemVersion]
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         [SGTopController() presentViewController:alert animated:YES completion:nil];
@@ -53,106 +61,234 @@ static SGModRow *unavailableRow(void) {
     return SGWithSymbol(row, @"sparkles");
 }
 
-static SGModRow *appFontRow(void) {
-    SGModRow *row = SGWithSymbol(SGPageRow(@"App Font", ^UIViewController *{ return SGTypographySettingsPage(); }), @"textformat");
+static SGModRow *typographyRow(void) {
+    SGModRow *row = SGWithSymbol(SGPageRow(@"Typography", ^UIViewController *{ return SGTypographySettingsPage(); }), @"textformat");
     row.value = ^NSString *{ return SGAppFontCurrentDisplayName(); };
     return row;
 }
 
-SGModSection *SGAppearanceSection(void) {
-    if (!SGRedesignAvailable()) {
-        NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObject:unavailableRow()];
-        [rows addObjectsFromArray:SGNativeAppearanceRows()];
-        [rows addObject:appFontRow()];
-        [rows addObject:SGAppIconRow()];
-        return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify. App Icon applies immediately.");
+static NSString *lyricsSourcesSummary(void) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *key in SGLyricsOrder()) {
+        NSString *name = SGLyricsProviderFor(key).name;
+        if (name.length) [names addObject:name];
     }
-    SGModRow *redesign = SGOptionRow(@"Redesigned UI", nil, SGKeyRedesign);
-    redesign.glows = YES;
-    redesign.info = SGRedesignedUIInfo;
-    redesign.changed = ^(BOOL on) {
-        SGSetRedesignedUI(on);
-        offerRestart(on);
-    };
-    NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObject:SGWithSymbol(redesign, @"paintbrush.fill")];
-    [rows addObjectsFromArray:SGRedesignedUIStored() ? SGRAppearanceRows() : SGNativeAppearanceRows()];
-    if (SGRedesignedUIStored()) {
-        [rows addObject:SGWithSymbol(SGSwitchRow(@"Apple Music style", nil, SGRKeyAppleMusicStyle), @"dock.rectangle")];
+    if (names.count == 0) return @"None";
+    if (names.count == 1) return names.firstObject;
+    return [NSString stringWithFormat:@"%@ +%lu", names.firstObject, (unsigned long)(names.count - 1)];
+}
 
-        SGModRow *layout = SGWithSymbol(SGPageRow(@"Artwork & Album CD", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");
-        layout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
-        [rows addObject:layout];
+#pragma mark - Composed Subpages
+
+static UIViewController *fluidBackgroundPage(void) {
+    return [[SGModPage alloc] initWithTitle:@"Fluid Background"
+                                      intro:nil
+                                   sections:@[SGRFluidMotionSection(YES)]
+                                     footer:@"Live animated color field behind Now Playing and Lyrics. Automatically lowers frame rate in Low Power Mode or under thermal load."];
+}
+
+static UIViewController *lyricsExperiencePage(void) {
+    BOOL redesigned = SGRedesignedUIStored();
+    NSMutableArray<SGModSection *> *sections = [NSMutableArray array];
+
+    NSMutableArray<SGModRow *> *generalRows = [NSMutableArray arrayWithObjects:
+        SGWithSymbol(SGSwitchRow(@"Lyrics for Every Track", @"Fetch lyrics even when Spotify provides none", SGKeyLyricsAllTracks), @"music.note"),
+        nil];
+    if (redesigned) {
+        [generalRows addObject:SGWithSymbol(SGSwitchRow(@"Show Source Credit", @"Display lyrics provider attribution at the bottom", SGKeyLyricsCredit), @"text.badge.checkmark")];
+    } else {
+        [generalRows addObject:SGWithSymbol(SGGlassLyricsRow(), @"sparkles")];
     }
-    SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
-    artistHeaders.value = ^NSString *{
-        NSUInteger custom = SGCustomArtistHeaderCount();
-        return custom > 0 ? [NSString stringWithFormat:@"%lu custom", (unsigned long)custom] : nil;
-    };
-    [rows addObject:artistHeaders];
-    [rows addObject:appFontRow()];
-    [rows addObject:SGAppIconRow()];
-    return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify. App Icon and Artwork Layout preview apply immediately.");
+    [generalRows addObject:SGWithSymbol(SGLockScreenLyricsRow(), @"lock.display")];
+    [sections addObject:SGSection(@"General", generalRows)];
+
+    if (redesigned) {
+        [sections addObject:SGLyricsChoreographySection()];
+        [sections addObject:SGLyricsCustomizationSection()];
+        [sections addObject:SGNotedSection(@"Line Meanings", @[
+            SGWithSymbol(SGLyricsMeaningsRow(), @"text.book.closed.fill"),
+            SGWithSymbol(SGLyricsGeniusTokenRow(), @"key.fill"),
+            SGLyricsMeaningsStatusRow(),
+        ], @"Touch and hold an underlined lyric line to read annotations. An optional Genius API token queries Genius directly.")];
+    }
+
+    return [[SGModPage alloc] initWithTitle:@"Lyrics Experience" intro:nil sections:sections footer:nil];
+}
+
+static UIViewController *lyricsTranslationPage(void) {
+    NSMutableArray<SGModSection *> *sections = [NSMutableArray array];
+    if (SGRedesignedUIStored()) {
+        [sections addObject:SGNotedSection(@"Display", @[
+            SGWithSymbol(SGRLyricsTextSizesRow(), @"textformat.size"),
+            SGWithSymbol(SGLyricsTranslationLanguageRow(), @"character.book.closed.fill"),
+        ], @"Control the order of lyrics, pronunciation, and translations when provided by a source.")];
+        [sections addObject:SGNotedSection(@"AI Translation", @[
+            SGLyricsTargetLanguageRow(),
+            SGLyricsGeminiAPIKeyRow(),
+        ], @"Optional Gemini-powered line translations cached locally per track.")];
+    } else {
+        [sections addObject:SGNotedSection(@"Language", @[
+            SGWithSymbol(SGLyricsTranslationLanguageRow(), @"character.book.closed.fill"),
+        ], @"Translation and romanization overlays are available when Liquid Glass Interface is enabled.")];
+    }
+    return [[SGModPage alloc] initWithTitle:@"Translation & Romanization" intro:nil sections:sections footer:nil];
+}
+
+static UIViewController *labsAndFlagsPage(void) {
+    return [[SGModPage alloc] initWithTitle:@"Labs & Feature Flags"
+                                      intro:SGRestartNote
+                                   sections:@[
+                                       SGNotedSection(@"Experimental", @[
+                                           SGWithSymbol(SGPageRow(@"Labs", ^UIViewController *{ return SGLabsPage(); }), @"testtube.2"),
+                                           SGWithSymbol(SGPageRow(@"All Feature Flags", ^UIViewController *{ return SGAllFlagsPage(); }), @"flag.fill"),
+                                       ], @"Override Spotify's internal remote-configuration switches. Changes require restarting Spotify."),
+                                   ]
+                                     footer:nil];
+}
+
+UIViewController *SGPlayerSettingsPage(void) {
+    BOOL native = !SGRedesignedUIStored();
+    NSMutableArray<SGModSection *> *sections = [NSMutableArray array];
+
+    if (native) {
+        [sections addObject:SGSection(@"Player & Queue", @[
+            SGWithSymbol(SGPageRow(@"Now Playing Bar", ^UIViewController *{ return SGNowPlayingBarSettingsPage(); }), @"play.fill"),
+            SGWithSymbol(SGPageRow(@"Queue & Devices", ^UIViewController *{ return SGQueueSettingsPage(); }), @"music.note.list"),
+            SGWithSymbol(SGPageRow(@"Gestures", ^UIViewController *{ return SGGesturesSettingsPage(); }), @"hand.tap.fill"),
+            SGWithSymbol(SGPageRow(@"Lock Screen Widget", ^UIViewController *{ return SGLockScreenWidgetPage(); }), @"lock.fill"),
+        ])];
+        [sections addObjectsFromArray:SGNativePlayerScreenSections()];
+    } else {
+        SGModRow *artLayout = SGWithSymbol(SGPageRow(@"Artwork & Album Disc", ^UIViewController *{ return SGRArtworkLayoutSettingsPage(); }), @"opticaldisc.fill");
+        artLayout.value = ^NSString *{ return SGRArtworkLayoutSummary(); };
+
+        [sections addObject:SGSection(@"Layout & Controls", @[
+            artLayout,
+            SGWithSymbol(SGPageRow(@"Controls & Header Buttons", ^UIViewController *{ return SGRNowPlayingBarSettingsPage(); }), @"slider.horizontal.3"),
+            SGWithSymbol(SGPageRow(@"Gestures", ^UIViewController *{ return SGGesturesSettingsPage(); }), @"hand.tap.fill"),
+            SGWithSymbol(SGPageRow(@"Lock Screen Widget", ^UIViewController *{ return SGLockScreenWidgetPage(); }), @"lock.fill"),
+        ])];
+    }
+
+    return [[SGModPage alloc] initWithTitle:@"Player Layout & Controls" intro:nil sections:sections footer:nil];
 }
 
 UIViewController *SGNavbarPage(void) {
     return SGRedesignedUIStored() ? SGRNavbarSettingsPage() : SGNavbarSettingsPage();
 }
 
-// Pronunciation, translation, word sweeping and line meanings exist only in the redesign's lyrics view.
-static UIViewController *lyricsPage(void) {
-    BOOL redesigned = SGRedesignedUIStored();
-    NSMutableArray<SGModRow *> *more = [NSMutableArray arrayWithObject:SGLockScreenLyricsRow()];
-    if (!redesigned) [more insertObject:SGGlassLyricsRow() atIndex:0];
-    NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObject:SGLyricsSourcesSection(redesigned)];
-    if (redesigned) {
-        [sections addObject:SGLyricsChoreographySection()];
-        [sections addObject:SGLyricsCustomizationSection()];
-        [sections addObject:SGSection(@"Display", @[
-            SGCanvasLyricsBackgroundRow(),
-            SGRLyricsTextSizesRow(),
-            SGLyricsTranslationLanguageRow(),
-            SGLyricsTargetLanguageRow(),
-            SGLyricsGeminiAPIKeyRow(),
-        ])];
-        [sections addObject:SGNotedSection(@"Line meanings", @[
-            SGLyricsMeaningsRow(),
-            SGLyricsGeniusTokenRow(),
-            SGLyricsMeaningsStatusRow(),
-        ], @"Hold an underlined line to view. Optional Genius API token uses the official api.genius.com endpoint directly.")];
+#pragma mark - Root Sections (1. Appearance, 2. Now Playing, 3. Lyrics, 4. Audio & Haptics, 5. General)
+
+SGModSection *SGAppearanceSection(void) {
+    NSMutableArray<SGModRow *> *rows = [NSMutableArray array];
+    [rows addObject:SGAppIconRow()];
+    [rows addObject:typographyRow()];
+
+    if (!SGRedesignAvailable()) {
+        [rows addObject:unavailableRow()];
+        [rows addObjectsFromArray:SGNativeAppearanceRows()];
+        return SGNotedSection(@"Appearance", rows, @"Interface changes take effect after restarting Spotify. App Icon applies immediately.");
     }
-    [sections addObject:SGSection(nil, more)];
-    [sections addObject:SGSection(nil, @[SGLyricsClearCacheRow(), SGLyricsClearMediaCacheRow()])];
-    return [[SGModPage alloc] initWithTitle:@"Lyrics" intro:SGRestartNote sections:sections footer:nil];
+
+    SGModRow *redesign = SGOptionRow(@"Liquid Glass Interface", nil, SGKeyRedesign);
+    redesign.glows = YES;
+    redesign.info = SGRedesignedUIInfo;
+    redesign.changed = ^(BOOL on) {
+        SGSetRedesignedUI(on);
+        offerRestart(on);
+    };
+    [rows addObject:SGWithSymbol(redesign, @"paintbrush.fill")];
+    [rows addObjectsFromArray:SGRedesignedUIStored() ? SGRAppearanceRows() : SGNativeAppearanceRows()];
+    if (SGRedesignedUIStored()) {
+        [rows addObject:SGWithSymbol(SGSwitchRow(@"Apple Music Style", @"Compact floating mini player and navigation chrome", SGRKeyAppleMusicStyle), @"dock.rectangle")];
+    }
+    return SGNotedSection(@"Appearance", rows, @"Interface changes take effect after restarting Spotify. App Icon applies immediately.");
 }
 
-UIViewController *SGPlayerSettingsPage(void) {
-    SGModRow *blocked = SGPageRow(@"Blocked artists", ^UIViewController *{ return SGArtistBlockSettingsPage(); });
+SGModSection *SGNowPlayingSection(void) {
+    BOOL redesigned = SGRedesignedUIStored();
+    NSMutableArray<SGModRow *> *rows = [NSMutableArray array];
+
+    SGModRow *canvas = SGWithSymbol(SGPageRow(@"Animated Artwork", ^UIViewController *{ return SGCanvasSettingsPage(); }), @"sparkles.tv.fill");
+    canvas.value = ^NSString *{ return SGCanvasSummary(); };
+    [rows addObject:canvas];
+
+    if (redesigned) {
+        SGModRow *fluid = SGWithSymbol(SGPageRow(@"Fluid Background", ^UIViewController *{ return fluidBackgroundPage(); }), @"sparkles");
+        fluid.value = ^NSString *{ return SGRFluidSummary(); };
+        [rows addObject:fluid];
+    }
+
+    [rows addObject:SGWithSymbol(SGPageRow(@"Player Layout & Controls", ^UIViewController *{ return SGPlayerSettingsPage(); }), @"play.fill")];
+
+    if (@available(iOS 17.0, *)) {
+        SGModRow *liveActivity = SGWithSymbol(SGPageRow(@"Live Activity", ^UIViewController *{ return SGLiveActivitySettingsPage(); }), @"platter.filled.top.iphone");
+        liveActivity.value = ^NSString *{ return SGLiveActivitySummary(); };
+        [rows addObject:liveActivity];
+    }
+
+    return SGSection(@"Now Playing", rows);
+}
+
+SGModSection *SGLyricsSection(void) {
+    NSMutableArray<SGModRow *> *rows = [NSMutableArray array];
+
+    [rows addObject:SGWithSymbol(SGPageRow(@"Lyrics Experience", ^UIViewController *{ return lyricsExperiencePage(); }), @"quote.bubble.fill")];
+
+    SGModRow *sources = SGWithSymbol(SGPageRow(@"Lyrics Sources", ^UIViewController *{ return SGLyricsSourcesPage(); }), @"arrow.up.arrow.down.circle.fill");
+    sources.value = ^NSString *{ return lyricsSourcesSummary(); };
+    [rows addObject:sources];
+
+    [rows addObject:SGWithSymbol(SGPageRow(@"Translation & Romanization", ^UIViewController *{ return lyricsTranslationPage(); }), @"globe")];
+
+    if (SGRedesignedUIStored()) {
+        [rows addObject:SGCanvasLyricsBackgroundRow()];
+    }
+
+    return SGSection(@"Lyrics", rows);
+}
+
+SGModSection *SGAudioHapticsSection(void) {
+    SGModRow *musicHaptics = SGWithSymbol(SGPageRow(@"Music Haptics", ^UIViewController *{ return SGMusicHapticsSettingsPage(); }), @"iphone.radiowaves.left.and.right");
+    musicHaptics.value = ^NSString *{ return SGMusicHapticsSummary(); };
+
+    SGModRow *interfaceHaptics = SGWithSymbol(SGPageRow(@"Interface Haptics", ^UIViewController *{ return SGInterfaceHapticsSettingsPage(); }), @"hand.tap.fill");
+    interfaceHaptics.value = ^NSString *{ return SGInterfaceHapticsSummary(); };
+
+    SGModRow *audioEffects = SGWithSymbol(SGPageRow(@"Audio Effects & Speed", ^UIViewController *{ return SGDSPSettingsPage(); }), @"waveform");
+    audioEffects.value = ^NSString *{ return SGDSPSummary(); };
+
+    return SGSection(@"Audio & Haptics", @[
+        musicHaptics,
+        interfaceHaptics,
+        audioEffects,
+    ]);
+}
+
+SGModSection *SGGeneralSection(void) {
+    SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
+    artistHeaders.value = ^NSString *{
+        NSUInteger custom = SGCustomArtistHeaderCount();
+        return custom > 0 ? [NSString stringWithFormat:@"%lu Custom", (unsigned long)custom] : nil;
+    };
+
+    SGModRow *blocked = SGWithSymbol(SGPageRow(@"Blocked Artists", ^UIViewController *{ return SGArtistBlockSettingsPage(); }), @"person.crop.circle.badge.xmark");
     blocked.value = ^NSString *{
         return SGFlag(SGKeyArtistBlock, NO) ? @(SGBlockedArtists().count).stringValue : @"Off";
     };
-    BOOL native = !SGRedesignedUIStored();
 
-    SGModRow *canvas = SGWithSymbol(SGPageRow(@"Animated Artwork & Canvas", ^UIViewController *{ return SGCanvasSettingsPage(); }), @"sparkles.tv.fill");
-    canvas.value = ^NSString *{ return SGCanvasSummary(); };
+    SGModRow *power = SGWithSymbol(SGPageRow(@"Battery & Performance", ^UIViewController *{ return SGPowerSettingsPage(); }), @"battery.100percent.bolt");
+    power.value = ^NSString *{ return SGPowerStatusSummary(); };
 
-    NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObject:SGSection(nil, @[
-        SGWithSymbol(SGPageRow(@"Gestures", ^UIViewController *{ return SGGesturesSettingsPage(); }), @"hand.tap"),
-        SGWithSymbol(SGPageRow(@"Lyrics", ^UIViewController *{ return lyricsPage(); }), @"quote.bubble.fill"),
-        canvas,
-        SGWithSymbol(blocked, @"person.crop.circle.badge.xmark"),
-    ])];
-    NSMutableArray<SGModRow *> *pages = [NSMutableArray array];
-    if (native) {
-        [pages addObject:SGWithSymbol(SGPageRow(@"Now playing bar", ^UIViewController *{ return SGNowPlayingBarSettingsPage(); }), @"play.fill")];
-        [pages addObject:SGWithSymbol(SGPageRow(@"Queue & devices", ^UIViewController *{ return SGQueueSettingsPage(); }), @"music.note.list")];
-    } else {
-        [pages addObject:SGWithSymbol(SGPageRow(@"Now playing", ^UIViewController *{ return SGRNowPlayingBarSettingsPage(); }), @"play.fill")];
-    }
-    [pages addObject:SGWithSymbol(SGPageRow(@"Lock screen widget", ^UIViewController *{ return SGLockScreenWidgetPage(); }), @"lock.fill")];
-    [sections addObject:SGSection(nil, pages)];
-    if (native) [sections addObjectsFromArray:SGNativePlayerScreenSections()];
-    // Vibrations hook Spotify's own controls and its audio, so they answer under either look.
-    [sections addObjectsFromArray:SGVibrationsSections()];
-
-    return [[SGModPage alloc] initWithTitle:@"Player" intro:SGRestartNote sections:sections footer:nil];
+    return SGSection(@"General", @[
+        SGWithSymbol(SGPageRow(@"Tab Bar", ^UIViewController *{ return SGNavbarPage(); }), @"dock.rectangle"),
+        SGWithSymbol(SGPageRow(SGRedesignedUIStored() ? @"Home" : @"Home & Library", ^UIViewController *{
+            return SGRedesignedUIStored() ? SGRHomeSettingsPage() : SGHomeSettingsPage();
+        }), @"house.fill"),
+        artistHeaders,
+        blocked,
+        SGWithSymbol(SGPageRow(@"Privacy & Clutter", ^UIViewController *{ return SGPrivacySettingsPage(); }), @"hand.raised.fill"),
+        power,
+        SGWithSymbol(SGPageRow(@"Labs & Feature Flags", ^UIViewController *{ return labsAndFlagsPage(); }), @"testtube.2"),
+    ]);
 }

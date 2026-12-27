@@ -17,13 +17,10 @@
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
 #import "Settings/SGModPage.h"
-#import "Native/Home/Home.h"
-#import "Redesigned/Home/Home.h"
+#import "Shared/Canvas/Canvas.h"
+#import "Shared/Canvas/SGCanvasCache.h"
 #import "Shared/Haptics/Haptics.h"
-#import "Shared/Privacy/Privacy.h"
-#import "Shared/Flags/Flags.h"
-#import "Shared/AudioEffects/AudioEffectsPage.h"
-#import "Shared/LiveActivity/LiveActivity.h"
+#import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Power/Power.h"
 #import "Shared/ResourceMonitor/ResourceMonitor.h"
 #import "App/About/About.h"
@@ -39,6 +36,129 @@ static SGModRow *pageRow(NSString *title, NSString *symbol, UIViewController *(^
     return SGWithSymbol(SGPageRow(title, page), symbol);
 }
 
+#pragma mark - Crash Logs Subpage (Diagnostics Hub)
+
+static NSArray<NSURL *> *discoverCrashLogFiles(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSURL *> *candidates = [NSMutableArray array];
+    NSArray<NSURL *> *searchRoots = @[
+        [[fm URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Logs/CrashReporter" isDirectory:YES] ?: [NSURL fileURLWithPath:@"/"],
+        [[fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"CrashReporter" isDirectory:YES] ?: [NSURL fileURLWithPath:@"/"],
+        [[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Prism/Logs" isDirectory:YES] ?: [NSURL fileURLWithPath:@"/"],
+    ];
+    for (NSURL *dir in searchRoots) {
+        if ([dir.path isEqualToString:@"/"]) continue;
+        NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:dir
+                                    includingPropertiesForKeys:@[NSURLContentModificationDateKey, NSURLFileSizeKey]
+                                                       options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                         error:nil];
+        for (NSURL *u in files) {
+            NSString *ext = u.pathExtension.lowercaseString;
+            if ([ext isEqualToString:@"ips"] || [ext isEqualToString:@"crash"] || [ext isEqualToString:@"log"] || [ext isEqualToString:@"txt"]) {
+                [candidates addObject:u];
+            }
+        }
+    }
+    [candidates sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        NSDate *da = nil, *db = nil;
+        [a getResourceValue:&da forKey:NSURLContentModificationDateKey error:nil];
+        [b getResourceValue:&db forKey:NSURLContentModificationDateKey error:nil];
+        return [(db ?: [NSDate distantPast]) compare:(da ?: [NSDate distantPast])];
+    }];
+    return candidates;
+}
+
+@interface SGCrashLogsController : UIViewController
+@end
+
+@implementation SGCrashLogsController {
+    UITextView *_textView;
+    NSArray<NSURL *> *_files;
+}
+
++ (void)initialize {
+    if (self == SGCrashLogsController.class) {
+        SGRegisterPageClass(self);
+    }
+}
+
+- (NSString *)spt_pageIdentifier { return @"spotifyglass.diagnostics.crashlogs"; }
+- (NSURL *)spt_pageURI { return [NSURL URLWithString:@"spotify:internal:spotifyglass:diagnostics:crashlogs"]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.title = @"Crash Logs";
+    self.view.backgroundColor = SGPageBackground();
+    self.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
+
+    UIBarButtonItem *copyBtn = [[UIBarButtonItem alloc] initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(copyLogs)];
+    UIBarButtonItem *clearBtn = [[UIBarButtonItem alloc] initWithTitle:@"Clear" style:UIBarButtonItemStylePlain target:self action:@selector(clearLogs)];
+    self.navigationItem.rightBarButtonItems = @[copyBtn, clearBtn];
+
+    _textView = [UITextView new];
+    _textView.translatesAutoresizingMaskIntoConstraints = NO;
+    _textView.editable = NO;
+    _textView.selectable = YES;
+    _textView.alwaysBounceVertical = YES;
+    _textView.backgroundColor = [UIColor colorWithWhite:0x18 / 255.0 alpha:1.0];
+    _textView.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    _textView.font = [UIFont monospacedSystemFontOfSize:12.0 weight:UIFontWeightRegular];
+    _textView.layer.cornerRadius = 14.0;
+    _textView.layer.cornerCurve = kCACornerCurveContinuous;
+    _textView.textContainerInset = UIEdgeInsetsMake(14, 14, 112, 14);
+    SGApplyTopScrollEdgeEffect(_textView);
+    [self.view addSubview:_textView];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_textView.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        [_textView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [_textView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [_textView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+    ]];
+    [self reloadLogs];
+}
+
+- (void)reloadLogs {
+    _files = discoverCrashLogFiles();
+    NSString *spotifyVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown";
+    NSMutableString *out = [NSMutableString stringWithFormat:
+        @"Prism %s · Spotify %@ · iOS %@\n\n",
+        SG_VERSION, spotifyVer, UIDevice.currentDevice.systemVersion];
+
+    if (_files.count == 0) {
+        [out appendString:@"No local crash logs found in the app container.\n\nIf Spotify crashes, iOS also records system analytics reports under Settings > Privacy & Security > Analytics & Improvements > Analytics Data."];
+    } else {
+        NSUInteger limit = MIN((NSUInteger)5, _files.count);
+        [out appendFormat:@"Showing %lu most recent log%s (%lu total):\n",
+            (unsigned long)limit, limit == 1 ? "" : "s", (unsigned long)_files.count];
+        for (NSUInteger i = 0; i < limit; i++) {
+            NSURL *u = _files[i];
+            NSString *raw = [NSString stringWithContentsOfURL:u encoding:NSUTF8StringEncoding error:nil];
+            if (raw.length > 3500) raw = [[raw substringToIndex:3500] stringByAppendingString:@"\n… (truncated)"];
+            [out appendFormat:@"\n━━━ %@ ━━━\n%@\n", u.lastPathComponent, raw ?: @"(unreadable)"];
+        }
+    }
+    _textView.text = out;
+}
+
+- (void)copyLogs {
+    UIPasteboard.generalPasteboard.string = _textView.text ?: @"";
+    SGPlayFeedback(SGFeedbackAdd);
+}
+
+- (void)clearLogs {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSURL *u in _files) {
+        [fm removeItemAtURL:u error:nil];
+    }
+    SGPlayFeedback(SGFeedbackToggle);
+    [self reloadLogs];
+}
+
+@end
+
 static UIViewController *diagnosticsPage(void) {
     SGModRow *resMon = pageRow(@"Resource Monitor", @"gauge.with.dots.needle.67percent", ^UIViewController *{
         return SGResourceMonitorPage();
@@ -50,72 +170,95 @@ static UIViewController *diagnosticsPage(void) {
     });
     hapticsDiag.value = ^NSString *{ return SGMusicHapticsSummary(); };
 
-    NSString *spotifyVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
-    SGModRow *buildInfo = SGStatRow(@"Prism / Spotify", ^NSString *{
+    SGModRow *crashLogs = pageRow(@"Crash Logs", @"doc.text.magnifyingglass", ^UIViewController *{
+        return [SGCrashLogsController new];
+    });
+    crashLogs.value = ^NSString *{
+        NSUInteger count = discoverCrashLogFiles().count;
+        return count > 0 ? [NSString stringWithFormat:@"%lu", (unsigned long)count] : @"None";
+    };
+
+    NSString *spotifyVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown";
+    SGModRow *buildInfo = SGStatRow(@"Prism & Spotify", ^NSString *{
         return [NSString stringWithFormat:@"%s · %@", SG_VERSION, spotifyVer];
     });
-    SGModRow *audioHook = SGStatRow(@"AudioOutputUnitStart", ^NSString *{
+    SGModRow *audioStatus = SGStatRow(@"Audio Pipeline", ^NSString *{
         return SGRebindImageSummary("AudioOutputUnitStart");
-    });
-    SGModRow *propHook = SGStatRow(@"AudioUnitSetProperty", ^NSString *{
-        return SGRebindImageSummary("AudioUnitSetProperty");
     });
 
     return [[SGModPage alloc] initWithTitle:@"Diagnostics"
-                                      intro:@"Inspect live tweak telemetry and runtime hook status. Diagnostic timers run only while their dedicated page is onscreen."
+                                      intro:@"Inspect live performance metrics, haptics status, and crash reports. Samplers only run when explicitly enabled or open."
                                    sections:@[
-                                       SGNotedSection(@"Performance & Resources", @[resMon],
-                                                      @"Live 1 Hz CPU %, phys_footprint RAM, thermal state, FPS, SGCache RAM, top threads, and a shrinkable Floating PiP overlay. OFF by default with zero background overhead."),
+                                       SGNotedSection(@"Performance", @[resMon],
+                                                      @"Monitor CPU usage, memory footprint, thermal level, frame rate, and a floating mini overlay. Off by default."),
                                        SGNotedSection(@"Audio & Haptics", @[hapticsDiag],
-                                                      @"Opens a dedicated live telemetry view for Music Haptics gates, Apple native MAMusicHapticsManager handoff, audio tap, 5-band levels, and a direct Taptic pulse test."),
-                                       SGNotedSection(@"Runtime & Hooks", @[buildInfo, audioHook, propHook],
-                                                      @"Verifies dyld import rebinding across standalone sideloads and LiveContainer guest binaries."),
+                                                      @"Inspect live Music Haptics activity, audio levels, and run a Taptic Engine test pulse."),
+                                       SGNotedSection(@"Stability", @[crashLogs],
+                                                      @"Review local crash logs and export reports for troubleshooting."),
+                                       SGSection(@"Runtime", @[buildInfo, audioStatus]),
+                                   ]
+                                     footer:nil];
+}
+
+static UIViewController *storageAndCachePage(void) {
+    SGModRow *artworkCache = SGWithSymbol(
+        SGStatActionRow(@"Artwork Cache", @"Saved animated artwork and thumbnails", ^NSString *{
+            return [[SGCanvasCache shared] formattedUsageSummary];
+        }, ^{
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear Artwork Cache?"
+                                                                           message:@"Choose whether to keep permanently pinned artworks or clear all cached artwork."
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"Clear Cache (Keep Pinned)" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                [[SGCanvasCache shared] clearCacheIncludingPinned:NO];
+                SGPlayFeedback(SGFeedbackToggle);
+            }]];
+            [alert addAction:[UIAlertAction actionWithTitle:@"Clear All" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+                [[SGCanvasCache shared] clearCacheIncludingPinned:YES];
+                SGPlayFeedback(SGFeedbackToggle);
+            }]];
+            [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+            [SGTopController() presentViewController:alert animated:YES completion:nil];
+        }),
+        @"sparkles.tv.fill"
+    );
+
+    return [[SGModPage alloc] initWithTitle:@"Storage & Cache"
+                                      intro:nil
+                                   sections:@[
+                                       SGNotedSection(@"Cached Data", @[
+                                           SGLyricsClearCacheRow(),
+                                           SGLyricsClearMediaCacheRow(),
+                                           artworkCache,
+                                       ], @"Cached items are automatically re-fetched when needed during playback."),
+                                       SGBackupSection(),
                                    ]
                                      footer:nil];
 }
 
 static UIViewController *modSettingsPage(void) {
-    // Opening the page is the only thing that asks; the cache keeps it to once every six hours.
+    // Opening the page checks for updates (throttled to once every six hours).
     SGCheckForUpdate(NO);
     NSMutableArray<SGModSection *> *sections = [NSMutableArray array];
-    // A build the lock screen cannot open leads the page, above the tweaks: it is the one thing here
-    // that no switch can put right, and it is worth reading before anything else.
+
     SGModRow *signing = SGSigningWarningRow();
     if (signing) [sections addObject:SGSection(nil, @[signing])];
-    SGModRow *mod = pageRow(@"About Prism", @"info.circle.fill", ^UIViewController *{ return SGAboutPage(); });
-    mod.value = ^NSString *{ return @(SG_VERSION); };
-    SGModRow *power = pageRow(@"Battery & Performance", @"battery.100percent.bolt", ^UIViewController *{ return SGPowerSettingsPage(); });
-    power.value = ^NSString *{ return SGPowerStatusSummary(); };
-    // The audio effects work on the sound, so both looks have them, with what they are doing beside the chevron.
-    SGModRow *audioEffects = pageRow(@"Audio effects", @"waveform", ^UIViewController *{ return SGDSPSettingsPage(); });
-    audioEffects.value = ^NSString *{ return SGDSPSummary(); };
-    NSMutableArray<SGModRow *> *parts = [NSMutableArray arrayWithArray:@[
-        pageRow(@"Navbar", @"dock.rectangle", ^UIViewController *{ return SGNavbarPage(); }),
-        pageRow(@"Player", @"play.fill", ^UIViewController *{ return SGPlayerSettingsPage(); }),
-        pageRow(SGRedesignedUIStored() ? @"Home" : @"Home & Library", @"house.fill",
-                ^UIViewController *{ return SGRedesignedUIStored() ? SGRHomeSettingsPage() : SGHomeSettingsPage(); }),
-        audioEffects,
-    ]];
-    if (@available(iOS 17.0, *)) {
-        SGModRow *liveActivity = pageRow(@"Live Activity", @"platter.filled.top.iphone", ^UIViewController *{ return SGLiveActivitySettingsPage(); });
-        liveActivity.value = ^NSString *{ return SGLiveActivitySummary(); };
-        [parts addObject:liveActivity];
-    }
+
+    SGModRow *diagnostics = pageRow(@"Diagnostics", @"stethoscope", ^UIViewController *{ return diagnosticsPage(); });
+    SGModRow *storage = pageRow(@"Storage & Cache", @"externaldrive.fill", ^UIViewController *{ return storageAndCachePage(); });
+    SGModRow *about = pageRow(@"About Prism", @"info.circle.fill", ^UIViewController *{ return SGAboutPage(); });
+    about.value = ^NSString *{ return @(SG_VERSION); };
+
+    // Clean 6-section first-party Apple iOS Settings hierarchy:
+    //   1. Appearance   2. Now Playing   3. Lyrics   4. Audio & Haptics   5. General   6. Diagnostics & About
     [sections addObjectsFromArray:@[
         SGAppearanceSection(),
-        SGSection(nil, parts),
-        SGSection(@"Battery & Performance", @[power]),
-        SGBackupSection(),
-        SGSection(nil, @[
-            pageRow(@"Privacy & clutter", @"hand.raised.fill", ^UIViewController *{ return SGPrivacySettingsPage(); }),
-            pageRow(@"Labs", @"testtube.2", ^UIViewController *{ return SGLabsPage(); }),
-        ]),
-        SGSection(nil, @[
-            pageRow(@"All flags", @"flag.fill", ^UIViewController *{ return SGAllFlagsPage(); }),
-            pageRow(@"Diagnostics", @"stethoscope", ^UIViewController *{ return diagnosticsPage(); }),
-            mod,
-        ]),
+        SGNowPlayingSection(),
+        SGLyricsSection(),
+        SGAudioHapticsSection(),
+        SGGeneralSection(),
+        SGSection(@"Diagnostics & About", @[diagnostics, storage, about]),
     ]];
+
     SGModPage *page = [[SGModPage alloc] initWithTitle:@"Prism" intro:nil sections:sections footer:nil];
     page.headerView = [[SGPrismHeroHeader alloc] initWithFrame:CGRectZero];
     return page;

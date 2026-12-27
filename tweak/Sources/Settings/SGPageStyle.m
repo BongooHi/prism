@@ -180,7 +180,12 @@ UIColor *SGBadgeColorForSymbol(NSString *symbol, NSString *title) {
     if ([s containsString:@"books.vertical"] || [t containsString:@"library"]) return badgeRGB(0xFF6961); // coral
     if ([s hasPrefix:@"folder"] || [t containsString:@"local file"]) return badgeRGB(0x5856D6); // indigo
     if ([s containsString:@"battery"] || [s containsString:@"bolt"] || [t containsString:@"power"]) return badgeRGB(0x34C759); // green
-    if ([s containsString:@"paintbrush"] || [s containsString:@"paintpalette"] || [s containsString:@"sparkles"] || [s containsString:@"app.badge"] || [t containsString:@"appearance"] || [t containsString:@"accent"] || [t containsString:@"icon"]) return badgeRGB(0xAF52DE); // purple
+    if ([s containsString:@"textformat"] || [t containsString:@"typography"] || [t containsString:@"font"]) return badgeRGB(0x5E5CE6); // indigo
+    if ([s containsString:@"gauge"] || [s containsString:@"stethoscope"] || [t containsString:@"diagnostic"] || [t containsString:@"monitor"]) return badgeRGB(0x30B0C7); // teal
+    if ([s containsString:@"externaldrive"] || [s containsString:@"internaldrive"] || [t containsString:@"storage"] || [t containsString:@"cache"]) return badgeRGB(0x636366); // slate
+    if ([s containsString:@"exclamationmark.bubble"] || [s containsString:@"doc.text.magnifyingglass"] || [t containsString:@"crash"]) return badgeRGB(0xFF453A); // red
+    if ([s containsString:@"globe"] || [t containsString:@"translation"]) return badgeRGB(0x0A84FF); // blue
+    if ([s containsString:@"paintbrush"] || [s containsString:@"paintpalette"] || [s containsString:@"sparkles"] || [s containsString:@"app.badge"] || [s containsString:@"app.dashed"] || [t containsString:@"appearance"] || [t containsString:@"accent"] || [t containsString:@"icon"]) return badgeRGB(0xAF52DE); // purple
     if ([s containsString:@"waveform"] || [s containsString:@"slider.vertical"] || [s containsString:@"iphone.radiowaves"] || [t containsString:@"audio"] || [t containsString:@"haptic"] || [t containsString:@"vibration"]) return badgeRGB(0xBF5AF2); // pink-indigo
     if ([s containsString:@"arrow.up.arrow.down"] || [s containsString:@"square.and.arrow"] || [t containsString:@"backup"] || [t containsString:@"restore"] || [t containsString:@"export"] || [t containsString:@"import"]) return badgeRGB(0x30B0C7); // teal
     if ([s containsString:@"dock.rectangle"] || [t containsString:@"navbar"] || [t containsString:@"tab"]) return badgeRGB(0x0A84FF); // iOS blue

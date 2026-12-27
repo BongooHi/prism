@@ -19,10 +19,10 @@ static void resetAll(void) {
 }
 
 static void confirmReset(void) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset all settings?"
-                                                                  message:@"Every switch goes off, flag overrides and the tab bar layout are cleared, and Spotify restarts as it came, with the mod doing nothing until asked. Spotify's own settings are untouched."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset All Settings?"
+                                                                  message:@"Resets all Prism preferences, feature overrides, and custom tab bar layouts, then restarts Spotify. Your Spotify account and settings remain untouched."
                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Reset and restart" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { resetAll(); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Reset & Restart" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) { resetAll(); }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
@@ -32,25 +32,22 @@ static SGModRow *withSymbol(SGModRow *row, NSString *symbol) {
     return row;
 }
 
-// Which build this is, whether GitHub has a newer release, and where to reach the mod: without these
-// rows a build that is already installed has no way of telling its user that anything moved on.
 UIViewController *SGAboutPage(void) {
-    SGModRow *reset = withSymbol(SGActionRow(@"Reset all settings", nil, ^{ confirmReset(); }), @"trash");
+    SGModRow *reset = withSymbol(SGActionRow(@"Reset All Settings", nil, ^{ confirmReset(); }), @"trash");
     reset.color = SGRed();
-    NSString *spotify = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
-    // The row reads out where the build stands and opens the changelog of everything newer than it.
-    SGModRow *updates = SGPageRow(@"Updates", ^UIViewController *{ return SGUpdatePage(); });
+    NSString *spotify = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown";
+    SGModRow *updates = withSymbol(SGPageRow(@"Software Updates", ^UIViewController *{ return SGUpdatePage(); }), @"arrow.down.circle.fill");
     updates.value = ^NSString *{ return SGUpdateStatus(); };
-    return [[SGModPage alloc] initWithTitle:@"Prism" intro:nil sections:@[
-        SGSection(nil, @[
+    return [[SGModPage alloc] initWithTitle:@"About Prism" intro:nil sections:@[
+        SGSection(@"Build Information", @[
             updates,
-            SGStatRow(@"Version", ^NSString *{ return @(SG_VERSION); }),
-            SGStatRow(@"Spotify", ^NSString *{ return spotify; }),
+            SGStatRow(@"Prism Version", ^NSString *{ return @(SG_VERSION); }),
+            SGStatRow(@"Spotify Version", ^NSString *{ return spotify; }),
         ]),
-        SGSection(nil, @[
-            withSymbol(SGLinkRow(@"GitHub", @"BongooHi/prism", SGRepoURL), @"chevron.left.forwardslash.chevron.right"),
+        SGSection(@"Resources", @[
+            withSymbol(SGLinkRow(@"Source Repository", @"github.com/BongooHi/prism", SGRepoURL), @"chevron.left.forwardslash.chevron.right"),
             withSymbol(SGPageRow(@"Licenses & Credits", ^UIViewController *{ return SGLicensesPage(); }), @"doc.text"),
-            withSymbol(SGActionRow(@"Welcome tour", nil, ^{ SGShowOnboarding(); }), @"map"),
+            withSymbol(SGActionRow(@"Welcome Tour", nil, ^{ SGShowOnboarding(); }), @"map"),
         ]),
         SGBackupSection(),
         SGSection(nil, @[reset]),

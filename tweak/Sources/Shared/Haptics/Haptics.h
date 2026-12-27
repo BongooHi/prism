@@ -115,6 +115,10 @@ SGMusicFollows SGMusicHapticsFollows(void);
 UIViewController *SGMusicHapticsSettingsPage(void);
 NSString *SGMusicHapticsSummary(void);
 
+// Dedicated Interface Haptics settings page & short status summary ("On · 100%" / "Off").
+UIViewController *SGInterfaceHapticsSettingsPage(void);
+NSString *SGInterfaceHapticsSummary(void);
+
 @class SGModSection;
 // The Vibrations sections of the Player page: Controls card + Music Haptics entry.
 NSArray<SGModSection *> *SGVibrationsSections(void);

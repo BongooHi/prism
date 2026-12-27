@@ -7,6 +7,7 @@
 NSNotificationName const SGAppFontDidChangeNotification = @"spotifyglass.typography.fontDidChange";
 
 static NSString *const kChoiceDefault     = @"default";
+static NSString *const kChoiceNunito      = @"nunito";
 static NSString *const kChoiceSFPro       = @"sf_pro";
 static NSString *const kChoiceSFRounded   = @"sf_rounded";
 static NSString *const kChoiceNewYork     = @"new_york";
@@ -177,9 +178,39 @@ static void refreshActiveStateLocked(void) {
     sg_overrideActive = YES;
 }
 
+static void registerBundledFonts(void) {
+    NSMutableArray<NSURL *> *searchDirs = [NSMutableArray array];
+    NSURL *mainFonts = [NSBundle.mainBundle URLForResource:@"PrismFonts" withExtension:nil];
+    if (mainFonts) [searchDirs addObject:mainFonts];
+    NSBundle *tweakBundle = [NSBundle bundleForClass:SGImportedFont.class];
+    if (tweakBundle && tweakBundle != NSBundle.mainBundle) {
+        NSURL *alt = [tweakBundle URLForResource:@"PrismFonts" withExtension:nil];
+        if (alt) [searchDirs addObject:alt];
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSUInteger count = 0;
+    for (NSURL *dir in searchDirs) {
+        NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:dir
+                                    includingPropertiesForKeys:nil
+                                                       options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                         error:nil];
+        for (NSURL *u in files) {
+            NSString *ext = u.pathExtension.lowercaseString;
+            if (![ext isEqualToString:@"ttf"] && ![ext isEqualToString:@"otf"]) continue;
+            if (registerFontFileAtURL(u, nil, nil, nil)) {
+                count++;
+            }
+        }
+    }
+    if (count > 0) {
+        SGLog(@"typography: registered %lu bundled font files", (unsigned long)count);
+    }
+}
+
 void SGAppFontRegisterSavedFontsOnLaunch(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        registerBundledFonts();
         NSURL *dir = fontsDirectoryURL();
         NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir
                                                               includingPropertiesForKeys:nil
@@ -216,6 +247,7 @@ void SGAppFontRegisterSavedFontsOnLaunch(void) {
 NSArray<NSString *> *SGAppFontBuiltinIDs(void) {
     return @[
         kChoiceDefault,
+        kChoiceNunito,
         kChoiceSFPro,
         kChoiceSFRounded,
         kChoiceNewYork,
@@ -227,9 +259,10 @@ NSArray<NSString *> *SGAppFontBuiltinIDs(void) {
 
 NSString *SGAppFontDisplayNameForID(NSString *choiceID) {
     if (!choiceID.length || [choiceID isEqualToString:kChoiceDefault]) return @"Default (Spotify)";
+    if ([choiceID isEqualToString:kChoiceNunito])     return @"Nunito";
     if ([choiceID isEqualToString:kChoiceSFPro])      return @"SF Pro";
     if ([choiceID isEqualToString:kChoiceSFRounded])  return @"SF Pro Rounded";
-    if ([choiceID isEqualToString:kChoiceNewYork])    return @"New York (Serif)";
+    if ([choiceID isEqualToString:kChoiceNewYork])    return @"New York";
     if ([choiceID isEqualToString:kChoiceSFMono])     return @"SF Mono";
     if ([choiceID isEqualToString:kChoiceAvenirNext]) return @"Avenir Next";
     if ([choiceID isEqualToString:kChoiceFutura])     return @"Futura";
@@ -492,6 +525,32 @@ static UIFont *buildSystemDesignFont(UIFontDescriptorSystemDesign design, CGFloa
     return applyTabularFeature(out, size, tabularDigits);
 }
 
+static UIFont *buildNunitoFont(CGFloat size, UIFontWeight weight, BOOL italic, BOOL tabularDigits) {
+    NSString *ps = @"Nunito-Regular";
+    if (italic && weight < UIFontWeightSemibold) {
+        ps = @"Nunito-Italic";
+    } else if (weight < UIFontWeightMedium) {
+        ps = @"Nunito-Regular";
+    } else if (weight < UIFontWeightSemibold) {
+        ps = @"Nunito-Medium";
+    } else if (weight < UIFontWeightBold) {
+        ps = @"Nunito-SemiBold";
+    } else {
+        ps = @"Nunito-Bold";
+    }
+    UIFont *f = [UIFont fontWithName:ps size:size]
+        ?: [UIFont fontWithName:@"Nunito-Regular" size:size]
+        ?: [UIFont systemFontOfSize:size weight:weight];
+    if (italic && weight >= UIFontWeightSemibold && !(f.fontDescriptor.symbolicTraits & UIFontDescriptorTraitItalic)) {
+        UIFontDescriptor *itDesc = [f.fontDescriptor fontDescriptorWithSymbolicTraits:(f.fontDescriptor.symbolicTraits | UIFontDescriptorTraitItalic)];
+        if (itDesc) {
+            UIFont *itFont = [UIFont fontWithDescriptor:itDesc size:size];
+            if (itFont && [itFont.familyName.lowercaseString containsString:@"nunito"]) f = itFont;
+        }
+    }
+    return applyTabularFeature(f, size, tabularDigits);
+}
+
 static UIFont *buildAvenirNextFont(CGFloat size, UIFontWeight weight, BOOL italic, BOOL tabularDigits) {
     NSString *ps = @"AvenirNext-Regular";
     if (weight <= UIFontWeightLight)          ps = italic ? @"AvenirNext-UltraLightItalic" : @"AvenirNext-UltraLight";
@@ -551,6 +610,7 @@ static UIFont *resolveFontForChoice(NSString *choiceID, NSString *customPS, NSSt
                                     CGFloat size, UIFontWeight weight, BOOL italic, BOOL tabularDigits) {
     if (!choiceID.length || [choiceID isEqualToString:kChoiceDefault]) return nil;
     CGFloat pt = MAX(6.0, size);
+    if ([choiceID isEqualToString:kChoiceNunito])     return buildNunitoFont(pt, weight, italic, tabularDigits);
     if ([choiceID isEqualToString:kChoiceSFPro])      return buildSystemDesignFont(UIFontDescriptorSystemDesignDefault, pt, weight, italic, tabularDigits);
     if ([choiceID isEqualToString:kChoiceSFRounded])  return buildSystemDesignFont(UIFontDescriptorSystemDesignRounded, pt, weight, italic, tabularDigits);
     if ([choiceID isEqualToString:kChoiceNewYork])    return buildSystemDesignFont(UIFontDescriptorSystemDesignSerif, pt, weight, italic, tabularDigits);

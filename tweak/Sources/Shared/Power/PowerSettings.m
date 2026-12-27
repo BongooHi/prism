@@ -19,10 +19,10 @@ static void refreshDiskUsageAsync(void) {
 }
 
 static void confirmClearCache(void) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear cached data?"
-                                                                  message:@"Removes cached external lyrics, line meanings, and artwork palettes from memory and Library/Caches. They will be re-fetched on demand."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear Cached Data?"
+                                                                  message:@"Removes saved lyrics, line meanings, and artwork palettes from this device. They will be downloaded again when needed."
                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Clear cache" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"Clear Cache" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         SGCacheClearAll();
         sg_cachedDiskUsageText = @"Empty";
     }]];
@@ -33,18 +33,18 @@ static void confirmClearCache(void) {
 UIViewController *SGPowerSettingsPage(void) {
     refreshDiskUsageAsync();
     SGModRow *throttle = SGWithSymbol(
-        SGSwitchRow(@"Auto Low-Power Throttle",
-                    @"Disables heavy animations and haptics in Low Power Mode, under thermal load, or below the battery threshold",
+        SGSwitchRow(@"Automatic Power Saving",
+                    @"Pause heavy motion and haptics in Low Power Mode or under load",
                     SGKeyPowerThrottle),
         @"bolt.batteryblock"
     );
-    throttle.changed = ^(BOOL on) {
+    throttle.changed = ^(__unused BOOL on) {
         SGPowerNotifyChanged();
     };
 
     SGModRow *threshold = SGSliderRow(
-        @"Battery threshold",
-        @"Throttle when unplugged at or below this level",
+        @"Battery Threshold",
+        @"Activate when unplugged at or below this level",
         5, 50, 5,
         ^double { return (double)SGPowerBatteryThreshold(); },
         ^(double value) {
@@ -57,29 +57,29 @@ UIViewController *SGPowerSettingsPage(void) {
     );
     threshold.visible = ^BOOL { return SGPowerAutoThrottleEnabled(); };
 
-    SGModRow *status = SGStatRow(@"Throttle state", ^NSString *{ return SGPowerStatusSummary(); });
+    SGModRow *status = SGStatRow(@"Current State", ^NSString *{ return SGPowerStatusSummary(); });
 
     SGModRow *diskCache = SGWithSymbol(
-        SGSwitchRow(@"Disk & memory caching",
-                    @"Caches fetched external lyrics, meanings, and artwork in NSCache and Library/Caches",
+        SGSwitchRow(@"Local Caching",
+                    @"Store lyrics, meanings, and artwork palettes for instant loading",
                     SGKeyPowerDiskCache),
         @"internaldrive"
     );
 
     SGModRow *clearCache = SGWithSymbol(
-        SGStatActionRow(@"Cached data", @"Tap to clear memory and disk cache", ^NSString *{ return sg_cachedDiskUsageText ?: @"Calculating…"; }, ^{
+        SGStatActionRow(@"Cached Data", @"Tap to clear local cache", ^NSString *{ return sg_cachedDiskUsageText ?: @"Calculating…"; }, ^{
             confirmClearCache();
         }),
         @"trash"
     );
 
     return [[SGModPage alloc] initWithTitle:@"Battery & Performance"
-                                      intro:@"Guardrails apply straight away. Display links, background timers, and fluid animations pause automatically whenever Spotify enters the background or sheets are dismissed."
+                                      intro:@"Power-saving changes apply immediately. Background animations pause automatically when Spotify is inactive."
                                    sections:@[
                                        SGNotedSection(@"Thermal & Battery", @[throttle, threshold, status],
-                                                      @"Automatically pauses fluid artwork motion, switch glow loops, and haptics when iOS Low Power Mode is on, thermal state rises, or battery drops below your threshold."),
+                                                      @"Reduces visual motion and pauses haptics during iOS Low Power Mode, elevated device temperature, or low battery."),
                                        SGNotedSection(@"Caching", @[diskCache, clearCache],
-                                                      @"Repeat views of lyrics, line meanings, and artwork palettes are served directly from memory or Library/Caches with zero redundant network calls."),
+                                                      @"Previously loaded lyrics, meanings, and palettes open instantly without extra network requests."),
                                    ]
                                      footer:nil];
 }

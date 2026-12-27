@@ -158,13 +158,13 @@ SGModSection *SGLyricsSourcesSection(BOOL namingSource) {
 }
 
 SGModRow *SGLyricsRendererModeRow(void) {
-    SGModRow *row = SGChoiceRow(@"Renderer Mode", nil, SGKeyLyricsRendererMode,
-                                @[@"Spicy Lyrics", @"Standard (Word-by-Word)"], SGLyricsRendererSpicy);
+    SGModRow *row = SGChoiceRow(@"Renderer Style", nil, SGKeyLyricsRendererMode,
+                                @[@"Spicy Lyrics", @"Standard"], SGLyricsRendererSpicy);
     row.choiceNotes = @[
-        @"1:1 Spicy Lyrics Mobile engine: spring word lift, held-word letter emphasis, glow, ripple scroll, and 3-dot collapse",
-        @"Low-overhead Apple Music style word-by-word sweep with smooth scrolling and zero bounce, glow, or row stagger",
+        @"Expressive word lift, sustained-note letter emphasis, soft glow, and fluid ripple scrolling.",
+        @"Clean word-by-word highlight with smooth scrolling and lower visual overhead.",
     ];
-    row.choiceFooter = @"Applies immediately to full-screen and inline player lyrics. Standard (Word-by-Word) also engages automatically when Low Power / thermal throttling is active.";
+    row.choiceFooter = @"Applies immediately. Standard mode engages automatically during Low Power Mode or thermal throttling.";
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
     };
@@ -172,15 +172,15 @@ SGModRow *SGLyricsRendererModeRow(void) {
 }
 
 SGModRow *SGLyricsSyncPriorityRow(void) {
-    SGModRow *row = SGChoiceRow(@"Sync Style Priority", nil, SGKeyLyricsSyncPriority,
-                                @[@"Syllable > Word > Line", @"Word > Line", @"Line Sync Only"],
+    SGModRow *row = SGChoiceRow(@"Timing Granularity", nil, SGKeyLyricsSyncPriority,
+                                @[@"Syllable First", @"Word First", @"Line Only"],
                                 SGLyricsSyncPrioritySyllable);
     row.choiceNotes = @[
-        @"Prioritizes richest syllable timing, falling back to word then line sync",
-        @"Merges mid-word syllables into whole-word sweeps, falling back to line sync",
-        @"Downgrades syllable and word tracks to clean whole-line highlights",
+        @"Uses syllable timing when available, falling back to word then line sync.",
+        @"Combines syllables into whole-word sweeps, falling back to line sync.",
+        @"Highlights one full line at a time.",
     ];
-    row.choiceFooter = @"Controls how finely timed tracks sweep across words and syllables in both renderer modes.";
+    row.choiceFooter = @"Controls how finely timed lyrics animate during playback.";
     row.chosen = ^(__unused NSInteger index) {
         if (index == SGLyricsSyncPrioritySyllable) {
             SGLyricsInvalidateNonSyllableTrackCache();
@@ -191,13 +191,13 @@ SGModRow *SGLyricsSyncPriorityRow(void) {
 }
 
 SGModRow *SGLyricsScrollSpeedRow(void) {
-    SGModRow *row = SGChoiceRow(@"Scroll Speed / Smoothness", nil, SGKeyLyricsScrollSpeed,
-                                @[@"Slow & Graceful", @"Balanced", @"Snappy"],
+    SGModRow *row = SGChoiceRow(@"Scroll Pace", nil, SGKeyLyricsScrollSpeed,
+                                @[@"Graceful", @"Balanced", @"Snappy"],
                                 SGLyricsScrollSpeedSlowGraceful);
     row.choiceNotes = @[
-        @"Smooth ~0.8s critically-damped spring glide carrying momentum across consecutive lines",
-        @"Medium ~0.55s critically-damped glide for faster-paced tracks",
-        @"Front-loaded cubic-bezier(0.4, 0, 0, 1) glide with quick arrival and soft landing",
+        @"Smooth, unhurried glide that carries momentum across consecutive lines.",
+        @"Medium-tempo glide suited for most genres.",
+        @"Quick arrival with a soft settle for upbeat tracks.",
     ];
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
@@ -206,16 +206,16 @@ SGModRow *SGLyricsScrollSpeedRow(void) {
 }
 
 SGModRow *SGLyricsEffectStrengthRow(void) {
-    SGModRow *row = SGChoiceRow(@"Effects & Glow Strength", nil, SGKeyLyricsEffectStrength,
-                                @[@"Off", @"Subtle", @"Spicy", @"Extra Eyecandy"],
+    SGModRow *row = SGChoiceRow(@"Motion & Glow", nil, SGKeyLyricsEffectStrength,
+                                @[@"Off", @"Subtle", @"Vivid", @"Expressive"],
                                 SGLyricsEffectStrengthSubtle);
     row.choiceNotes = @[
-        @"0.0x — Word-by-word gradient sweep with no spring lift, glow halo, or row stagger",
-        @"1.0x — Reference Spicy Lyrics Mobile spring lift, held-word letter glow, and ripple stagger",
-        @"1.45x — Boosted spring lift, brighter word & held-letter halos, and deeper ripple",
-        @"2.0x — Maximum spring motion boost, amplified letter bloom, and lush row cascade",
+        @"Pure word sweep with no vertical lift or glow.",
+        @"Balanced lift, letter glow, and gentle line stagger.",
+        @"Stronger lift, brighter text glow, and deeper scroll wave.",
+        @"Maximum lift, amplified glow, and pronounced line cascade.",
     ];
-    row.choiceFooter = @"Scales Spicy Lyrics spring word/letter motion boost, text glow halos, and ripple scroll stagger.";
+    row.choiceFooter = @"Adjusts word lift, text glow, and scroll wave intensity in Spicy Lyrics mode.";
     row.visible = ^BOOL { return SGLyricsRendererIsSpicy(); };
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
@@ -224,8 +224,8 @@ SGModRow *SGLyricsEffectStrengthRow(void) {
 }
 
 SGModRow *SGLyricsInstrumentalDotsRow(void) {
-    SGModRow *row = SGSwitchRow(@"Instrumental Wavy Dots",
-                                @"Progressive 3-dot interlude indicator on vocal gaps ≥ 2.2s",
+    SGModRow *row = SGSwitchRow(@"Instrumental Indicator",
+                                @"Animated three-dot cue during musical interludes",
                                 SGKeyLyricsInstrumentalDots);
     row.changed = ^(__unused BOOL on) {
         notifyLyricsChoreographyChanged();
@@ -234,18 +234,17 @@ SGModRow *SGLyricsInstrumentalDotsRow(void) {
 }
 
 SGModRow *SGLockScreenLyricsRow(void) {
-    return SGOptionRow(@"Lock screen lyrics", @"Current line in place of the artist", SGKeyLockScreenLyrics);
+    return SGOptionRow(@"Lock Screen Lyrics", @"Show the active lyric line in place of the artist name", SGKeyLockScreenLyrics);
 }
 
 SGModRow *SGLyricsTranslationLanguageRow(void) {
-    SGModRow *row = SGChoiceRow(@"Translation language", nil, SGKeyLyricsTranslationLanguage, SGLyricsTranslationLanguageNames(), 0);
-    row.choiceFooter = @"Used when the lyrics come with translations. Any shows the first.";
+    SGModRow *row = SGChoiceRow(@"Preferred Translation", nil, SGKeyLyricsTranslationLanguage, SGLyricsTranslationLanguageNames(), 0);
+    row.choiceFooter = @"Used when a lyrics provider includes native translations.";
     return row;
 }
 
-// Only the redesign's lyrics view sweeps words.
 SGModRow *SGLyricsWordTimingRow(void) {
-    SGModRow *row = SGOptionRow(@"Simulate word timing", @"Estimate word sweep on line-only tracks", SGKeyLyricsSimulateWords);
+    SGModRow *row = SGOptionRow(@"Estimate Word Timing", @"Simulate word sweeps on line-synced tracks", SGKeyLyricsSimulateWords);
     row.changed = ^(__unused BOOL on) {
         notifyLyricsChoreographyChanged();
     };
@@ -253,7 +252,7 @@ SGModRow *SGLyricsWordTimingRow(void) {
 }
 
 SGModRow *SGLyricsSyllableTimingRow(void) {
-    SGModRow *row = SGOptionRow(@"Simulate syllable timing", @"Split words into syllables locally (chains after word timing)", SGKeyLyricsSimulateSyllables);
+    SGModRow *row = SGOptionRow(@"Estimate Syllable Timing", @"Split words into syllables locally when needed", SGKeyLyricsSimulateSyllables);
     row.changed = ^(__unused BOOL on) {
         notifyLyricsChoreographyChanged();
     };
@@ -261,7 +260,7 @@ SGModRow *SGLyricsSyllableTimingRow(void) {
 }
 
 SGModSection *SGLyricsChoreographySection(void) {
-    return SGNotedSection(@"Choreography", @[
+    return SGNotedSection(@"Animation & Timing", @[
         SGLyricsRendererModeRow(),
         SGLyricsSyncPriorityRow(),
         SGLyricsScrollSpeedRow(),
@@ -269,11 +268,11 @@ SGModSection *SGLyricsChoreographySection(void) {
         SGLyricsInstrumentalDotsRow(),
         SGLyricsWordTimingRow(),
         SGLyricsSyllableTimingRow(),
-    ], @"Renderer and choreography settings apply live without restarting Spotify.");
+    ], @"Changes apply immediately without restarting Spotify.");
 }
 
 SGModSection *SGLyricsCustomizationSection(void) {
-    SGModRow *fontSize = SGSliderRow(@"Font size", nil, 0.75, 1.40, 0.05,
+    SGModRow *fontSize = SGSliderRow(@"Text Size", nil, 0.75, 1.40, 0.05,
         ^double { return SGLyricsFontSizeScale(); },
         ^(double v) {
             SGSetDouble(SGKeyLyricsFontSizeScale, v);
@@ -281,13 +280,13 @@ SGModSection *SGLyricsCustomizationSection(void) {
         },
         ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100.0]; });
 
-    SGModRow *fontWeight = SGChoiceRow(@"Font weight", nil, SGKeyLyricsFontWeight,
+    SGModRow *fontWeight = SGChoiceRow(@"Font Weight", nil, SGKeyLyricsFontWeight,
                                        @[@"Regular", @"Medium", @"Semibold", @"Bold", @"Heavy"], 3);
     fontWeight.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
     };
 
-    SGModRow *lineSpacing = SGSliderRow(@"Line spacing", nil, 0.60, 1.80, 0.10,
+    SGModRow *lineSpacing = SGSliderRow(@"Line Spacing", nil, 0.60, 1.80, 0.10,
         ^double { return SGLyricsLineSpacingScale(); },
         ^(double v) {
             SGSetDouble(SGKeyLyricsLineSpacingScale, v);
@@ -295,7 +294,7 @@ SGModSection *SGLyricsCustomizationSection(void) {
         },
         ^NSString *(double v) { return [NSString stringWithFormat:@"%.1fx", v]; });
 
-    SGModRow *blur = SGSliderRow(@"Inactive line blur", @"Distance-based depth blur on non-active lines", 0.0, 1.0, 0.05,
+    SGModRow *blur = SGSliderRow(@"Inactive Line Blur", @"Softly blur lines away from the active lyric", 0.0, 1.0, 0.05,
         ^double { return SGLyricsBlurIntensity(); },
         ^(double v) {
             SGSetDouble(SGKeyLyricsBlurIntensity, v);
@@ -305,24 +304,24 @@ SGModSection *SGLyricsCustomizationSection(void) {
             return v <= 0.01 ? @"Off" : [NSString stringWithFormat:@"%.0f%%", v * 100.0];
         });
 
-    SGModRow *alignment = SGChoiceRow(@"Text alignment", nil, SGKeyLyricsTextAlignment,
+    SGModRow *alignment = SGChoiceRow(@"Text Alignment", nil, SGKeyLyricsTextAlignment,
                                       @[@"Left", @"Center"], 0);
     alignment.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
     };
 
-    return SGNotedSection(@"Appearance & Typography", @[
+    return SGNotedSection(@"Typography & Layout", @[
         fontSize,
         fontWeight,
         lineSpacing,
         blur,
         alignment,
-    ], @"Changes apply immediately to both Spicy and Standard lyrics modes.");
+    ], @"Applies immediately across both Spicy Lyrics and Standard modes.");
 }
 
 static void confirmClearLyricsCache(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear Lyrics Cache?"
-                                                                  message:@"Removes cached lyrics tracks from memory and Documents/PrismCache. They will be re-fetched on playback."
+                                                                  message:@"Removes saved lyrics and timings from this device. They will be downloaded again as needed."
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Clear Lyrics Cache" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         SGLyricsCacheClearAll();
@@ -334,7 +333,7 @@ static void confirmClearLyricsCache(void) {
 
 static void promptGeminiAPIKey(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Gemini API Key"
-        message:@"Enter your Google AI Studio Gemini API key to enable single-batch lyric translations. Stored locally on your device and cached per track."
+        message:@"Enter a Google AI Studio API key to translate lyrics on demand. Stored locally on this device."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"AIza...";
@@ -352,16 +351,16 @@ static void promptGeminiAPIKey(void) {
 }
 
 SGModRow *SGLyricsGeminiAPIKeyRow(void) {
-    SGModRow *row = SGStatActionRow(@"Gemini API key",
-                                    @"Powers single-batch lyric translations",
-                                    ^NSString *{ return SGLyricsGeminiAPIKey().length ? @"Configured" : @"Not set"; },
+    SGModRow *row = SGStatActionRow(@"Gemini API Key",
+                                    @"Enables on-demand lyric translations",
+                                    ^NSString *{ return SGLyricsGeminiAPIKey().length ? @"Configured" : @"Not Set"; },
                                     ^{ promptGeminiAPIKey(); });
     return SGWithSymbol(row, @"sparkles");
 }
 
 SGModRow *SGLyricsTargetLanguageRow(void) {
-    SGModRow *row = SGChoiceRow(@"Target language", nil, SGKeyLyricsTargetLanguage, targetLanguageNames(), 0);
-    row.choiceFooter = @"Target language used for Gemini-powered lyric translations. Results are cached locally per track and language.";
+    SGModRow *row = SGChoiceRow(@"Target Language", nil, SGKeyLyricsTargetLanguage, targetLanguageNames(), 0);
+    row.choiceFooter = @"Language used for AI-translated lyrics. Results are saved locally per track.";
     row.chosen = ^(__unused NSInteger index) {
         notifyLyricsChoreographyChanged();
     };
@@ -370,7 +369,7 @@ SGModRow *SGLyricsTargetLanguageRow(void) {
 
 static void confirmClearMediaCache(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear Media Cache?"
-                                                                  message:@"Removes cached high-res artwork, provider assets, and track metadata (up to 150 MB LRU). Lyrics cache is kept."
+                                                                  message:@"Removes cached album artwork and track metadata. Saved lyrics are kept."
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Clear Media Cache" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         SGMediaCacheClearAll();
@@ -381,18 +380,18 @@ static void confirmClearMediaCache(void) {
 
 SGModRow *SGLyricsClearCacheRow(void) {
     return SGWithSymbol(
-        SGStatActionRow(@"Clear Lyrics Cache",
-                        @"Removes cached track lyrics & timings",
+        SGStatActionRow(@"Lyrics Cache",
+                        @"Saved lyrics and timing data",
                         ^NSString *{ return SGLyricsCacheFormattedSize(); },
                         ^{ confirmClearLyricsCache(); }),
-        @"trash"
+        @"quote.bubble.fill"
     );
 }
 
 SGModRow *SGLyricsClearMediaCacheRow(void) {
     return SGWithSymbol(
-        SGStatActionRow(@"Clear Media Cache",
-                        @"Artwork, provider assets & metadata (150 MB LRU)",
+        SGStatActionRow(@"Media Cache",
+                        @"Cached artwork and track metadata",
                         ^NSString *{ return SGMediaCacheFormattedDiskUsage(); },
                         ^{ confirmClearMediaCache(); }),
         @"photo.on.rectangle"

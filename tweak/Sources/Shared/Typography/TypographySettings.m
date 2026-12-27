@@ -30,7 +30,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"App Font";
+    self.title = @"Typography";
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _builtinIDs = SGAppFontBuiltinIDs();
     _customFonts = SGAppFontImportedFonts();
@@ -53,11 +53,11 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
 }
 
 - (void)promptRestartForChoice:(NSString *)displayName {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"App Font Updated"
-                                                                   message:[NSString stringWithFormat:@"\"%@\" is now active for new views and Prism screens. Restart Spotify now so already-loaded Spotify screens switch over cleanly.", displayName]
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Font Updated"
+                                                                   message:[NSString stringWithFormat:@"\"%@\" is active for new views. Restart Spotify to update all existing screens.", displayName]
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Restart Spotify" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         SGRestartSpotify();
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -122,9 +122,9 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     switch ((SGFontSection)section) {
-        case SGFontSectionPreview: return @"Live Preview";
-        case SGFontSectionBuiltIn: return @"Built-in Typefaces";
-        case SGFontSectionCustom:  return @"Custom Fonts (.ttf / .otf)";
+        case SGFontSectionPreview: return @"Preview";
+        case SGFontSectionBuiltIn: return @"Built-In Fonts";
+        case SGFontSectionCustom:  return @"Imported Fonts";
         case SGFontSectionActions: return nil;
         default: return nil;
     }
@@ -133,10 +133,10 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == SGFontSectionCustom) {
-        return @"Imported fonts are stored locally in Application Support and registered automatically on launch. Swipe left on an imported font to delete it.";
+        return @"Import TrueType or OpenType font files from Files. Swipe left on an imported font to remove it.";
     }
     if (section == SGFontSectionActions) {
-        return @"Spotify icon glyphs, SF Symbols, Emoji, and tabular playback timestamps are strictly protected. Restart Spotify for already-created screens to pick up the new typeface everywhere.";
+        return @"App icons, symbols, and emoji always remain unaffected. Restart Spotify to apply across all already-loaded screens.";
     }
     return nil;
 }
@@ -247,7 +247,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
                 cell.accessoryType = UITableViewCellAccessoryCheckmark;
             }
         } else {
-            cell.textLabel.text = @"Import Custom Font (.ttf / .otf)";
+            cell.textLabel.text = @"Import Custom Font…";
             cell.textLabel.textColor = SGGreen();
             cell.textLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
             UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
@@ -259,11 +259,11 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
 
     if (indexPath.section == SGFontSectionActions) {
         if (SGAppFontOverrideActive() && indexPath.row == 0) {
-            cell.textLabel.text = @"Reset to Default (Spotify)";
+            cell.textLabel.text = @"Reset to Default";
             cell.textLabel.textColor = [UIColor colorWithRed:1.0 green:0.36 blue:0.36 alpha:1.0];
             cell.textLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightMedium];
         } else {
-            cell.textLabel.text = @"Restart Spotify to Apply Everywhere";
+            cell.textLabel.text = @"Restart Spotify";
             cell.textLabel.textColor = SGGreen();
             cell.textLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
         }

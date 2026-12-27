@@ -31,29 +31,29 @@ static void promptGreetingName(void) {
 }
 
 UIViewController *SGRHomeSettingsPage(void) {
-    SGModRow *nameRow = SGWithSymbol(SGStatActionRow(@"Greeting name", nil, ^NSString *{
+    SGModRow *nameRow = SGWithSymbol(SGStatActionRow(@"Greeting Name", nil, ^NSString *{
         NSString *custom = [NSUserDefaults.standardUserDefaults stringForKey:SGRKeyHomeGreetingName];
-        return custom.length ? custom : @"Auto";
+        return custom.length ? custom : @"Automatic";
     }, ^{
         promptGreetingName();
     }), @"person.crop.circle");
 
     return [[SGModPage alloc] initWithTitle:@"Home" intro:SGRestartNote sections:@[
         SGSection(@"Header", @[
-            SGWithSymbol(SGSwitchRow(@"Personalized greeting",
-                                     @"Shows a time-of-day greeting at the top of Home",
+            SGWithSymbol(SGSwitchRow(@"Personalized Greeting",
+                                     @"Show a time-of-day greeting at the top of Home",
                                      SGRKeyHomeGreeting), @"hand.wave.fill"),
             nameRow,
         ]),
-        SGSection(@"Shelf Decluttering", @[
-            SGWithSymbol(SGSwitchRow(@"Hide promo banners",
-                                     @"Removes promo cards, upsells, and muted preview banners",
+        SGSection(@"Content Filtering", @[
+            SGWithSymbol(SGSwitchRow(@"Hide Promotional Banners",
+                                     @"Remove upsells, promo cards, and preview banners",
                                      SGRKeyHomeHidePromo), @"megaphone.fill"),
-            SGWithSymbol(SGSwitchRow(@"Hide merch & live events",
-                                     @"Hides artist merch, tour dates, and concert shelves",
+            SGWithSymbol(SGSwitchRow(@"Hide Merch & Live Events",
+                                     @"Hide artist merchandise, tours, and concert shelves",
                                      SGRKeyHomeHideMerch), @"bag.fill"),
-            SGWithSymbol(SGSwitchRow(@"Hide podcasts & audiobooks",
-                                     @"Keeps Home focused strictly on music shelves",
+            SGWithSymbol(SGSwitchRow(@"Hide Podcasts & Audiobooks",
+                                     @"Keep Home focused exclusively on music",
                                      SGRKeyHomeHidePodcasts), @"antenna.radiowaves.left.and.right"),
         ]),
     ] footer:nil];

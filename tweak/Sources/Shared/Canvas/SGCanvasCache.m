@@ -833,31 +833,41 @@ static BOOL transcodeSquareLockScreen540(NSURL *srcURL, NSURL *destURL) {
     if (!srcURL || !fileExistsNonEmpty(srcURL) || !key.length || !aspectTag.length) return nil;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *dst = [_lockScreenDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@_%@.mp4", key, aspectTag]];
-    if (!fileExistsNonEmpty(dst)) {
+    if (fileExistsNonEmpty(dst)) {
+        // Touch mtime so the active file is never pruned while mediaremoted is reading it.
+        [fm setAttributes:@{NSFileModificationDate: NSDate.date} ofItemAtPath:dst.path error:nil];
+    } else {
+        // Stage to a temp sibling and move atomically so mediaremoted never observes a half-written file.
+        NSURL *tmp = [_lockScreenDir URLByAppendingPathComponent:[NSString stringWithFormat:@".stage_%@.mp4", NSUUID.UUID.UUIDString]];
+        [fm removeItemAtURL:tmp error:nil];
+        NSError *copyErr = nil;
+        if (![fm copyItemAtURL:srcURL toURL:tmp error:&copyErr]) {
+            [fm removeItemAtURL:tmp error:nil];
+            return srcURL.URLByResolvingSymlinksInPath ?: srcURL;
+        }
         [fm removeItemAtURL:dst error:nil];
-        NSError *linkErr = nil;
-        if (![fm linkItemAtURL:srcURL toURL:dst error:&linkErr]) {
-            NSError *copyErr = nil;
-            if (![fm copyItemAtURL:srcURL toURL:dst error:&copyErr]) {
-                return srcURL.URLByResolvingSymlinksInPath ?: srcURL;
-            }
+        if (![fm moveItemAtURL:tmp toURL:dst error:nil]) {
+            [fm removeItemAtURL:tmp error:nil];
+            return srcURL.URLByResolvingSymlinksInPath ?: srcURL;
         }
     }
-    // Keep only the 8 most recent Lock Screen files (~4 tracks x 2 aspects) so disk footprint stays tiny.
+    // Keep only the 10 most recent Lock Screen files (~5 tracks x 2 aspects), never deleting current track's files.
+    NSString *keepPrefix = [key stringByAppendingString:@"_"];
     NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:_lockScreenDir
                                 includingPropertiesForKeys:@[NSURLContentModificationDateKey]
                                                    options:NSDirectoryEnumerationSkipsHiddenFiles
                                                      error:nil];
-    if (files.count > 8) {
+    if (files.count > 10) {
         NSArray<NSURL *> *sorted = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
             NSDate *da = nil, *db = nil;
             [a getResourceValue:&da forKey:NSURLContentModificationDateKey error:nil];
             [b getResourceValue:&db forKey:NSURLContentModificationDateKey error:nil];
             return [(da ?: [NSDate distantPast]) compare:(db ?: [NSDate distantPast])];
         }];
-        NSUInteger toDelete = sorted.count - 8;
+        NSUInteger toDelete = sorted.count - 10;
         for (NSUInteger i = 0; i < toDelete; i++) {
-            if (![sorted[i].lastPathComponent isEqualToString:dst.lastPathComponent]) {
+            NSString *nm = sorted[i].lastPathComponent;
+            if (![nm hasPrefix:keepPrefix]) {
                 [fm removeItemAtURL:sorted[i] error:nil];
             }
         }
