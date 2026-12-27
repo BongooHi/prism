@@ -16,6 +16,7 @@
 #import "Native/Player/NowPlaying.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/LiveActivity/LiveActivity.h"
+#import "Shared/Typography/Typography.h"
 #import "Redesigned/Lyrics/LyricsText.h"
 #import "Redesigned/Navbar/Navbar.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
@@ -52,10 +53,17 @@ static SGModRow *unavailableRow(void) {
     return SGWithSymbol(row, @"sparkles");
 }
 
+static SGModRow *appFontRow(void) {
+    SGModRow *row = SGWithSymbol(SGPageRow(@"App Font", ^UIViewController *{ return SGTypographySettingsPage(); }), @"textformat");
+    row.value = ^NSString *{ return SGAppFontCurrentDisplayName(); };
+    return row;
+}
+
 SGModSection *SGAppearanceSection(void) {
     if (!SGRedesignAvailable()) {
         NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObject:unavailableRow()];
         [rows addObjectsFromArray:SGNativeAppearanceRows()];
+        [rows addObject:appFontRow()];
         [rows addObject:SGAppIconRow()];
         return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify. App Icon applies immediately.");
     }
@@ -81,6 +89,7 @@ SGModSection *SGAppearanceSection(void) {
         return custom > 0 ? [NSString stringWithFormat:@"%lu custom", (unsigned long)custom] : nil;
     };
     [rows addObject:artistHeaders];
+    [rows addObject:appFontRow()];
     [rows addObject:SGAppIconRow()];
     return SGNotedSection(@"Appearance", rows, @"Changes apply after you restart Spotify. App Icon and Artwork Layout preview apply immediately.");
 }

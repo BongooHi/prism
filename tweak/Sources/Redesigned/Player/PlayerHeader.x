@@ -115,15 +115,18 @@ static void styleAddButtonAppearance(UIView *addContainer, BOOL visible) {
     SGRGlyphView *star = objc_getAssociatedObject(addContainer, &kStarGlyphKey);
 
     if (starMode) {
+        static const CGFloat kStarPointSize = 24.0;
         if (!star) {
             star = [[SGRGlyphView alloc] initWithSymbol:(liked ? @"star.fill" : @"star")
-                                              pointSize:18.0
+                                              pointSize:kStarPointSize
                                                  weight:UIImageSymbolWeightSemibold];
             star.userInteractionEnabled = NO;
             star.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                                     UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
             objc_setAssociatedObject(addContainer, &kStarGlyphKey, star, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        // Allow the larger 24pt star to render cleanly without clipping inside Spotify's inner button frame.
+        if (addContainer.clipsToBounds) addContainer.clipsToBounds = NO;
         // Keep addContainer alpha=1 so Spotify's native button receives all touches; hide only native visuals.
         for (UIView *sub in addContainer.subviews) {
             if (sub == star) continue;
@@ -133,7 +136,8 @@ static void styleAddButtonAppearance(UIView *addContainer, BOOL visible) {
         [addContainer bringSubviewToFront:star];
         star.alpha = 1.0;
         NSString *wantSym = liked ? @"star.fill" : @"star";
-        if (![star.symbol isEqualToString:wantSym]) [star setSymbol:wantSym animated:YES];
+        BOOL symChanged = ![star.symbol isEqualToString:wantSym];
+        [star setSymbol:wantSym pointSize:kStarPointSize weight:UIImageSymbolWeightSemibold animated:symChanged];
         [star resetToNativeSize];
         star.tintColor = liked ? UIColor.whiteColor : SGRSecondary();
         [CATransaction begin];

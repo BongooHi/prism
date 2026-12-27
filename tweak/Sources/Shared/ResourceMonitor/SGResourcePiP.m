@@ -31,12 +31,12 @@ static NSString *pipFormatCacheBytes(unsigned long long bytes) {
     return [NSString stringWithFormat:@"%.1f MB", (double)bytes / (1024.0 * 1024.0)];
 }
 
-static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
-    switch (state) {
-        case NSProcessInfoThermalStateNominal:  return [UIColor colorWithRed:0.20 green:0.84 blue:0.44 alpha:1.0];
-        case NSProcessInfoThermalStateFair:     return [UIColor colorWithRed:0.98 green:0.80 blue:0.20 alpha:1.0];
-        case NSProcessInfoThermalStateSerious:  return [UIColor colorWithRed:1.00 green:0.56 blue:0.18 alpha:1.0];
-        case NSProcessInfoThermalStateCritical: return [UIColor colorWithRed:1.00 green:0.27 blue:0.27 alpha:1.0];
+static UIColor *thermalLevelColor(SGThermalLevel level) {
+    switch (level) {
+        case SGThermalLevelNormal:       return [UIColor colorWithRed:0.20 green:0.84 blue:0.44 alpha:1.0];
+        case SGThermalLevelSlightlyWarm: return [UIColor colorWithRed:0.98 green:0.80 blue:0.20 alpha:1.0];
+        case SGThermalLevelHot:          return [UIColor colorWithRed:1.00 green:0.56 blue:0.18 alpha:1.0];
+        case SGThermalLevelCritical:     return [UIColor colorWithRed:1.00 green:0.27 blue:0.27 alpha:1.0];
     }
     return [UIColor colorWithRed:0.20 green:0.84 blue:0.44 alpha:1.0];
 }
@@ -240,7 +240,7 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
 
     _pillDot = [[UIView alloc] initWithFrame:CGRectMake(11, 12, 8, 8)];
     _pillDot.layer.cornerRadius = 4.0;
-    _pillDot.backgroundColor = thermalBadgeColor(NSProcessInfoThermalStateNominal);
+    _pillDot.backgroundColor = thermalLevelColor(SGThermalLevelNormal);
     [_pillView addSubview:_pillDot];
 
     _pillLabel = [[UILabel alloc] initWithFrame:CGRectMake(24, 0, kPillSize.width - 32, kPillSize.height)];
@@ -259,7 +259,7 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
 
     _cardDot = [[UIView alloc] initWithFrame:CGRectMake(12, 13, 8, 8)];
     _cardDot.layer.cornerRadius = 4.0;
-    _cardDot.backgroundColor = thermalBadgeColor(NSProcessInfoThermalStateNominal);
+    _cardDot.backgroundColor = thermalLevelColor(SGThermalLevelNormal);
     [_cardView addSubview:_cardDot];
 
     _cardTitle = [[UILabel alloc] initWithFrame:CGRectMake(25, 8, 92, 18)];
@@ -271,13 +271,13 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
     _cardThermalPill = [[UILabel alloc] initWithFrame:CGRectMake(120, 9, 102, 16)];
     _cardThermalPill.font = [UIFont monospacedDigitSystemFontOfSize:9.0 weight:UIFontWeightBold];
     _cardThermalPill.textColor = UIColor.blackColor;
-    _cardThermalPill.backgroundColor = thermalBadgeColor(NSProcessInfoThermalStateNominal);
+    _cardThermalPill.backgroundColor = thermalLevelColor(SGThermalLevelNormal);
     _cardThermalPill.textAlignment = NSTextAlignmentCenter;
     _cardThermalPill.adjustsFontSizeToFitWidth = YES;
     _cardThermalPill.minimumScaleFactor = 0.75;
     _cardThermalPill.layer.cornerRadius = 8.0;
     _cardThermalPill.clipsToBounds = YES;
-    _cardThermalPill.text = @"NOMINAL";
+    _cardThermalPill.text = @"NORMAL";
     [_cardView addSubview:_cardThermalPill];
 
     UIImageSymbolConfiguration *btnCfg = [UIImageSymbolConfiguration configurationWithPointSize:11.5 weight:UIImageSymbolWeightBold];
@@ -445,12 +445,12 @@ static UIColor *thermalBadgeColor(NSProcessInfoThermalState state) {
 
 - (void)renderSnapshot:(SGResourceSnapshot *)snap {
     if (!snap || !_container) return;
-    UIColor *tColor = thermalBadgeColor(snap.thermalState);
+    UIColor *tColor = thermalLevelColor(snap.thermalLevel);
     _pillDot.backgroundColor = tColor;
     _cardDot.backgroundColor = tColor;
     _cardThermalPill.backgroundColor = tColor;
-    NSString *badge = [snap thermalShortBadge];
-    _cardThermalPill.text = badge;
+    NSString *badge = [snap thermalLevelLabel];
+    _cardThermalPill.text = badge.uppercaseString;
 
     BOOL normMode = SGResourceMonitorNormalizedCPU();
     double shownCPU = normMode ? snap.normalizedCPUPercent : snap.totalCPUPercent;

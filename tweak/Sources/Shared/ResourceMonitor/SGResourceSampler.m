@@ -57,33 +57,34 @@ static NSString *pressureLevelName(NSInteger level) {
     return @"Nominal";
 }
 
-- (NSString *)temperatureSensorLabel {
-    switch (self.temperatureSource) {
-        case SGTemperatureSourceHardwareIOHID:      return @"Hardware (IOHID)";
-        case SGTemperatureSourceHardwareIOKit:      return @"Hardware (IOKit)";
-        case SGTemperatureSourceEstimatedSandbox:   return @"Estimated (Sandbox)";
+- (NSString *)thermalLevelLabel {
+    switch (self.thermalLevel) {
+        case SGThermalLevelNormal:       return @"Normal";
+        case SGThermalLevelSlightlyWarm: return @"Slightly Warm";
+        case SGThermalLevelHot:          return @"Hot";
+        case SGThermalLevelCritical:     return @"Critical";
     }
-    return @"Estimated (Sandbox)";
+    return @"Normal";
+}
+
+- (NSString *)thermalDetailNote {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (self.thermalPressureLevel >= 0) {
+        [parts addObject:[NSString stringWithFormat:@"P%ld/4", (long)self.thermalPressureLevel]];
+    }
+    if (self.temperatureSource != SGTemperatureSourceNone &&
+        self.batteryTempCelsius >= 20.0 && self.batteryTempCelsius <= 50.0) {
+        [parts addObject:[NSString stringWithFormat:@"Battery %.1f°C", self.batteryTempCelsius]];
+    }
+    return parts.count ? [parts componentsJoinedByString:@" · "] : [self thermalStateLabel];
 }
 
 - (NSString *)thermalSummary {
-    NSString *pTag = self.thermalPressureLevel >= 0
-        ? [NSString stringWithFormat:@"P%ld", (long)self.thermalPressureLevel]
-        : [self thermalStateLabel];
-    if (self.temperatureSource != SGTemperatureSourceEstimatedSandbox && self.temperatureCelsius > 0.0) {
-        return [NSString stringWithFormat:@"%.1f°C · %@", self.temperatureCelsius, pTag];
-    }
-    return [NSString stringWithFormat:@"~%.0f°C est · %@", self.temperatureCelsius, pTag];
+    return [self thermalLevelLabel];
 }
 
 - (NSString *)thermalShortBadge {
-    NSString *pTag = self.thermalPressureLevel >= 0
-        ? [NSString stringWithFormat:@" P%ld", (long)self.thermalPressureLevel]
-        : @"";
-    if (self.temperatureSource != SGTemperatureSourceEstimatedSandbox && self.temperatureCelsius > 0.0) {
-        return [NSString stringWithFormat:@"%.1f°C%@", self.temperatureCelsius, pTag];
-    }
-    return [NSString stringWithFormat:@"~%.0f°C est%@", self.temperatureCelsius, pTag];
+    return [self thermalLevelLabel];
 }
 
 - (NSString *)formattedReport {
@@ -99,10 +100,10 @@ static NSString *pressureLevelName(NSInteger level) {
         formatBytesCompact(self.cacheRAMBytes),
         formatBytesCompact(self.mediaCacheRAMBytes)];
     NSString *pName = pressureLevelName(self.thermalPressureLevel);
-    [s appendFormat:@"Thermal: %@%@ · Sensor: %@ (Throttle: %@)\n",
-        [self thermalSummary],
+    [s appendFormat:@"Thermal: %@ (%@%@) · Throttle: %@\n",
+        [self thermalLevelLabel],
+        [self thermalDetailNote],
         pName ? [NSString stringWithFormat:@" [%@]", pName] : @"",
-        [self temperatureSensorLabel],
         self.powerThrottled ? @"ACTIVE" : @"Off"];
     if (self.fps >= 0) [s appendFormat:@"FPS: %.0f fps\n", self.fps];
 
@@ -294,59 +295,54 @@ typedef struct {
 
 static SGThermalSensorState sg_sensor;
 
-static double readIOHIDTemperatureC(void) {
-    if (!sg_sensor.hidClient || !sg_sensor.hidCopyServices || !sg_sensor.hidCopyEvent || !sg_sensor.hidEventGetFloat) {
+// Strict battery/chassis filter: target ONLY "gas gauge battery" / battery pack sensors
+// in [20, 50] °C and explicitly reject raw silicon die hotspots (PMU tdie*, PMU tcal, SoC/GPU/CPU die).
+static BOOL isAllowedBatterySensorName(NSString *product) {
+    if (!product.length) return NO;
+    NSString *lo = product.lowercaseString;
+    if ([lo containsString:@"tdie"] || [lo containsString:@"tcal"] || [lo containsString:@"pmu"] ||
+        [lo containsString:@"soc"]  || [lo containsString:@"die"]  || [lo containsString:@"cpu"] ||
+        [lo containsString:@"gpu"]  || [lo containsString:@"ane"]  || [lo containsString:@"nand"] ||
+        [lo containsString:@"hotspot"] || [lo containsString:@"charger"]) {
+        return NO;
+    }
+    return [lo containsString:@"gas gauge"] || [lo containsString:@"battery"];
+}
+
+static double readIOHIDBatteryTemperatureC(void) {
+    if (!sg_sensor.hidClient || !sg_sensor.hidCopyServices || !sg_sensor.hidCopyEvent ||
+        !sg_sensor.hidEventGetFloat || !sg_sensor.hidCopyProperty) {
         return -1.0;
     }
     CFArrayRef services = sg_sensor.hidCopyServices(sg_sensor.hidClient);
     if (!services) return -1.0;
 
-    enum { kMaxVals = 64 };
-    double vals[kMaxVals];
-    int valCount = 0;
-    double preferredTemp = -1.0;
-
+    double batteryTemp = -1.0;
     CFIndex n = CFArrayGetCount(services);
     for (CFIndex i = 0; i < n; i++) {
         CFTypeRef svc = CFArrayGetValueAtIndex(services, i);
         if (!svc) continue;
+        CFTypeRef prod = sg_sensor.hidCopyProperty(svc, CFSTR("Product"));
+        if (!prod) continue;
+        BOOL matched = NO;
+        if (CFGetTypeID(prod) == CFStringGetTypeID()) {
+            matched = isAllowedBatterySensorName((__bridge NSString *)prod);
+        }
+        CFRelease(prod);
+        if (!matched) continue;
+
         // kIOHIDEventTypeTemperature = 15, field base = (15 << 16).
         CFTypeRef ev = sg_sensor.hidCopyEvent(svc, 15, 0, 0);
         if (!ev) continue;
         double c = sg_sensor.hidEventGetFloat(ev, (15U << 16));
         CFRelease(ev);
-        if (!(c >= 15.0 && c <= 90.0)) continue;
-
-        if (valCount < kMaxVals) vals[valCount++] = c;
-        if (preferredTemp < 0.0 && sg_sensor.hidCopyProperty) {
-            CFTypeRef prod = sg_sensor.hidCopyProperty(svc, CFSTR("Product"));
-            if (prod) {
-                if (CFGetTypeID(prod) == CFStringGetTypeID()) {
-                    NSString *name = ((__bridge NSString *)prod).lowercaseString;
-                    if ([name containsString:@"gas gauge"] || [name containsString:@"battery"] ||
-                        [name containsString:@"pmu"] || [name containsString:@"die"]) {
-                        preferredTemp = c;
-                    }
-                }
-                CFRelease(prod);
-            }
+        if (c >= 20.0 && c <= 50.0) {
+            batteryTemp = c;
+            break;
         }
     }
     CFRelease(services);
-
-    if (preferredTemp > 0.0) return preferredTemp;
-    if (valCount == 0) return -1.0;
-    // Insertion sort tiny array and take median to avoid outlier sensor spikes.
-    for (int i = 1; i < valCount; i++) {
-        double key = vals[i];
-        int j = i - 1;
-        while (j >= 0 && vals[j] > key) {
-            vals[j + 1] = vals[j];
-            j--;
-        }
-        vals[j + 1] = key;
-    }
-    return vals[valCount / 2];
+    return batteryTemp;
 }
 
 static double readIOKitPowerSourceTempC(const char *svcName, CFStringRef propKey) {
@@ -365,7 +361,8 @@ static double readIOKitPowerSourceTempC(const char *svcName, CFStringRef propKey
         int64_t raw = 0;
         if (CFNumberGetValue((CFNumberRef)prop, kCFNumberSInt64Type, &raw) && raw > 0) {
             double c = (raw > 200) ? ((double)raw / 100.0) : (double)raw;
-            if (c >= 15.0 && c <= 90.0) tempC = c;
+            // Strictly clamp to realistic chassis/battery range [20, 50] °C.
+            if (c >= 20.0 && c <= 50.0) tempC = c;
         }
     }
     CFRelease(prop);
@@ -375,12 +372,12 @@ static double readIOKitPowerSourceTempC(const char *svcName, CFStringRef propKey
 static void probeThermalSensorsOnce(void) {
     if (sg_sensor.probed) return;
     sg_sensor.probed = YES;
-    sg_sensor.source = SGTemperatureSourceEstimatedSandbox;
+    sg_sensor.source = SGTemperatureSourceNone;
 
     void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
     if (!handle) return;
 
-    // 1. Probe IOHIDEventSystemClient (PrimaryUsagePage = 0xff00, PrimaryUsage = 0x05).
+    // 1. Probe IOHIDEventSystemClient specifically for "gas gauge battery" (ignoring PMU tdie/tcal).
     SGIOHIDClientCreateFn fnCreate = (SGIOHIDClientCreateFn)dlsym(handle, "IOHIDEventSystemClientCreate");
     SGIOHIDClientSetMatchingFn fnMatch = (SGIOHIDClientSetMatchingFn)dlsym(handle, "IOHIDEventSystemClientSetMatching");
     sg_sensor.hidCopyServices = (SGIOHIDClientCopyServicesFn)dlsym(handle, "IOHIDEventSystemClientCopyServices");
@@ -388,7 +385,8 @@ static void probeThermalSensorsOnce(void) {
     sg_sensor.hidEventGetFloat = (SGIOHIDEventGetFloatValueFn)dlsym(handle, "IOHIDEventGetFloatValue");
     sg_sensor.hidCopyProperty = (SGIOHIDServiceCopyPropertyFn)dlsym(handle, "IOHIDServiceClientCopyProperty");
 
-    if (fnCreate && fnMatch && sg_sensor.hidCopyServices && sg_sensor.hidCopyEvent && sg_sensor.hidEventGetFloat) {
+    if (fnCreate && fnMatch && sg_sensor.hidCopyServices && sg_sensor.hidCopyEvent &&
+        sg_sensor.hidEventGetFloat && sg_sensor.hidCopyProperty) {
         CFTypeRef client = fnCreate(kCFAllocatorDefault);
         if (client) {
             NSDictionary *match = @{
@@ -397,7 +395,7 @@ static void probeThermalSensorsOnce(void) {
             };
             fnMatch(client, (__bridge CFDictionaryRef)match);
             sg_sensor.hidClient = client;
-            if (readIOHIDTemperatureC() > 0.0) {
+            if (readIOHIDBatteryTemperatureC() > 0.0) {
                 sg_sensor.source = SGTemperatureSourceHardwareIOHID;
                 return;
             }
@@ -426,49 +424,37 @@ static void probeThermalSensorsOnce(void) {
     }
 }
 
-static double sampleTemperatureC(NSInteger pressureLevel, NSProcessInfoThermalState state,
-                                 BOOL isCharging, double sustainedNormCPU,
-                                 SGTemperatureSource *sourceOut) {
+static double sampleBatteryTemperatureC(SGTemperatureSource *sourceOut) {
     probeThermalSensorsOnce();
     if (sg_sensor.source == SGTemperatureSourceHardwareIOHID) {
-        double c = readIOHIDTemperatureC();
-        if (c > 0.0) {
+        double c = readIOHIDBatteryTemperatureC();
+        if (c >= 20.0 && c <= 50.0) {
             if (sourceOut) *sourceOut = SGTemperatureSourceHardwareIOHID;
             return c;
         }
     } else if (sg_sensor.source == SGTemperatureSourceHardwareIOKit) {
         double c = readIOKitPowerSourceTempC(sg_sensor.ioServiceName, sg_sensor.ioPropKey);
-        if (c > 0.0) {
+        if (c >= 20.0 && c <= 50.0) {
             if (sourceOut) *sourceOut = SGTemperatureSourceHardwareIOKit;
             return c;
         }
     }
+    if (sourceOut) *sourceOut = SGTemperatureSourceNone;
+    return -1.0;
+}
 
-    // Sandbox-blocked fallback: clearly labeled estimate derived from OS thermal pressure,
-    // NSProcessInfo.thermalState, charging heat, and sustained normalized CPU load.
-    if (sourceOut) *sourceOut = SGTemperatureSourceEstimatedSandbox;
-    double baseFromState = 31.0;
-    switch (state) {
-        case NSProcessInfoThermalStateNominal:  baseFromState = 31.0; break;
-        case NSProcessInfoThermalStateFair:     baseFromState = 37.0; break;
-        case NSProcessInfoThermalStateSerious:  baseFromState = 42.0; break;
-        case NSProcessInfoThermalStateCritical: baseFromState = 46.5; break;
+static SGThermalLevel classifyThermalLevel(NSInteger pressureLevel, NSProcessInfoThermalState state, double batteryTempC) {
+    BOOL hasBat = (batteryTempC >= 20.0 && batteryTempC <= 50.0);
+    if (state == NSProcessInfoThermalStateCritical || pressureLevel >= 3 || (hasBat && batteryTempC >= 44.0)) {
+        return SGThermalLevelCritical;
     }
-    double base = baseFromState;
-    if (pressureLevel >= 0) {
-        double baseFromPressure = 31.0;
-        switch (pressureLevel) {
-            case 0: baseFromPressure = 31.0; break;
-            case 1: baseFromPressure = 37.5; break;
-            case 2: baseFromPressure = 41.5; break;
-            case 3: baseFromPressure = 45.0; break;
-            default: baseFromPressure = 48.5; break;
-        }
-        base = 0.6 * baseFromPressure + 0.4 * baseFromState;
+    if (state == NSProcessInfoThermalStateSerious || pressureLevel == 2 || (hasBat && batteryTempC >= 39.5)) {
+        return SGThermalLevelHot;
     }
-    double chargeAdd = isCharging ? 2.2 : 0.0;
-    double cpuAdd = fmin(4.5, fmax(0.0, sustainedNormCPU * 0.065));
-    return base + chargeAdd + cpuAdd;
+    if (state == NSProcessInfoThermalStateFair || pressureLevel == 1 || (hasBat && batteryTempC >= 35.5)) {
+        return SGThermalLevelSlightlyWarm;
+    }
+    return SGThermalLevelNormal;
 }
 
 static NSInteger readDarwinThermalPressureLevel(void) {
@@ -1187,13 +1173,14 @@ typedef struct {
     double normCPU = fmin(100.0, totalCPU / (double)activeCores);
     _sustainedNormCPU = _hasPrevSample ? (0.35 * normCPU + 0.65 * _sustainedNormCPU) : normCPU;
 
-    // 5. Thermal state, Darwin pressure level, and hardware/estimated °C readout.
+    // 5. Thermal state, Darwin pressure level, validated battery temp, and human-readable thermal level.
     snap.thermalState = NSProcessInfo.processInfo.thermalState;
     snap.thermalPressureLevel = readDarwinThermalPressureLevel();
-    SGTemperatureSource tempSrc = SGTemperatureSourceEstimatedSandbox;
-    snap.temperatureCelsius = sampleTemperatureC(snap.thermalPressureLevel, snap.thermalState,
-                                                 _isChargingCached, _sustainedNormCPU, &tempSrc);
+    SGTemperatureSource tempSrc = SGTemperatureSourceNone;
+    double batTemp = sampleBatteryTemperatureC(&tempSrc);
+    snap.batteryTempCelsius = batTemp;
     snap.temperatureSource = tempSrc;
+    snap.thermalLevel = classifyThermalLevel(snap.thermalPressureLevel, snap.thermalState, batTemp);
     snap.powerThrottled = SGPowerIsThrottled();
 
     // 6. Group & EMA-smooth subsystems (alpha = 0.42) with strict-weak-order 0.5% bin sorting.

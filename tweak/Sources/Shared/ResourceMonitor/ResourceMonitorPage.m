@@ -371,7 +371,7 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
     UILabel *ovHdr = makeSectionHeader(@"System Overview (1 Hz)");
     UIView *t1 = makeTile(@"App CPU", &_cpuVal);
     UIView *t2 = makeTile(@"RAM (phys_footprint)", &_ramVal);
-    UIView *t3 = makeTile(@"Thermal / Temp", &_thermalVal);
+    UIView *t3 = makeTile(@"Thermal", &_thermalVal);
     UIView *t4 = makeTile(@"Live FPS", &_fpsVal);
 
     UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[t1, t2]];
@@ -620,25 +620,25 @@ static UIView *makeTile(NSString *title, UILabel * __strong *valueOut) {
         ? [NSString stringWithFormat:@"%.1f%%", snap.normalizedCPUPercent]
         : [NSString stringWithFormat:@"%.1f%%", snap.totalCPUPercent];
     _ramVal.text = [NSString stringWithFormat:@"%.1f MB", snap.physFootprintMB];
-    _thermalVal.text = [snap thermalSummary];
-    switch (snap.thermalState) {
-        case NSProcessInfoThermalStateNominal:  _thermalVal.textColor = [UIColor colorWithRed:0.22 green:0.86 blue:0.46 alpha:1.0]; break;
-        case NSProcessInfoThermalStateFair:     _thermalVal.textColor = [UIColor colorWithRed:0.98 green:0.80 blue:0.20 alpha:1.0]; break;
-        case NSProcessInfoThermalStateSerious:  _thermalVal.textColor = [UIColor colorWithRed:1.00 green:0.56 blue:0.18 alpha:1.0]; break;
-        case NSProcessInfoThermalStateCritical: _thermalVal.textColor = [UIColor colorWithRed:1.00 green:0.27 blue:0.27 alpha:1.0]; break;
+    _thermalVal.text = [snap thermalLevelLabel];
+    switch (snap.thermalLevel) {
+        case SGThermalLevelNormal:       _thermalVal.textColor = [UIColor colorWithRed:0.22 green:0.86 blue:0.46 alpha:1.0]; break;
+        case SGThermalLevelSlightlyWarm: _thermalVal.textColor = [UIColor colorWithRed:0.98 green:0.80 blue:0.20 alpha:1.0]; break;
+        case SGThermalLevelHot:          _thermalVal.textColor = [UIColor colorWithRed:1.00 green:0.56 blue:0.18 alpha:1.0]; break;
+        case SGThermalLevelCritical:     _thermalVal.textColor = [UIColor colorWithRed:1.00 green:0.27 blue:0.27 alpha:1.0]; break;
     }
     _fpsVal.text = snap.fps >= 0 ? [NSString stringWithFormat:@"%.0f fps", snap.fps] : @"--";
 
     unsigned long long totalCacheBytes = snap.cacheRAMBytes + snap.mediaCacheRAMBytes;
     _cacheSubLabel.text = [NSString stringWithFormat:
         @"Chip: %.1f%% (%.1f%% / %luc) · Sampler: %.2f%%\n"
-         "Sensor: %@ · Throttle: %@\n"
+         "Thermal: %@ · Throttle: %@\n"
          "SGCache: %@ (Core %@ · Media %@) · %lu th",
         snap.normalizedCPUPercent,
         snap.totalCPUPercent,
         (unsigned long)MAX((NSUInteger)1, snap.activeCoreCount),
         snap.samplerSelfCPUPercent,
-        [snap temperatureSensorLabel],
+        [snap thermalDetailNote],
         snap.powerThrottled ? @"ACTIVE" : @"Normal",
         formatRAMBytes(totalCacheBytes),
         formatRAMBytes(snap.cacheRAMBytes),

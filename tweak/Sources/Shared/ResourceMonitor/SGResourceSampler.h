@@ -4,9 +4,16 @@
 extern NSNotificationName const SGResourceSnapshotDidUpdateNotification;
 
 typedef NS_ENUM(NSInteger, SGTemperatureSource) {
-    SGTemperatureSourceEstimatedSandbox = 0,
+    SGTemperatureSourceNone             = 0,
     SGTemperatureSourceHardwareIOHID    = 1,
     SGTemperatureSourceHardwareIOKit    = 2,
+};
+
+typedef NS_ENUM(NSInteger, SGThermalLevel) {
+    SGThermalLevelNormal       = 0,
+    SGThermalLevelSlightlyWarm = 1,
+    SGThermalLevelHot          = 2,
+    SGThermalLevelCritical     = 3,
 };
 
 @interface SGThreadSample : NSObject
@@ -47,7 +54,8 @@ typedef NS_ENUM(NSInteger, SGTemperatureSource) {
 
 @property (nonatomic) NSProcessInfoThermalState thermalState;
 @property (nonatomic) NSInteger thermalPressureLevel;  // Darwin com.apple.system.thermalpressurelevel (0..4, or -1)
-@property (nonatomic) double temperatureCelsius;       // Real hardware °C when hardware sensor readable, else estimated °C
+@property (nonatomic) SGThermalLevel thermalLevel;     // Human-readable Normal / Slightly Warm / Hot / Critical
+@property (nonatomic) double batteryTempCelsius;       // Validated 20-50°C gas-gauge battery temp, or < 0 if unavailable
 @property (nonatomic) SGTemperatureSource temperatureSource;
 @property (nonatomic) BOOL powerThrottled;
 @property (nonatomic) double fps; // < 0 when FPS sampling is inactive
@@ -63,7 +71,8 @@ typedef NS_ENUM(NSInteger, SGTemperatureSource) {
 @property (nonatomic, copy) NSArray<SGThreadSample *> *topThreads;
 
 - (NSString *)thermalStateLabel;
-- (NSString *)temperatureSensorLabel;
+- (NSString *)thermalLevelLabel;
+- (NSString *)thermalDetailNote;
 - (NSString *)thermalSummary;
 - (NSString *)thermalShortBadge;
 - (NSString *)formattedReport;

@@ -33,13 +33,16 @@ static CGFloat colorRelativeLuminance(UIColor *color) {
 }
 
 static UIColor *deepControlBackdropTint(UIColor *raw) {
-    if (!raw) return [UIColor colorWithRed:0.04 green:0.05 blue:0.07 alpha:1.0];
+    if (!raw) return [UIColor colorWithRed:0.08 green:0.09 blue:0.13 alpha:1.0];
     CGFloat h = 0, s = 0, b = 0, a = 1;
     if ([raw getHue:&h saturation:&s brightness:&b alpha:&a]) {
-        // Keep a rich hue hint while ensuring deep dark contrast behind white foreground controls.
-        return [UIColor colorWithHue:h saturation:MIN(0.55, s * 0.72) brightness:MIN(0.11, MAX(0.03, b * 0.26)) alpha:1.0];
+        // Keep rich, luminous artwork color behind the blur so 1:1 & dark-edged canvases
+        // NEVER collapse into a pitch-black void under the lower controls.
+        CGFloat richSat = MIN(0.78, MAX(0.28, s * 0.92));
+        CGFloat richBri = MIN(0.42, MAX(0.18, b * 0.62));
+        return [UIColor colorWithHue:h saturation:richSat brightness:richBri alpha:1.0];
     }
-    return [UIColor colorWithRed:0.04 green:0.05 blue:0.07 alpha:1.0];
+    return [UIColor colorWithRed:0.08 green:0.09 blue:0.13 alpha:1.0];
 }
 
 // Fast 8x8 downsampled luminance estimate of the artwork's top and bottom halves so bright/white
@@ -144,11 +147,12 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _playerLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
     [_videoHost.layer addSublayer:_playerLayer];
 
-    // 2. Lower mirrored & stretched bottom-edge continuation sharing the EXACT same AVQueuePlayer
-    //    (lightweight companion AVPlayerLayer — zero second decoder, zero dark dead cutoff).
+    // 2. Lower full-bleed colored extension sharing the EXACT same AVQueuePlayer
+    //    (lightweight companion AVPlayerLayer — zero second decoder, zero pitch-black void).
     _mirrorHost = [[UIView alloc] initWithFrame:CGRectZero];
     _mirrorHost.clipsToBounds = YES;
     _mirrorHost.userInteractionEnabled = NO;
+    _mirrorHost.backgroundColor = _tintColor;
     [self addSubview:_mirrorHost];
 
     _mirrorPlayerLayer = [AVPlayerLayer layer];
@@ -160,16 +164,16 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _topScrim = [CAGradientLayer layer];
     [self.layer addSublayer:_topScrim];
 
-    // 4a. Progressive pre-feather blur (smooth ramp starting below the unobstructed upper canvas).
-    _lowerBlurSoft = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    // 4a. Progressive pre-feather blur (gentle ultra-thin feather starting tightly above the song title).
+    _lowerBlurSoft = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
     _lowerBlurSoft.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _lowerBlurSoft.userInteractionEnabled = NO;
     _lowerBlurSoft.contentView.userInteractionEnabled = NO;
     _lowerBlurSoftMask = [CAGradientLayer layer];
     _lowerBlurSoftMask.colors = @[
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.24].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.72].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.26].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.74].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
     ];
@@ -177,17 +181,18 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _lowerBlurSoft.layer.mask = _lowerBlurSoftMask;
     [self addSubview:_lowerBlurSoft];
 
-    // 4b. Strong frosted controls blur seated behind track info, scrubber, badge, transport, and footer.
-    _lowerBlurStrong = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
+    // 4b. Heavy vibrant blur (UIBlurEffectStyleDark lets live artwork colors glow smoothly through
+    //     without SystemThickMaterialDark's opaque dark-grey slab).
+    _lowerBlurStrong = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
     _lowerBlurStrong.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _lowerBlurStrong.userInteractionEnabled = NO;
     _lowerBlurStrong.contentView.userInteractionEnabled = NO;
     _lowerBlurStrongMask = [CAGradientLayer layer];
     _lowerBlurStrongMask.colors = @[
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.10].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.52].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.92].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.18].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.64].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.94].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:1.00].CGColor,
     ];
     _lowerBlurStrongMask.locations = @[@0.00, @0.14, @0.32, @0.50, @0.66];
@@ -250,26 +255,36 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
 
 - (void)applyAdaptiveScrims {
     UIColor *tint = _tintColor ?: deepControlBackdropTint(nil);
+    _mirrorHost.backgroundColor = tint;
+
     // Combine dominant color luminance with sampled artwork bottom-half luminance (0 = dark, 1 = bright white).
     CGFloat botLuma = MAX(_colorLuma, _coverBottomLuma);
     CGFloat topLuma = MAX(_colorLuma * 0.85, _coverTopLuma);
     // Normalized brightness boost in [0, 1] starting above dark threshold (0.18).
-    CGFloat boost = MIN(1.0, MAX(0.0, (botLuma - 0.16) / 0.54));
+    CGFloat boost = MIN(1.0, MAX(0.0, (botLuma - 0.18) / 0.56));
 
-    CGFloat a1 = 0.16 + 0.18 * boost;  // smooth ramp starting well above title/star/...
-    CGFloat a2 = 0.42 + 0.24 * boost;  // song title, artist, star & ... row (high contrast)
-    CGFloat a3 = 0.56 + 0.22 * boost;  // scrubber + audio badge zone
-    CGFloat a4 = 0.64 + 0.20 * boost;  // transport controls zone
-    CGFloat a5 = 0.70 + 0.18 * boost;  // footer & bottom safe area (lets live canvas hues glow through!)
+    // Balanced translucent contrast scrim: guarantees crisp white title/scrubber/button contrast
+    // over bright videos, while NEVER turning the lower controls zone into a pure-black slab.
+    CGFloat a1 = 0.06 + 0.12 * boost;  // gentle entry tightly above song title
+    CGFloat a2 = 0.18 + 0.18 * boost;  // song title, artist, star & ... row
+    CGFloat a3 = 0.26 + 0.20 * boost;  // scrubber + audio badge zone
+    CGFloat a4 = 0.32 + 0.20 * boost;  // transport controls zone
+    CGFloat a5 = 0.38 + 0.18 * boost;  // footer & bottom safe area (lush colored blur always visible)
 
-    UIColor *deep = [UIColor colorWithRed:0.02 green:0.02 blue:0.03 alpha:1.0];
+    // Hue-tinted dark shade (blended from the artwork's own color, never flat #000000).
+    CGFloat h = 0, s = 0, b = 0, al = 1;
+    UIColor *deepHue = [UIColor colorWithRed:0.04 green:0.04 blue:0.06 alpha:1.0];
+    if ([tint getHue:&h saturation:&s brightness:&b alpha:&al]) {
+        deepHue = [UIColor colorWithHue:h saturation:MIN(0.60, s * 0.75) brightness:0.09 alpha:1.0];
+    }
+
     _lowerGradient.colors = @[
         (id)[tint colorWithAlphaComponent:0.00].CGColor,
         (id)[tint colorWithAlphaComponent:a1].CGColor,
-        (id)[deep colorWithAlphaComponent:a2].CGColor,
-        (id)[deep colorWithAlphaComponent:a3].CGColor,
-        (id)[deep colorWithAlphaComponent:a4].CGColor,
-        (id)[deep colorWithAlphaComponent:a5].CGColor,
+        (id)[deepHue colorWithAlphaComponent:a2].CGColor,
+        (id)[deepHue colorWithAlphaComponent:a3].CGColor,
+        (id)[deepHue colorWithAlphaComponent:a4].CGColor,
+        (id)[deepHue colorWithAlphaComponent:a5].CGColor,
     ];
     if (!_lowerGradient.locations.count) {
         _lowerGradient.locations = @[@0.00, @0.14, @0.28, @0.45, @0.64, @1.00];
@@ -277,14 +292,14 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
 
     CGFloat topBoost = MIN(1.0, MAX(0.0, (topLuma - 0.20) / 0.55));
     _topScrim.colors = @[
-        (id)[UIColor colorWithWhite:0 alpha:0.32 + 0.22 * topBoost].CGColor,
-        (id)[UIColor colorWithWhite:0 alpha:0.12 + 0.12 * topBoost].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.30 + 0.22 * topBoost].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.10 + 0.12 * topBoost].CGColor,
         (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
     ];
     _topScrim.locations = @[@0.0, @0.46, @1.0];
 
-    CGFloat lyricsAlpha = 0.46 + 0.18 * boost;
-    _lyricsFullScrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:lyricsAlpha];
+    CGFloat lyricsAlpha = 0.42 + 0.18 * boost;
+    _lyricsFullScrim.backgroundColor = [deepHue colorWithAlphaComponent:lyricsAlpha];
 }
 
 - (void)setBaseTintColor:(UIColor *)color {
@@ -330,7 +345,6 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     CGFloat videoH = round(MIN(screenH * 0.74, titleTopY + 26.0));
     CGFloat totalH = MAX(b.size.height, screenH) + kBottomBleed;
     CGFloat mirrorH = MAX(1.0, totalH - videoH);
-    CGFloat stretchY = MAX(1.30, mirrorH / MAX(1.0, videoH));
 
     CGFloat softBlurTop = round(MAX(screenH * 0.44, titleTopY - 24.0));
     CGFloat strongBlurTop = round(MAX(screenH * 0.46, titleTopY - 16.0));
@@ -351,10 +365,14 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     [CATransaction setDisableActions:YES];
     _playerLayer.frame = _videoHost.bounds;
 
-    // Exact seamless mirror alignment: source bottom edge (y = videoH) maps to y = 0 of _mirrorHost.
-    _mirrorPlayerLayer.bounds = CGRectMake(0, 0, w, videoH);
-    _mirrorPlayerLayer.transform = CATransform3DMakeScale(1.0, -stretchY, 1.0);
-    _mirrorPlayerLayer.position = CGPointMake(w * 0.5, (videoH * stretchY) * 0.5);
+    // Full-bleed mirrored & zoomed lower video extension: fill the ENTIRE lower controls zone
+    // with the vibrant mid-lower body of the live Canvas (both 1:1 Apple Music art and 9:16 Spotify
+    // Canvas), pulling slightly into the colorful body so dark bottom vignettes never stretch into
+    // a pure-black slab underneath the blur.
+    CGFloat extH = MAX(videoH, mirrorH);
+    _mirrorPlayerLayer.bounds = CGRectMake(0, 0, w, extH);
+    _mirrorPlayerLayer.transform = CATransform3DMakeScale(1.16, -1.16, 1.0);
+    _mirrorPlayerLayer.position = CGPointMake(w * 0.5, mirrorH * 0.5);
 
     _topScrim.frame = CGRectMake(0, 0, w, round(screenH * 0.14));
     _lowerBlurSoftMask.frame = _lowerBlurSoft.bounds;
