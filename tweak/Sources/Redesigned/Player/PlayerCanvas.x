@@ -20,6 +20,7 @@
 #import "Player.h"
 
 static char kCanvasBackdropKey;
+static const NSInteger kSGRCanvasBackdropTag = 0x50524356; // 'PRCV'
 static const CGFloat kBottomBleed = 320.0;
 static const CGFloat kVariableBlurMaxRadius = 28.0;
 // Top 26% of the 1x512 mask ramps smoothly from 0.0 -> 1.0 with quintic smootherstep;
@@ -62,10 +63,13 @@ static CGImageRef cachedVariableBlurMaskImage(void) {
 
 @interface SGRCanvasVariableBlurView : UIView
 @property (nonatomic, readonly) BOOL usingVariableBlur;
+@property (nonatomic, getter=isBlurActive) BOOL blurActive;
 @end
 
 @implementation SGRCanvasVariableBlurView {
     BOOL _usingVariableBlur;
+    BOOL _blurActive;
+    id _varBlurFilter;
 }
 
 + (Class)layerClass {
@@ -78,6 +82,7 @@ static CGImageRef cachedVariableBlurMaskImage(void) {
     self.userInteractionEnabled = NO;
     self.backgroundColor = UIColor.clearColor;
     self.layer.backgroundColor = UIColor.clearColor.CGColor;
+    self.hidden = YES;
 
     Class backdropCls = NSClassFromString(@"CABackdropLayer");
     Class filterCls = NSClassFromString(@"CAFilter");
@@ -90,19 +95,55 @@ static CGImageRef cachedVariableBlurMaskImage(void) {
             [vblur setValue:@(kVariableBlurMaxRadius) forKey:@"inputRadius"];
             [vblur setValue:(__bridge id)mask forKey:@"inputMaskImage"];
             [vblur setValue:@YES forKey:@"inputNormalizeEdges"];
-            self.layer.filters = @[vblur];
+            _varBlurFilter = vblur;
             SEL scaleSel = NSSelectorFromString(@"setScale:");
             if ([self.layer respondsToSelector:scaleSel]) {
                 ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.layer, scaleSel, 0.5);
             }
+            // Start inactive (filters = nil) until Canvas video is visibly displayed on screen.
+            self.layer.filters = nil;
             _usingVariableBlur = YES;
         }
     }
     return self;
 }
 
+- (void)dealloc {
+    self.layer.filters = nil;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) {
+        _blurActive = NO;
+        self.layer.filters = nil;
+        self.hidden = YES;
+    }
+}
+
 - (BOOL)usingVariableBlur {
     return _usingVariableBlur;
+}
+
+- (BOOL)isBlurActive {
+    return _blurActive;
+}
+
+- (void)setBlurActive:(BOOL)active {
+    BOOL want = active && _usingVariableBlur && _varBlurFilter != nil && self.window != nil;
+    if (_blurActive == want && self.hidden == !want) {
+        if (want && (self.layer.filters.count != 1 || self.layer.filters.firstObject != _varBlurFilter)) {
+            self.layer.filters = @[_varBlurFilter];
+        } else if (!want && self.layer.filters.count > 0) {
+            self.layer.filters = nil;
+        }
+        return;
+    }
+    _blurActive = want;
+    // Always replace the filters array cleanly (never append) and clear completely when inactive
+    // so detached/hidden CABackdropLayers can never accumulate live GPU blur passes.
+    self.layer.filters = want ? @[_varBlurFilter] : nil;
+    self.hidden = !want;
 }
 
 @end
@@ -165,6 +206,11 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     if (bottomLumaOut && botCnt > 0) *bottomLumaOut = (CGFloat)(botSum / botCnt);
 }
 
+@class SGRPlayerCanvasView;
+static __weak UIView *sg_npPlane;
+static __weak SGRPlayerCanvasView *sg_npCanvasView;
+static BOOL sg_npPlaneOnScreen;
+
 @interface SGRPlayerCanvasView : UIView
 @property (nonatomic, readonly) AVPlayerLayer *playerLayer;
 @property (nonatomic, readonly) BOOL showingVideo;
@@ -174,6 +220,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
 - (void)prepareForSeamlessReopen;
 - (void)refreshTitleAlignmentIfNeeded;
 - (void)syncActiveVisualState;
+- (void)teardownAndDetach;
 @end
 
 @implementation SGRPlayerCanvasView {
@@ -208,6 +255,7 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
+    self.tag = kSGRCanvasBackdropTag;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.userInteractionEnabled = NO;
     self.accessibilityElementsHidden = YES;
@@ -304,9 +352,49 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
 }
 
 - (void)dealloc {
-    SGCanvasManager *mgr = [SGCanvasManager shared];
-    [mgr unregisterCompanionLayerForRole:SGCanvasSurfaceNowPlaying];
-    [mgr unregisterSurfaceForRole:SGCanvasSurfaceNowPlaying];
+    [_variableBlur setBlurActive:NO];
+    _playerLayer.player = nil;
+    _mirrorPlayerLayer.player = nil;
+    if (sg_npCanvasView == self || sg_npCanvasView == nil) {
+        SGCanvasManager *mgr = [SGCanvasManager shared];
+        [mgr unregisterCompanionLayerForRole:SGCanvasSurfaceNowPlaying];
+        [mgr unregisterSurfaceForRole:SGCanvasSurfaceNowPlaying];
+    }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) {
+        // Immediately disarm live CABackdropLayer filters & detach AVPlayerLayers when off-window
+        // so orphaned or cached Now Playing view controllers never stack live GPU blur passes.
+        [_variableBlur setBlurActive:NO];
+        if (_fallbackBlur) _fallbackBlur.hidden = YES;
+        _playerLayer.player = nil;
+        _mirrorPlayerLayer.player = nil;
+    } else if (sg_npCanvasView == self) {
+        SGCanvasManager *mgr = [SGCanvasManager shared];
+        [mgr registerSurface:_playerLayer role:SGCanvasSurfaceNowPlaying];
+        [mgr registerCompanionLayer:_mirrorPlayerLayer forRole:SGCanvasSurfaceNowPlaying];
+        if (_showingVideo && !_showingBlurredLyrics) {
+            [_variableBlur setBlurActive:YES];
+            if (_fallbackBlur) _fallbackBlur.hidden = NO;
+        }
+    }
+}
+
+- (void)teardownAndDetach {
+    _reopenFallbackGen++;
+    _showingVideo = NO;
+    _showingBlurredLyrics = NO;
+    [_variableBlur setBlurActive:NO];
+    if (_fallbackBlur) _fallbackBlur.hidden = YES;
+    _lyricsFullBlur.alpha = 0.0;
+    _lyricsFullScrim.alpha = 0.0;
+    _playerLayer.player = nil;
+    _mirrorPlayerLayer.player = nil;
+    self.alpha = 0.0;
+    self.hidden = YES;
+    [self removeFromSuperview];
 }
 
 // Strictly non-interactive backdrop: never intercept taps or Spotify's pan-to-dismiss gestures.
@@ -504,6 +592,8 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     _showingVideo = YES;
     self.hidden = NO;
     self.alpha = 1.0;
+    [_variableBlur setBlurActive:(self.window != nil)];
+    if (_fallbackBlur) _fallbackBlur.hidden = NO;
 
     // Safety fallback: if AVPlayerLayer hasn't signaled readyForDisplay within 1.5s, restore static cover.
     NSUInteger gen = ++_reopenFallbackGen;
@@ -513,6 +603,8 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
         if (!strongSelf || strongSelf->_reopenFallbackGen != gen) return;
         if (![[SGCanvasManager shared] isRoleActiveAndReady:SGCanvasSurfaceNowPlaying]) {
             strongSelf->_showingVideo = NO;
+            [strongSelf->_variableBlur setBlurActive:NO];
+            if (strongSelf->_fallbackBlur) strongSelf->_fallbackBlur.hidden = YES;
             strongSelf.alpha = 0.0;
             strongSelf.hidden = YES;
             SGRPlayerSetCoverHiddenForCanvas(NO);
@@ -570,6 +662,12 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     }
 
     BOOL wantBlurredLyricsOverlay = effectiveReady && blurredLyricsMode;
+    // Never stack _variableBlur underneath _lyricsFullBlur: enable variableBlur ONLY when Canvas
+    // is actively shown in normal Now Playing mode (not Blurred Lyrics and not hidden).
+    BOOL wantLowerBlur = effectiveReady && !wantBlurredLyricsOverlay && self.window != nil;
+    [_variableBlur setBlurActive:wantLowerBlur];
+    if (_fallbackBlur) _fallbackBlur.hidden = !wantLowerBlur;
+
     if (wantBlurredLyricsOverlay != _showingBlurredLyrics) {
         _showingBlurredLyrics = wantBlurredLyricsOverlay;
         void (^applyBlur)(void) = ^{
@@ -594,7 +692,11 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
     };
     void (^done)(BOOL) = ^(BOOL finished) {
         (void)finished;
-        if (!self->_showingVideo) self.hidden = YES;
+        if (!self->_showingVideo) {
+            [self->_variableBlur setBlurActive:NO];
+            if (self->_fallbackBlur) self->_fallbackBlur.hidden = YES;
+            self.hidden = YES;
+        }
     };
     if (self.window && !SGRReduceMotion()) {
         [UIView animateWithDuration:0.32 delay:0
@@ -608,9 +710,17 @@ static void estimateImageRegionLuminance(UIImage *image, CGFloat *topLumaOut, CG
 
 @end
 
-static __weak UIView *sg_npPlane;
-static __weak SGRPlayerCanvasView *sg_npCanvasView;
-static BOOL sg_npPlaneOnScreen;
+static void sweepStaleCanvasViewsIn(UIView *plane, SGRPlayerCanvasView *keep) {
+    if (!plane) return;
+    for (UIView *sub in [plane.subviews copy]) {
+        if (sub == keep) continue;
+        if ([sub isKindOfClass:SGRPlayerCanvasView.class]) {
+            [(SGRPlayerCanvasView *)sub teardownAndDetach];
+        } else if (sub.tag == kSGRCanvasBackdropTag) {
+            [sub removeFromSuperview];
+        }
+    }
+}
 
 static SGRPlayerCanvasView *canvasViewIn(UIView *plane) {
     if (!plane) return nil;
@@ -619,6 +729,17 @@ static SGRPlayerCanvasView *canvasViewIn(UIView *plane) {
         view = [[SGRPlayerCanvasView alloc] initWithFrame:plane.bounds];
         objc_setAssociatedObject(plane, &kCanvasBackdropKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // Enforce strict single-instance ownership process-wide: tear down any previous Now Playing
+    // Canvas view belonging to an older/replaced NPVBackgroundViewController before attaching.
+    SGRPlayerCanvasView *prev = sg_npCanvasView;
+    if (prev && prev != view) {
+        UIView *oldPlane = prev.superview;
+        [prev teardownAndDetach];
+        if (oldPlane && objc_getAssociatedObject(oldPlane, &kCanvasBackdropKey) == prev) {
+            objc_setAssociatedObject(oldPlane, &kCanvasBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    sweepStaleCanvasViewsIn(plane, view);
     sg_npCanvasView = view;
     return view;
 }
@@ -690,11 +811,15 @@ void SGRPlayerCanvasRefreshVisibility(void) {
 
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    sg_npPlaneOnScreen = NO;
-    SGRPlayerCanvasRefreshVisibility();
-    if (sg_npCanvasView && !sg_npCanvasView.showingVideo) {
-        sg_npCanvasView.hidden = YES;
+    UIView *plane = ((UIViewController *)self).viewIfLoaded;
+    SGRPlayerCanvasView *cv = plane ? objc_getAssociatedObject(plane, &kCanvasBackdropKey) : nil;
+    if (plane == sg_npPlane || !sg_npPlane) {
+        sg_npPlaneOnScreen = NO;
     }
+    if (cv) {
+        [cv teardownAndDetach];
+    }
+    SGRPlayerCanvasRefreshVisibility();
 }
 %end
 

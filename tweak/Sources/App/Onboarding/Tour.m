@@ -296,7 +296,7 @@ static UIColor *hexColor(uint32_t hex, CGFloat alpha) {
                                                              title:@"Animated\nArtwork"];
     SGWelcomeTile *tileLyrics = [[SGWelcomeTile alloc] initWithSymbol:@"quote.bubble.fill"
                                                                  tint:hexColor(0xFB923C, 1.0)
-                                                                title:@"Synced\nLyrics"];
+                                                                title:@"Kinetic\nLyrics"];
     SGWelcomeTile *tileHaptics = [[SGWelcomeTile alloc] initWithSymbol:@"iphone.radiowaves.left.and.right"
                                                                   tint:hexColor(0x38BDF8, 1.0)
                                                                  title:@"Music\nHaptics"];

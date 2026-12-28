@@ -5,6 +5,7 @@
 import Foundation
 import CoreFoundation
 import NaturalLanguage
+import os
 
 internal struct SGGeminiTranslationResult {
     let translations: [Int: String]?
@@ -530,15 +531,52 @@ internal enum SGLyricsTranslateHelper {
 
     // MARK: - Single-Batch Gemini Translation (Standard generateContent Endpoint)
 
+    private struct BackoffState: Sendable {
+        var consecutiveFailures: Int = 0
+        var nextAllowedAttemptTime: TimeInterval = 0
+    }
+    private static let backoffState = OSAllocatedUnfairLock(initialState: BackoffState())
+
+    private static func checkBackoffRemaining() -> TimeInterval {
+        backoffState.withLock { st in
+            max(0, st.nextAllowedAttemptTime - Date().timeIntervalSinceReferenceDate)
+        }
+    }
+
+    private static func recordNetworkFailure() {
+        backoffState.withLock { st in
+            st.consecutiveFailures = min(st.consecutiveFailures + 1, 5)
+            let delay = min(30.0, pow(2.0, Double(st.consecutiveFailures))) // 2s, 4s, 8s, 16s, 30s
+            st.nextAllowedAttemptTime = Date().timeIntervalSinceReferenceDate + delay
+        }
+    }
+
+    private static func resetBackoff() {
+        backoffState.withLock { st in
+            st.consecutiveFailures = 0
+            st.nextAllowedAttemptTime = 0
+        }
+    }
+
     static func translateBatchWithGemini(
         lines: [String],
         targetLanguageName: String,
         targetLanguageCode: String = "en",
         apiKey: String
     ) async -> SGGeminiTranslationResult {
+        guard !Task.isCancelled else {
+            return SGGeminiTranslationResult(translations: nil, errorMessage: nil)
+        }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
             return SGGeminiTranslationResult(translations: nil, errorMessage: "Gemini API key not set")
+        }
+        let cooldown = checkBackoffRemaining()
+        if cooldown > 0.25 {
+            return SGGeminiTranslationResult(
+                translations: nil,
+                errorMessage: "Translation cooling down (\(Int(ceil(cooldown)))s)"
+            )
         }
         guard !lines.isEmpty else {
             return SGGeminiTranslationResult(translations: nil, errorMessage: "No lyrics to translate")
@@ -604,11 +642,13 @@ internal enum SGLyricsTranslateHelper {
                     )
                 }
                 if http.statusCode == 429 {
+                    recordNetworkFailure()
                     return SGGeminiTranslationResult(
                         translations: nil,
                         errorMessage: "Gemini quota exceeded (HTTP 429)"
                     )
                 }
+                recordNetworkFailure()
                 return SGGeminiTranslationResult(
                     translations: nil,
                     errorMessage: apiDetail ?? "Gemini error (HTTP \(http.statusCode))"
@@ -620,12 +660,14 @@ internal enum SGLyricsTranslateHelper {
             guard let parsed = parseTranslationJSON(rawText) else {
                 return SGGeminiTranslationResult(translations: nil, errorMessage: "Could not parse Gemini translation")
             }
+            resetBackoff()
             let filtered = filterDuplicateTranslations(parsed, originalLines: lines)
             return SGGeminiTranslationResult(translations: filtered, errorMessage: nil)
         } catch {
             if Task.isCancelled {
                 return SGGeminiTranslationResult(translations: nil, errorMessage: nil)
             }
+            recordNetworkFailure()
             return SGGeminiTranslationResult(
                 translations: nil,
                 errorMessage: "Gemini request failed: \(error.localizedDescription)"

@@ -4820,7 +4820,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let langName = hostDelegate?.spicyLyricsTargetLanguageName() ?? "English"
         translationTask?.cancel()
         setTranslatingIndicatorVisible(true)
-        translationTask = Task { [weak self] in
+        // Run off-main on explicit .utility priority so network calls never inherit .userInitiated
+        // onto Swift Concurrency's cooperative pool.
+        translationTask = Task.detached(priority: .utility) { [weak self] in
             let fetchedTrackID = tid
             let result = await SGLyricsTranslateHelper.translateBatchWithGemini(
                 lines: lineTexts,

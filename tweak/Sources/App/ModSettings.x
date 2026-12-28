@@ -24,7 +24,6 @@
 #import "Shared/Power/Power.h"
 #import "Shared/ResourceMonitor/ResourceMonitor.h"
 #import "App/About/About.h"
-#import "App/Onboarding/Onboarding.h"
 #import "Pages.h"
 #import "PrismHeroHeader.h"
 
@@ -246,7 +245,6 @@ static UIViewController *modSettingsPage(void) {
 
     SGModRow *diagnostics = pageRow(@"Diagnostics", @"stethoscope", ^UIViewController *{ return diagnosticsPage(); });
     SGModRow *storage = pageRow(@"Storage & Cache", @"externaldrive.fill", ^UIViewController *{ return storageAndCachePage(); });
-    SGModRow *welcome = SGWithSymbol(SGActionRow(@"Show Welcome Screen", nil, ^{ SGShowWelcomeScreen(); }), @"sparkles");
     SGModRow *about = pageRow(@"About Prism", @"info.circle.fill", ^UIViewController *{ return SGAboutPage(); });
     about.value = ^NSString *{ return @(SG_VERSION); };
 
@@ -258,7 +256,7 @@ static UIViewController *modSettingsPage(void) {
         SGLyricsSection(),
         SGAudioHapticsSection(),
         SGGeneralSection(),
-        SGSection(@"Diagnostics & About", @[diagnostics, storage, welcome, about]),
+        SGSection(@"Diagnostics & About", @[diagnostics, storage, about]),
     ]];
 
     SGModPage *page = [[SGModPage alloc] initWithTitle:@"Prism" intro:nil sections:sections footer:nil];

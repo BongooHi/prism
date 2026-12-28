@@ -57,7 +57,7 @@ public final class SGSpicyLyricsCache: NSObject {
         return c
     }()
 
-    private let ioQueue = DispatchQueue(label: "com.prism.spicylyrics.cache", qos: .userInitiated)
+    private let ioQueue = DispatchQueue(label: "com.prism.spicylyrics.cache", qos: .utility)
     private var db: OpaquePointer?
     private var writesSincePrune = 0
 

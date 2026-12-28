@@ -104,6 +104,13 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     UIView *plane = ((UIViewController *)self).viewIfLoaded;
     if (!plane || !plane.window || plane.bounds.size.height < 200) return;
     SGRArtworkField *field = fieldIn(plane);
+    for (UIView *sub in [plane.subviews copy]) {
+        if (sub != field && [sub isKindOfClass:SGRArtworkField.class]) {
+            ((SGRArtworkField *)sub).renderingSuspended = YES;
+            sub.hidden = YES;
+            [sub removeFromSuperview];
+        }
+    }
     field.hidden = NO;
     sg_field = field;
     if (field.superview != plane) [plane addSubview:field];

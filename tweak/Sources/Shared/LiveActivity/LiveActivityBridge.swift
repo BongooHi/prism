@@ -29,26 +29,42 @@ public final class SGLiveActivityBridge: NSObject {
     private static let pending = OSAllocatedUnfairLock(initialState: Pending())
 
     private static func queue(_ change: Change) {
-        let start = pending.withLock { pending in
-            if case .update(let id, _) = change, case .update(let waiting, _)? = pending.changes.last, waiting == id {
-                pending.changes.removeLast()
+        let start = pending.withLock { pending -> Bool in
+            if case .update(let id, _) = change {
+                // Coalesce any existing queued update for the same activity so rapid updates never pile up.
+                pending.changes.removeAll { existing in
+                    if case .update(let waiting, _) = existing, waiting == id { return true }
+                    return false
+                }
+            }
+            if pending.changes.count >= 4 {
+                pending.changes.removeFirst(pending.changes.count - 3)
             }
             pending.changes.append(change)
             if pending.sending { return false }
             pending.sending = true
             return true
         }
-        if start { Task { await send() } }
+        // Explicitly run on .utility priority detached task so Main-thread calls never inherit
+        // .userInitiated/.userInteractive onto com.apple.root.user-initiated-qos.cooperative.
+        if start {
+            Task.detached(priority: .utility) {
+                await send()
+            }
+        }
     }
 
     private static func send() async {
-        while let change = pending.withLock({ pending -> Change? in
-            if pending.changes.isEmpty {
-                pending.sending = false
-                return nil
+        var iterations = 0
+        while !Task.isCancelled {
+            let change = pending.withLock { pending -> Change? in
+                if pending.changes.isEmpty {
+                    pending.sending = false
+                    return nil
+                }
+                return pending.changes.removeFirst()
             }
-            return pending.changes.removeFirst()
-        }) {
+            guard let change else { return }
             let activities = Activity<SGLyricsAttributes>.activities
             switch change {
             case .update(let id, let content):
@@ -58,7 +74,15 @@ public final class SGLiveActivityBridge: NSObject {
                     await activity.end(nil, dismissalPolicy: .immediate)
                 }
             }
+            iterations += 1
+            // Throttle back-to-back ActivityKit XPC updates so rapid lyric/state bursts cannot
+            // saturate Swift Concurrency's cooperative thread pool.
+            let hasMore = pending.withLock { !$0.changes.isEmpty }
+            if hasMore && iterations >= 2 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
         }
+        pending.withLock { $0.sending = false }
     }
 
     // A new activity can only be requested while the app is in the foreground; an update works from the background.

@@ -157,6 +157,8 @@ static NSDictionary<NSString *, id> *sg_lastSpotifyNPInfo;
 static NSString *sg_lastInjectedSignature;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_artworkVersionByKey;
 static NSString *sg_retainedSig;
+static NSString *sg_retainedTrackURI;
+static SGCanvasAsset *sg_retainedAsset;
 static id sg_retained1x1Artwork;
 static id sg_retained3x4Artwork;
 static BOOL sg_injectingLockScreen;
@@ -262,6 +264,19 @@ static NSDictionary<NSString *, id> *augmentNowPlayingInfo(MPNowPlayingInfoCente
 
     SGCanvasManager *mgr = [SGCanvasManager shared];
     SGCanvasAsset *asset = mgr.currentAsset;
+    NSString *liveTrackURI = SGURIString(SGPlayerState().track.URI);
+    if (!asset || (!asset.tallURL && !asset.squareURL)) {
+        // Keep reusing the retained asset & MPMediaItemAnimatedArtwork for the SAME active track
+        // across pause/throttle/transient ticks so Spotify metadata updates never wipe inj=Y -> N.
+        os_unfair_lock_lock(&sg_lsLock);
+        BOOL sameActiveTrack = sg_retainedAsset != nil
+            && sg_retainedTrackURI.length > 0
+            && (!liveTrackURI.length || [sg_retainedTrackURI isEqualToString:liveTrackURI]);
+        if (sameActiveTrack) {
+            asset = sg_retainedAsset;
+        }
+        os_unfair_lock_unlock(&sg_lsLock);
+    }
     if (!asset || (!asset.tallURL && !asset.squareURL)) {
         SGTelemetryLockScreenSetInjected(NO, NO);
         return info;
@@ -309,6 +324,8 @@ static NSDictionary<NSString *, id> *augmentNowPlayingInfo(MPNowPlayingInfoCente
         }
         os_unfair_lock_lock(&sg_lsLock);
         sg_retainedSig = [sig copy];
+        sg_retainedTrackURI = [asset.trackURI.length ? asset.trackURI : liveTrackURI copy];
+        sg_retainedAsset = asset;
         sg_retained1x1Artwork = anim1x1;
         sg_retained3x4Artwork = anim3x4;
         os_unfair_lock_unlock(&sg_lsLock);
@@ -339,6 +356,8 @@ static NSDictionary<NSString *, id> *augmentNowPlayingInfo(MPNowPlayingInfoCente
 static void clearRetainedArtworks(void) {
     os_unfair_lock_lock(&sg_lsLock);
     sg_retainedSig = nil;
+    sg_retainedTrackURI = nil;
+    sg_retainedAsset = nil;
     sg_retained1x1Artwork = nil;
     sg_retained3x4Artwork = nil;
     sg_lastInjectedSignature = nil;
@@ -386,8 +405,9 @@ static void repushLockScreenAnimatedArtworkIfNeeded(BOOL force) {
     NSDictionary<NSString *, id> *augmented = augmentNowPlayingInfo(center, base, &sig);
     if (!sig.length) return;
 
+    BOOL alreadyAttached = (k3x4.length && base[k3x4] != nil) || (k1x1.length && base[k1x1] != nil);
     os_unfair_lock_lock(&sg_lsLock);
-    BOOL same = !force && sg_lastInjectedSignature && [sg_lastInjectedSignature isEqualToString:sig];
+    BOOL same = !force && alreadyAttached && sg_lastInjectedSignature && [sg_lastInjectedSignature isEqualToString:sig];
     if (!same) sg_lastInjectedSignature = [sig copy];
     os_unfair_lock_unlock(&sg_lsLock);
     if (same) return;

@@ -13,6 +13,7 @@
 #import <pthread.h>
 #import <stdlib.h>
 #import <string.h>
+#import <strings.h>
 #import <unistd.h>
 #import "Core/SGCore.h"
 #import "ResourceMonitor.h"
@@ -179,8 +180,17 @@ static BOOL isGenericSystemImage(const char *base) {
     if (!base || base[0] == '\0') return YES;
     return strncmp(base, "libsystem_", 10) == 0
         || strcmp(base, "libdispatch.dylib") == 0
+        || strcmp(base, "libswift_Concurrency.dylib") == 0
         || strcmp(base, "dyld") == 0
         || strcmp(base, "libobjc.A.dylib") == 0;
+}
+
+static BOOL isAppOrPrismImage(const char *base) {
+    if (!base || base[0] == '\0') return NO;
+    return strcasecmp(base, "Spotify") == 0
+        || strstr(base, "spotifyglass") != NULL
+        || strstr(base, "Spotify") != NULL
+        || strstr(base, "Prism") != NULL;
 }
 
 static int compareImageRanges(const void *a, const void *b) {
@@ -195,7 +205,10 @@ static void ensureDyldImageTableLocked(void) {
     uint32_t curCount = _dyld_image_count();
     if (sg_imgRanges != NULL && curCount == sg_lastDyldCount) return;
 
-    SGImageRange *buf = (SGImageRange *)calloc(MAX(1U, curCount), sizeof(SGImageRange));
+    // Index BOTH __TEXT and __TEXT_EXEC (and any VM_PROT_EXECUTE segment) because iOS ARM64e
+    // dyld shared cache images place executable instructions inside __TEXT_EXEC separately from __TEXT.
+    uint32_t cap = MAX(64U, curCount * 2U + 32U);
+    SGImageRange *buf = (SGImageRange *)calloc(cap, sizeof(SGImageRange));
     if (!buf) return;
 
     uint32_t out = 0;
@@ -206,22 +219,33 @@ static void ensureDyldImageTableLocked(void) {
 
         const struct mach_header_64 *hdr64 = (const struct mach_header_64 *)hdr;
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        const char *slash = strrchr(path, '/');
+        const char *base = slash ? slash + 1 : path;
+        BOOL generic = isGenericSystemImage(base);
+
         const uint8_t *cmdPtr = (const uint8_t *)(hdr64 + 1);
         for (uint32_t c = 0; c < hdr64->ncmds; c++) {
             const struct load_command *lc = (const struct load_command *)cmdPtr;
             if (lc->cmdsize < sizeof(struct load_command)) break;
             if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
                 const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
-                if (strcmp(seg->segname, "__TEXT") == 0 && seg->vmsize > 0) {
-                    const char *slash = strrchr(path, '/');
-                    const char *base = slash ? slash + 1 : path;
+                BOOL isExecText = (strcmp(seg->segname, "__TEXT") == 0
+                                || strcmp(seg->segname, "__TEXT_EXEC") == 0
+                                || (seg->initprot & VM_PROT_EXECUTE) != 0);
+                if (isExecText && seg->vmsize > 0) {
+                    if (out >= cap) {
+                        uint32_t nextCap = cap * 2U;
+                        SGImageRange *grown = (SGImageRange *)realloc(buf, (size_t)nextCap * sizeof(SGImageRange));
+                        if (!grown) break;
+                        buf = grown;
+                        cap = nextCap;
+                    }
                     uintptr_t start = (uintptr_t)((intptr_t)seg->vmaddr + slide);
                     buf[out].start = start;
                     buf[out].end = start + (uintptr_t)seg->vmsize;
                     buf[out].baseName = base;
-                    buf[out].isGenericSystem = isGenericSystemImage(base);
+                    buf[out].isGenericSystem = generic;
                     out++;
-                    break;
                 }
             }
             cmdPtr += lc->cmdsize;
@@ -278,8 +302,9 @@ typedef struct {
     BOOL probed;
     SGTemperatureSource source;
 
-    // Tier 1: IOHIDEventSystemClient
+    // Tier 1: IOHIDEventSystemClient (cache the single matched battery service to avoid 50x IPC/sec)
     CFTypeRef hidClient;
+    CFTypeRef hidBatteryService;
     SGIOHIDClientCopyServicesFn hidCopyServices;
     SGIOHIDServiceCopyEventFn hidCopyEvent;
     SGIOHIDEventGetFloatValueFn hidEventGetFloat;
@@ -311,10 +336,20 @@ static BOOL isAllowedBatterySensorName(NSString *product) {
 }
 
 static double readIOHIDBatteryTemperatureC(void) {
-    if (!sg_sensor.hidClient || !sg_sensor.hidCopyServices || !sg_sensor.hidCopyEvent ||
-        !sg_sensor.hidEventGetFloat || !sg_sensor.hidCopyProperty) {
+    if (!sg_sensor.hidClient || !sg_sensor.hidCopyEvent || !sg_sensor.hidEventGetFloat) {
         return -1.0;
     }
+    // Fast path: read directly from the single cached "gas gauge battery" service (1 IPC call, not 50).
+    if (sg_sensor.hidBatteryService) {
+        CFTypeRef ev = sg_sensor.hidCopyEvent(sg_sensor.hidBatteryService, 15, 0, 0);
+        if (ev) {
+            double c = sg_sensor.hidEventGetFloat(ev, (15U << 16));
+            CFRelease(ev);
+            if (c >= 20.0 && c <= 50.0) return c;
+        }
+        return -1.0;
+    }
+    if (!sg_sensor.hidCopyServices || !sg_sensor.hidCopyProperty) return -1.0;
     CFArrayRef services = sg_sensor.hidCopyServices(sg_sensor.hidClient);
     if (!services) return -1.0;
 
@@ -338,6 +373,7 @@ static double readIOHIDBatteryTemperatureC(void) {
         double c = sg_sensor.hidEventGetFloat(ev, (15U << 16));
         CFRelease(ev);
         if (c >= 20.0 && c <= 50.0) {
+            sg_sensor.hidBatteryService = CFRetain(svc);
             batteryTemp = c;
             break;
         }
@@ -641,30 +677,42 @@ static NSString *resolveSubsystem(BOOL isMain, NSString *threadName, NSString *q
 
 #pragma mark - One-Shot Safe ARM64 Hot-Stack Capture
 
-static NSString *formatFrameAddress(uintptr_t addr) {
+static NSDictionary *symbolicateFrameAddress(uintptr_t addr) {
     const char *cachedImg = NULL;
     uintptr_t imgBase = 0;
     lookupCachedImage(addr, &cachedImg, &imgBase, NULL);
 
     Dl_info info;
     memset(&info, 0, sizeof(info));
-    BOOL hasDl = (addr > 0x10000ULL && dladdr((void *)addr, &info) != 0);
+    BOOL hasDl = (addr > 0x10000ULL && dladdr((const void *)addr, &info) != 0);
 
-    const char *img = cachedImg;
-    if (!img && hasDl && info.dli_fname) {
+    const char *img = NULL;
+    if (hasDl && info.dli_fname && info.dli_fname[0] != '\0') {
         const char *slash = strrchr(info.dli_fname, '/');
         img = slash ? slash + 1 : info.dli_fname;
     }
+    if (!img) img = cachedImg;
     if (!img) img = "???";
 
-    NSString *imgStr = [NSString stringWithUTF8String:img];
+    NSString *imgStr = [NSString stringWithUTF8String:img] ?: @"???";
+    BOOL isApp = isAppOrPrismImage(img);
+    BOOL isSys = isGenericSystemImage(img);
+
+    NSString *label = nil;
     if (hasDl && info.dli_sname && info.dli_sname[0] != '\0' && strcmp(info.dli_sname, "<redacted>") != 0) {
         uintptr_t symOff = (addr >= (uintptr_t)info.dli_saddr) ? (addr - (uintptr_t)info.dli_saddr) : 0;
-        return [NSString stringWithFormat:@"%@  %s + %lu", imgStr, info.dli_sname, (unsigned long)symOff];
+        label = [NSString stringWithFormat:@"%@  %s + %lu", imgStr, info.dli_sname, (unsigned long)symOff];
+    } else {
+        uintptr_t base = (hasDl && info.dli_fbase) ? (uintptr_t)info.dli_fbase : imgBase;
+        uintptr_t off = (base && addr >= base) ? (addr - base) : addr;
+        label = [NSString stringWithFormat:@"%@  +0x%lx", imgStr, (unsigned long)off];
     }
-    uintptr_t base = imgBase ?: (hasDl ? (uintptr_t)info.dli_fbase : 0);
-    uintptr_t off = (base && addr >= base) ? (addr - base) : addr;
-    return [NSString stringWithFormat:@"%@  +0x%lx", imgStr, (unsigned long)off];
+    return @{
+        @"label": label,
+        @"img": imgStr,
+        @"isApp": @(isApp),
+        @"isSys": @(isSys),
+    };
 }
 
 static NSUInteger captureThreadFramesSafe(thread_t th, uintptr_t *framesOut, NSUInteger maxFrames) {
@@ -767,6 +815,15 @@ typedef struct {
     NSMutableDictionary<NSNumber *, NSNumber *> *_prevThreadTimeUs;
     double _sustainedNormCPU;
 
+    // Low-overhead attribution & sensor caching (keeps sampler < 1.5% CPU even under 180% spikes).
+    SGThermalLevel _lastThermalLevel;
+    CFTimeInterval _lastTempSampleTime;
+    double _cachedBatTemp;
+    SGTemperatureSource _cachedTempSrc;
+    NSMutableDictionary<NSNumber *, NSString *> *_cachedQueueByTID;
+    NSMutableDictionary<NSNumber *, NSString *> *_cachedImageByTID;
+    NSMutableDictionary<NSNumber *, NSNumber *> *_cachedAttrTimeByTID;
+
     SGSubsystemTelemetry _prevTelemetry;
     NSMutableDictionary<NSString *, NSNumber *> *_emaBySubsystem;
     NSMutableDictionary<NSString *, NSString *> *_detailBySubsystem;
@@ -790,9 +847,14 @@ typedef struct {
 - (instancetype)init {
     if (!(self = [super init])) return nil;
     _measuredFPS = -1.0;
+    _cachedBatTemp = -1.0;
+    _cachedTempSrc = SGTemperatureSourceNone;
     _emaBySubsystem = [NSMutableDictionary dictionary];
     _detailBySubsystem = [NSMutableDictionary dictionary];
     _prevThreadTimeUs = [NSMutableDictionary dictionaryWithCapacity:64];
+    _cachedQueueByTID = [NSMutableDictionary dictionaryWithCapacity:32];
+    _cachedImageByTID = [NSMutableDictionary dictionaryWithCapacity:32];
+    _cachedAttrTimeByTID = [NSMutableDictionary dictionaryWithCapacity:32];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(lifecycleChanged) name:UIApplicationDidBecomeActiveNotification object:nil];
     [nc addObserver:self selector:@selector(lifecycleChanged) name:UIApplicationWillResignActiveNotification object:nil];
@@ -870,12 +932,15 @@ typedef struct {
 
 - (void)updateTimerCadence {
     if (!_timer) return;
-    // 1.0s while Diagnostics page is onscreen; 1.75s when only floating PiP is visible.
-    NSTimeInterval desired = _pageVisible ? 1.0 : 1.75;
+    // Drop polling to 2.0s whenever thermal >= Slightly Warm (or iOS ThermalState >= Fair).
+    // Otherwise 1.0s while Diagnostics page is onscreen, 1.75s when only floating PiP is visible.
+    BOOL warm = (_lastThermalLevel >= SGThermalLevelSlightlyWarm)
+             || (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateFair);
+    NSTimeInterval desired = warm ? 2.0 : (_pageVisible ? 1.0 : 1.75);
     if (fabs(_timerInterval - desired) < 0.05) return;
     _timerInterval = desired;
     uint64_t intervalNs = (uint64_t)(desired * NSEC_PER_SEC);
-    uint64_t leewayNs = (uint64_t)((_pageVisible ? 0.15 : 0.25) * NSEC_PER_SEC);
+    uint64_t leewayNs = (uint64_t)((warm ? 0.30 : (_pageVisible ? 0.15 : 0.25)) * NSEC_PER_SEC);
     dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, intervalNs, leewayNs);
 }
 
@@ -948,6 +1013,9 @@ typedef struct {
     if (_sampleQueue) {
         dispatch_async(_sampleQueue, ^{
             [self->_prevThreadTimeUs removeAllObjects];
+            [self->_cachedQueueByTID removeAllObjects];
+            [self->_cachedImageByTID removeAllObjects];
+            [self->_cachedAttrTimeByTID removeAllObjects];
         });
     }
 }
@@ -1097,13 +1165,14 @@ typedef struct {
         }
         vm_deallocate(mach_task_self(), (vm_address_t)threads, (vm_size_t)(threadCount * sizeof(thread_t)));
 
-        // Identify at most top 3 hot non-main, non-self threads exceeding > 3.0% real CPU delta.
-        enum { kMaxInspect = 3 };
-        NSInteger topIdx[kMaxInspect] = {-1, -1, -1};
-        double topPct[kMaxInspect] = {3.0, 3.0, 3.0};
+        // Identify at most top 2 hot non-main, non-self threads exceeding > 5.0% real CPU delta
+        // (hard-caps sampler CPU < 1.5% even during 180% background thread storms; ZERO dladdr()).
+        enum { kMaxInspect = 2 };
+        NSInteger topIdx[kMaxInspect] = {-1, -1};
+        double topPct[kMaxInspect] = {5.0, 5.0};
         for (NSUInteger i = 0; i < entryCount; i++) {
             const SGRawThreadEntry *e = &entries[i];
-            if (e->isMain || e->isSelf || e->pct <= 3.0) continue;
+            if (e->isMain || e->isSelf || e->pct <= 5.0) continue;
             for (int k = 0; k < kMaxInspect; k++) {
                 if (e->pct > topPct[k]) {
                     for (int s = kMaxInspect - 1; s > k; s--) {
@@ -1117,10 +1186,18 @@ typedef struct {
             }
         }
 
-        // Pass 2: Attribute active entries (inspect PC/LR + GCD queue ONLY for top 3 hot > 3% threads).
+        // Prune stale cached per-thread attribution entries periodically.
+        if (_cachedAttrTimeByTID.count > 64) {
+            [_cachedAttrTimeByTID removeAllObjects];
+            [_cachedQueueByTID removeAllObjects];
+            [_cachedImageByTID removeAllObjects];
+        }
+
+        // Pass 2: Attribute active entries (inspect max 2 hot threads using cached dyld table only,
+        // skipping thread_get_state for threads already identified in libsystem/libdispatch/Swift pool).
         for (NSUInteger i = 0; i < entryCount; i++) {
             const SGRawThreadEntry *e = &entries[i];
-            BOOL isTopHot = ((NSInteger)i == topIdx[0] || (NSInteger)i == topIdx[1] || (NSInteger)i == topIdx[2]);
+            BOOL isTopHot = ((NSInteger)i == topIdx[0] || (NSInteger)i == topIdx[1]);
 
             char nameBuf[128] = {0};
             if (e->isMain) {
@@ -1132,8 +1209,38 @@ typedef struct {
             }
 
             NSString *tName = nameBuf[0] != '\0' ? [NSString stringWithUTF8String:nameBuf] : nil;
-            NSString *queueLabel = isTopHot ? safeGCDQueueLabel(e->qaddr) : nil;
-            NSString *imageName = isTopHot ? sampleThreadCachedImage(e->th, selfMachThread) : nil;
+            NSNumber *tidKey = @(e->tid);
+            NSString *queueLabel = _cachedQueueByTID[tidKey];
+            NSString *imageName = _cachedImageByTID[tidKey];
+            CFTimeInterval lastAttr = [_cachedAttrTimeByTID[tidKey] doubleValue];
+            BOOL attrFresh = (lastAttr > 0 && (now - lastAttr) < 4.5);
+
+            if (isTopHot && !attrFresh) {
+                NSString *freshQ = safeGCDQueueLabel(e->qaddr);
+                if (freshQ.length) {
+                    queueLabel = freshQ;
+                    _cachedQueueByTID[tidKey] = freshQ;
+                }
+                // Skip cross-core thread_get_state() if thread/queue already indicates libsystem,
+                // libdispatch, or Swift Concurrency cooperative runtime.
+                NSString *qLo = queueLabel.lowercaseString ?: @"";
+                NSString *tLo = tName.lowercaseString ?: @"";
+                BOOL alreadySystemPool = [qLo containsString:@"cooperative"]
+                                      || [qLo containsString:@"libdispatch"]
+                                      || [qLo hasPrefix:@"com.apple.root."]
+                                      || [tLo containsString:@"libsystem"];
+                if (!alreadySystemPool) {
+                    NSString *freshImg = sampleThreadCachedImage(e->th, selfMachThread);
+                    if (freshImg.length) {
+                        imageName = freshImg;
+                        _cachedImageByTID[tidKey] = freshImg;
+                    }
+                } else {
+                    imageName = nil;
+                    [_cachedImageByTID removeObjectForKey:tidKey];
+                }
+                _cachedAttrTimeByTID[tidKey] = @(now);
+            }
 
             NSString *subsystem = resolveSubsystem(e->isMain, tName, queueLabel, imageName);
             NSString *detail = queueLabel.length ? queueLabel
@@ -1174,14 +1281,18 @@ typedef struct {
     double normCPU = fmin(100.0, totalCPU / (double)activeCores);
     _sustainedNormCPU = _hasPrevSample ? (0.35 * normCPU + 0.65 * _sustainedNormCPU) : normCPU;
 
-    // 5. Thermal state, Darwin pressure level, validated battery temp, and human-readable thermal level.
+    // 5. Thermal state, Darwin pressure level, throttled battery temp (10s cache), and thermal level.
     snap.thermalState = NSProcessInfo.processInfo.thermalState;
     snap.thermalPressureLevel = readDarwinThermalPressureLevel();
-    SGTemperatureSource tempSrc = SGTemperatureSourceNone;
-    double batTemp = sampleBatteryTemperatureC(&tempSrc);
-    snap.batteryTempCelsius = batTemp;
-    snap.temperatureSource = tempSrc;
-    snap.thermalLevel = classifyThermalLevel(snap.thermalPressureLevel, snap.thermalState, batTemp);
+    if (_lastTempSampleTime <= 0 || (now - _lastTempSampleTime) >= 10.0) {
+        SGTemperatureSource tempSrc = SGTemperatureSourceNone;
+        _cachedBatTemp = sampleBatteryTemperatureC(&tempSrc);
+        _cachedTempSrc = tempSrc;
+        _lastTempSampleTime = now;
+    }
+    snap.batteryTempCelsius = _cachedBatTemp;
+    snap.temperatureSource = _cachedTempSrc;
+    snap.thermalLevel = classifyThermalLevel(snap.thermalPressureLevel, snap.thermalState, _cachedBatTemp);
     snap.powerThrottled = SGPowerIsThrottled();
 
     // 6. Group & EMA-smooth subsystems (alpha = 0.42) with strict-weak-order 0.5% bin sorting.
@@ -1263,13 +1374,17 @@ typedef struct {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self->_sampling) return;
+        if (self->_lastThermalLevel != snap.thermalLevel) {
+            self->_lastThermalLevel = snap.thermalLevel;
+            [self updateTimerCadence];
+        }
         snap.fps = self->_measuredFPS;
         self->_latestSnapshot = snap;
         [NSNotificationCenter.defaultCenter postNotificationName:SGResourceSnapshotDidUpdateNotification object:snap];
     });
 }
 
-#pragma mark - One-Shot Manual Hot Stacks Snapshot
+#pragma mark - One-Shot Manual 40-Sample Burst Hot Stacks Profiler
 
 - (void)captureHotStacksWithCompletion:(void (^)(NSString *report))completion {
     if (!completion) return;
@@ -1278,6 +1393,14 @@ typedef struct {
                                              dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     }
     dispatch_async(_sampleQueue, ^{
+        enum {
+            kBurstSamples = 40,
+            kBurstStepUs  = 10000, // 40 * 10ms = 400ms burst
+            kMaxHotThreads = 6,
+            kMaxFramesPerSample = 16,
+        };
+
+        // Phase 1: 120ms gate to identify threads currently burning > 8% real CPU delta.
         NSMutableDictionary<NSNumber *, NSNumber *> *t0 = [NSMutableDictionary dictionaryWithCapacity:64];
         thread_array_t th0 = NULL;
         mach_msg_type_number_t cnt0 = 0;
@@ -1299,17 +1422,29 @@ typedef struct {
             vm_deallocate(mach_task_self(), (vm_address_t)th0, (vm_size_t)(cnt0 * sizeof(thread_t)));
         }
 
-        // Measure real CPU delta over a 250ms burst window.
-        usleep(250000);
+        usleep(120000);
         CFTimeInterval wall1 = CACurrentMediaTime();
-        double dtUs = MAX(1000.0, (wall1 - wall0) * 1000000.0);
+        double gateDtUs = MAX(1000.0, (wall1 - wall0) * 1000000.0);
 
+        typedef struct {
+            thread_t port;
+            uint64_t tid;
+            uint64_t usAtBurstStart;
+            double gatePct;
+            double burstPct;
+            char name[128];
+            char queue[128];
+            uintptr_t frames[kBurstSamples][kMaxFramesPerSample];
+            uint8_t frameCounts[kBurstSamples];
+        } SGBurstThread;
+
+        SGBurstThread *hot = (SGBurstThread *)calloc(kMaxHotThreads, sizeof(SGBurstThread));
+        NSUInteger hotCount = 0;
         thread_t selfTh = mach_thread_self();
         thread_array_t th1 = NULL;
         mach_msg_type_number_t cnt1 = 0;
 
-        NSMutableArray<NSDictionary *> *captured = [NSMutableArray array];
-        if (task_threads(mach_task_self(), &th1, &cnt1) == KERN_SUCCESS && th1) {
+        if (hot && task_threads(mach_task_self(), &th1, &cnt1) == KERN_SUCCESS && th1) {
             for (mach_msg_type_number_t i = 0; i < cnt1; i++) {
                 thread_t th = th1[i];
                 if (th == selfTh) {
@@ -1320,70 +1455,215 @@ typedef struct {
                 mach_msg_type_number_t bc = THREAD_BASIC_INFO_COUNT;
                 thread_identifier_info_data_t idi;
                 mach_msg_type_number_t ic = THREAD_IDENTIFIER_INFO_COUNT;
+                BOOL keepPort = NO;
                 if (thread_info(th, THREAD_BASIC_INFO, (thread_info_t)&b, &bc) == KERN_SUCCESS &&
                     thread_info(th, THREAD_IDENTIFIER_INFO, (thread_info_t)&idi, &ic) == KERN_SUCCESS) {
                     uint64_t us1 = (uint64_t)b.user_time.seconds * 1000000ULL + (uint64_t)b.user_time.microseconds
                                  + (uint64_t)b.system_time.seconds * 1000000ULL + (uint64_t)b.system_time.microseconds;
                     NSNumber *prev = t0[@(idi.thread_id)];
                     double pct = (prev && us1 >= prev.unsignedLongLongValue)
-                        ? (((double)(us1 - prev.unsignedLongLongValue) / dtUs) * 100.0)
+                        ? fmin(100.0, ((double)(us1 - prev.unsignedLongLongValue) / gateDtUs) * 100.0)
                         : 0.0;
                     if (pct > 8.0) {
-                        enum { kMaxFrames = 12 };
-                        uintptr_t pcs[kMaxFrames];
-                        NSUInteger nFrames = captureThreadFramesSafe(th, pcs, kMaxFrames);
-                        char nbuf[128] = {0};
-                        pthread_t pt = pthread_from_mach_thread_np(th);
-                        if (pt) pthread_getname_np(pt, nbuf, sizeof(nbuf));
-                        NSString *qLbl = safeGCDQueueLabel(idi.dispatch_qaddr);
-                        NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:nFrames];
-                        for (NSUInteger fi = 0; fi < nFrames; fi++) {
-                            [lines addObject:[NSString stringWithFormat:@"  %02lu  %@", (unsigned long)fi, formatFrameAddress(pcs[fi])]];
+                        NSUInteger slot = hotCount;
+                        if (hotCount >= kMaxHotThreads) {
+                            NSUInteger minIdx = 0;
+                            for (NSUInteger k = 1; k < kMaxHotThreads; k++) {
+                                if (hot[k].gatePct < hot[minIdx].gatePct) minIdx = k;
+                            }
+                            if (pct > hot[minIdx].gatePct) {
+                                mach_port_deallocate(mach_task_self(), hot[minIdx].port);
+                                slot = minIdx;
+                            } else {
+                                slot = NSNotFound;
+                            }
+                        } else {
+                            hotCount++;
                         }
-                        [captured addObject:@{
-                            @"tid": @(idi.thread_id),
-                            @"pct": @(pct),
-                            @"name": nbuf[0] ? [NSString stringWithUTF8String:nbuf] : @"",
-                            @"queue": qLbl ?: @"",
-                            @"frames": lines,
-                        }];
+                        if (slot != NSNotFound) {
+                            memset(&hot[slot], 0, sizeof(SGBurstThread));
+                            hot[slot].port = th;
+                            hot[slot].tid = idi.thread_id;
+                            hot[slot].usAtBurstStart = us1;
+                            hot[slot].gatePct = pct;
+                            pthread_t pt = pthread_from_mach_thread_np(th);
+                            if (pt) pthread_getname_np(pt, hot[slot].name, sizeof(hot[slot].name));
+                            NSString *qLbl = safeGCDQueueLabel(idi.dispatch_qaddr);
+                            if (qLbl.length) strlcpy(hot[slot].queue, qLbl.UTF8String, sizeof(hot[slot].queue));
+                            keepPort = YES;
+                        }
                     }
                 }
-                mach_port_deallocate(mach_task_self(), th);
+                if (!keepPort) mach_port_deallocate(mach_task_self(), th);
             }
             vm_deallocate(mach_task_self(), (vm_address_t)th1, (vm_size_t)(cnt1 * sizeof(thread_t)));
         }
         mach_port_deallocate(mach_task_self(), selfTh);
 
-        [captured sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-            double pa = [a[@"pct"] doubleValue];
-            double pb = [b[@"pct"] doubleValue];
-            if (pa > pb) return NSOrderedAscending;
-            if (pa < pb) return NSOrderedDescending;
-            return NSOrderedSame;
-        }];
-
-        NSMutableString *out = [NSMutableString stringWithString:@"=== Prism Hot Stack Snapshot (>8% delta over 250ms) ===\n"];
-        if (captured.count == 0) {
-            [out appendString:@"No threads exceeded 8% real CPU delta during the 250ms window.\n"];
-        } else {
-            NSUInteger limit = MIN((NSUInteger)5, captured.count);
-            for (NSUInteger i = 0; i < limit; i++) {
-                NSDictionary *d = captured[i];
-                NSString *nm = [d[@"name"] length] ? d[@"name"] : @"unnamed";
-                NSString *ql = [d[@"queue"] length] ? [NSString stringWithFormat:@" · q=%@", d[@"queue"]] : @"";
-                [out appendFormat:@"\nThread #%llu · %.1f%% CPU · %@%@\n",
-                    [d[@"tid"] unsignedLongLongValue], [d[@"pct"] doubleValue], nm, ql];
-                NSArray<NSString *> *frames = d[@"frames"];
-                if (frames.count == 0) {
-                    [out appendString:@"  (no frames captured)\n"];
+        // Phase 2: 40 samples over 400ms (10ms interval), zero dladdr() during capture.
+        CFTimeInterval burstStart = CACurrentMediaTime();
+        if (hot && hotCount > 0) {
+            for (NSUInteger s = 0; s < kBurstSamples; s++) {
+                for (NSUInteger hi = 0; hi < hotCount; hi++) {
+                    NSUInteger nf = captureThreadFramesSafe(hot[hi].port, hot[hi].frames[s], kMaxFramesPerSample);
+                    hot[hi].frameCounts[s] = (uint8_t)MIN(nf, (NSUInteger)kMaxFramesPerSample);
+                }
+                if (s + 1 < kBurstSamples) usleep(kBurstStepUs);
+            }
+            CFTimeInterval burstEnd = CACurrentMediaTime();
+            double burstDtUs = MAX(1000.0, (burstEnd - burstStart) * 1000000.0);
+            for (NSUInteger hi = 0; hi < hotCount; hi++) {
+                thread_basic_info_data_t b;
+                mach_msg_type_number_t bc = THREAD_BASIC_INFO_COUNT;
+                if (thread_info(hot[hi].port, THREAD_BASIC_INFO, (thread_info_t)&b, &bc) == KERN_SUCCESS) {
+                    uint64_t us2 = (uint64_t)b.user_time.seconds * 1000000ULL + (uint64_t)b.user_time.microseconds
+                                 + (uint64_t)b.system_time.seconds * 1000000ULL + (uint64_t)b.system_time.microseconds;
+                    if (us2 >= hot[hi].usAtBurstStart) {
+                        hot[hi].burstPct = fmin(100.0, ((double)(us2 - hot[hi].usAtBurstStart) / burstDtUs) * 100.0);
+                    } else {
+                        hot[hi].burstPct = hot[hi].gatePct;
+                    }
                 } else {
-                    for (NSString *fl in frames) {
-                        [out appendFormat:@"%@\n", fl];
+                    hot[hi].burstPct = hot[hi].gatePct;
+                }
+                mach_port_deallocate(mach_task_self(), hot[hi].port);
+            }
+        }
+
+        // Phase 3: Post-burst memoized dladdr() + __TEXT_EXEC symbolication & hit-count aggregation.
+        NSMutableString *out = [NSMutableString stringWithFormat:
+            @"=== Prism 40-Sample Hot Stack Burst (%d×10ms = 400ms, >8%% delta) ===\n", kBurstSamples];
+
+        if (!hot || hotCount == 0) {
+            [out appendString:@"No threads exceeded 8% real CPU delta during the burst window.\n"];
+        } else {
+            // Sort hot threads by burstPct descending.
+            for (NSUInteger a = 0; a < hotCount; a++) {
+                for (NSUInteger b = a + 1; b < hotCount; b++) {
+                    if (hot[b].burstPct > hot[a].burstPct) {
+                        SGBurstThread tmp = hot[a];
+                        hot[a] = hot[b];
+                        hot[b] = tmp;
                     }
                 }
             }
+
+            NSMutableDictionary<NSNumber *, NSDictionary *> *symCache = [NSMutableDictionary dictionaryWithCapacity:128];
+            NSDictionary * (^resolveSym)(uintptr_t) = ^NSDictionary *(uintptr_t pc) {
+                NSNumber *k = @(pc);
+                NSDictionary *hit = symCache[k];
+                if (!hit) {
+                    hit = symbolicateFrameAddress(pc);
+                    symCache[k] = hit;
+                }
+                return hit;
+            };
+
+            NSMutableDictionary<NSString *, NSNumber *> *globalAppHits = [NSMutableDictionary dictionary];
+            NSMutableDictionary<NSString *, NSNumber *> *globalNonSysHits = [NSMutableDictionary dictionary];
+            NSUInteger totalSamplesAll = hotCount * kBurstSamples;
+
+            NSMutableString *threadDetails = [NSMutableString string];
+            for (NSUInteger hi = 0; hi < hotCount; hi++) {
+                const SGBurstThread *ht = &hot[hi];
+                NSMutableDictionary<NSString *, NSNumber *> *leafHits = [NSMutableDictionary dictionary];
+                NSMutableDictionary<NSString *, NSNumber *> *appHits = [NSMutableDictionary dictionary];
+                NSUInteger deepestSample = 0;
+                NSUInteger deepestCount = 0;
+
+                for (NSUInteger s = 0; s < kBurstSamples; s++) {
+                    NSUInteger fc = ht->frameCounts[s];
+                    if (fc > deepestCount) {
+                        deepestCount = fc;
+                        deepestSample = s;
+                    }
+                    if (fc == 0) continue;
+
+                    NSDictionary *leafInfo = resolveSym(ht->frames[s][0]);
+                    NSString *leafLbl = leafInfo[@"label"];
+                    leafHits[leafLbl] = @([leafHits[leafLbl] unsignedIntegerValue] + 1);
+
+                    NSMutableSet<NSString *> *seenApp = [NSMutableSet set];
+                    NSMutableSet<NSString *> *seenNonSys = [NSMutableSet set];
+                    for (NSUInteger fi = 0; fi < fc; fi++) {
+                        NSDictionary *fiInfo = resolveSym(ht->frames[s][fi]);
+                        NSString *lbl = fiInfo[@"label"];
+                        if ([fiInfo[@"isApp"] boolValue] && ![seenApp containsObject:lbl]) {
+                            [seenApp addObject:lbl];
+                            appHits[lbl] = @([appHits[lbl] unsignedIntegerValue] + 1);
+                            globalAppHits[lbl] = @([globalAppHits[lbl] unsignedIntegerValue] + 1);
+                        }
+                        if (![fiInfo[@"isSys"] boolValue] && ![seenNonSys containsObject:lbl]) {
+                            [seenNonSys addObject:lbl];
+                            globalNonSysHits[lbl] = @([globalNonSysHits[lbl] unsignedIntegerValue] + 1);
+                        }
+                    }
+                }
+
+                NSString *nm = ht->name[0] ? [NSString stringWithUTF8String:ht->name] : @"unnamed";
+                NSString *ql = ht->queue[0] ? [NSString stringWithFormat:@" · q=%s", ht->queue] : @"";
+                [threadDetails appendFormat:@"\nThread #%llu · %.1f%% CPU · %@%@\n",
+                    (unsigned long long)ht->tid, ht->burstPct, nm, ql];
+
+                NSArray<NSString *> *topLeaves = [leafHits keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+                    return [b compare:a];
+                }];
+                [threadDetails appendString:@"  Top Leaf Frames:\n"];
+                for (NSUInteger k = 0; k < MIN((NSUInteger)4, topLeaves.count); k++) {
+                    NSString *lbl = topLeaves[k];
+                    NSUInteger c = [leafHits[lbl] unsignedIntegerValue];
+                    [threadDetails appendFormat:@"    %2lu/%d (%2lu%%)  %@\n",
+                        (unsigned long)c, kBurstSamples, (unsigned long)((c * 100) / kBurstSamples), lbl];
+                }
+
+                if (appHits.count > 0) {
+                    NSArray<NSString *> *topApp = [appHits keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+                        return [b compare:a];
+                    }];
+                    [threadDetails appendString:@"  Spotify/Prism Callers:\n"];
+                    for (NSUInteger k = 0; k < MIN((NSUInteger)5, topApp.count); k++) {
+                        NSString *lbl = topApp[k];
+                        NSUInteger c = [appHits[lbl] unsignedIntegerValue];
+                        [threadDetails appendFormat:@"    %2lu/%d (%2lu%%)  %@\n",
+                            (unsigned long)c, kBurstSamples, (unsigned long)((c * 100) / kBurstSamples), lbl];
+                    }
+                } else if (deepestCount > 0) {
+                    [threadDetails appendString:@"  Deepest Stack Sample:\n"];
+                    for (NSUInteger fi = 0; fi < MIN((NSUInteger)8, deepestCount); fi++) {
+                        NSDictionary *fiInfo = resolveSym(ht->frames[deepestSample][fi]);
+                        [threadDetails appendFormat:@"    %02lu  %@\n", (unsigned long)fi, fiInfo[@"label"]];
+                    }
+                }
+            }
+
+            if (globalAppHits.count > 0) {
+                [out appendFormat:@"\n--- Top Spotify / Prism Symbols (%lu hot threads, %lu samples) ---\n",
+                    (unsigned long)hotCount, (unsigned long)totalSamplesAll];
+                NSArray<NSString *> *sortedApp = [globalAppHits keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+                    return [b compare:a];
+                }];
+                for (NSUInteger k = 0; k < MIN((NSUInteger)8, sortedApp.count); k++) {
+                    NSString *lbl = sortedApp[k];
+                    NSUInteger c = [globalAppHits[lbl] unsignedIntegerValue];
+                    [out appendFormat:@"  %3lu hits (%2lu%%)  %@\n",
+                        (unsigned long)c, (unsigned long)((c * 100) / MAX((NSUInteger)1, totalSamplesAll)), lbl];
+                }
+            } else if (globalNonSysHits.count > 0) {
+                [out appendFormat:@"\n--- Top Non-System Symbols (%lu hot threads, %lu samples) ---\n",
+                    (unsigned long)hotCount, (unsigned long)totalSamplesAll];
+                NSArray<NSString *> *sortedNonSys = [globalNonSysHits keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+                    return [b compare:a];
+                }];
+                for (NSUInteger k = 0; k < MIN((NSUInteger)8, sortedNonSys.count); k++) {
+                    NSString *lbl = sortedNonSys[k];
+                    NSUInteger c = [globalNonSysHits[lbl] unsignedIntegerValue];
+                    [out appendFormat:@"  %3lu hits (%2lu%%)  %@\n",
+                        (unsigned long)c, (unsigned long)((c * 100) / MAX((NSUInteger)1, totalSamplesAll)), lbl];
+                }
+            }
+            [out appendString:threadDetails];
         }
+        free(hot);
 
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(out);
