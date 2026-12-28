@@ -76,7 +76,17 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     if (field) {
         field.hidden = NO;
         field.renderingSuspended = NO;
-        if (field.superview != plane) [plane addSubview:field];
+        if (field.superview != plane) {
+            UIView *existingCanvas = nil;
+            for (UIView *sub in plane.subviews) {
+                if ([NSStringFromClass(sub.class) isEqualToString:@"SGRPlayerCanvasView"]) {
+                    existingCanvas = sub;
+                    break;
+                }
+            }
+            if (existingCanvas) [plane insertSubview:field belowSubview:existingCanvas];
+            else [plane addSubview:field];
+        }
         showArtwork(field, NO);
     }
 }

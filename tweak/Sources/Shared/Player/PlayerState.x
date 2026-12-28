@@ -1,5 +1,6 @@
 // PlayerState.h names the hooks and why they are the ones.
 #import <objc/message.h>
+#import <stdatomic.h>
 #import "Core/SGCore.h"
 #import "PlayerState.h"
 
@@ -13,9 +14,26 @@ static NSHashTable<id<SGPlayerStateObserver>> *sg_stateObservers;
 static SPTPlayerState *sg_playerState;
 static __weak id<SPTPlayer> sg_player;
 static NSString *sg_stateKey;
+static NSString *sg_lastTrackURI;
+static _Atomic uint64_t sg_trackGen = 0;
 static double sg_lastPausedPos = -1.0;
 // Set once the now playing platform has reported; the mod's own observer on the player stands down.
 static BOOL sg_platformReported = NO;
+
+uint64_t SGTrackGeneration(void) {
+    return atomic_load(&sg_trackGen);
+}
+
+uint64_t SGTrackGenerationNoteURI(NSString *trackURI) {
+    if (!trackURI.length) return atomic_load(&sg_trackGen);
+    @synchronized (@"sg_trackGenURI") {
+        if (![trackURI isEqualToString:sg_lastTrackURI]) {
+            sg_lastTrackURI = [trackURI copy];
+            return atomic_fetch_add(&sg_trackGen, 1) + 1;
+        }
+    }
+    return atomic_load(&sg_trackGen);
+}
 
 void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {
     if (!observer) return;
@@ -52,6 +70,9 @@ static NSString *keyOf(SPTPlayerState *state) {
 static void publish(SPTPlayerState *state) {
     if (!state) return;
     sg_playerState = state;
+    SPTPlayerTrack *trk = [state respondsToSelector:@selector(track)] ? state.track : nil;
+    NSString *trkURI = (trk && [trk respondsToSelector:@selector(URI)]) ? SGURIString(trk.URI) : nil;
+    if (trkURI.length) SGTrackGenerationNoteURI(trkURI);
     NSString *key = keyOf(state);
     BOOL pausedSeek = NO;
     if (state.isPaused) {

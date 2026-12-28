@@ -40,3 +40,8 @@ extern NSString *const SGSiteURL;
 extern NSString *const SGRepoURL;
 // The controller on top of the key window, through whatever is presented over it.
 UIViewController *SGTopController(void);
+
+// Reusable "Restart Required" sheet & inline banner for structural settings (Tab Bar, Prism Interface, Typography).
+void SGPresentRestartRequiredSheet(UIViewController *presenter, NSString *title, NSString *message);
+UIView *SGRestartRequiredBanner(NSString *message);
+void SGFitRestartBanner(UITableView *table, UIView *wrapper);

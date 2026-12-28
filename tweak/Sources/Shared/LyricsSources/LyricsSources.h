@@ -162,6 +162,7 @@ NSString *SGLyricsISRCForTrack(NSString *trackID);
 BOOL SGLyricsIsFetchingForTrack(NSString *trackID);
 BOOL SGLyricsDidExhaustForTrack(NSString *trackID);
 void SGLyricsCancelFetchForTrack(NSString *trackID);
+void SGLyricsCancelAllFetchesExcept(NSString *keepTrackID);
 void SGLyricsNotifyStatusChange(void);
 NSString *SGLyricsCacheFormattedSize(void);
 void SGLyricsCacheClearAll(void);

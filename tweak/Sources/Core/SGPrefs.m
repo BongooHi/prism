@@ -1,3 +1,4 @@
+#import <CoreFoundation/CoreFoundation.h>
 #import <os/lock.h>
 #import "SGPrefs.h"
 
@@ -113,5 +114,6 @@ void SGMigrateKey(NSString *from, NSString *to) {
 
 void SGRestartSpotify(void) {
     [NSUserDefaults.standardUserDefaults synchronize];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ exit(0); });
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ exit(0); });
 }

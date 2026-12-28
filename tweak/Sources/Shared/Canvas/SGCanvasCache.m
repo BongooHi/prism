@@ -10,9 +10,65 @@
 #import <CoreVideo/CoreVideo.h>
 #import <UIKit/UIKit.h>
 #import <os/lock.h>
+#import <stdatomic.h>
 #import <unistd.h>
 #import "Core/SGCore.h"
 #import "SGCanvasCache.h"
+
+typedef BOOL (^SGCanvasCancelCheck)(void);
+
+// Lock-protected registries for active track-scoped network tasks and AVAssetExportSessions so
+// rapid track skips abort abandoned downloads/exports immediately instead of waiting out timeouts.
+static os_unfair_lock sg_cancelRegistryLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableSet<NSURLSessionTask *> *sg_activeDownloadTasks;
+static NSMutableSet<AVAssetExportSession *> *sg_activeExportSessions;
+
+static void registerActiveDownloadTask(NSURLSessionTask *task) {
+    if (!task) return;
+    os_unfair_lock_lock(&sg_cancelRegistryLock);
+    if (!sg_activeDownloadTasks) sg_activeDownloadTasks = [NSMutableSet set];
+    [sg_activeDownloadTasks addObject:task];
+    os_unfair_lock_unlock(&sg_cancelRegistryLock);
+}
+
+static void unregisterActiveDownloadTask(NSURLSessionTask *task) {
+    if (!task) return;
+    os_unfair_lock_lock(&sg_cancelRegistryLock);
+    [sg_activeDownloadTasks removeObject:task];
+    os_unfair_lock_unlock(&sg_cancelRegistryLock);
+}
+
+static void registerActiveExportSession(AVAssetExportSession *exporter) {
+    if (!exporter) return;
+    os_unfair_lock_lock(&sg_cancelRegistryLock);
+    if (!sg_activeExportSessions) sg_activeExportSessions = [NSMutableSet set];
+    [sg_activeExportSessions addObject:exporter];
+    os_unfair_lock_unlock(&sg_cancelRegistryLock);
+}
+
+static void unregisterActiveExportSession(AVAssetExportSession *exporter) {
+    if (!exporter) return;
+    os_unfair_lock_lock(&sg_cancelRegistryLock);
+    [sg_activeExportSessions removeObject:exporter];
+    os_unfair_lock_unlock(&sg_cancelRegistryLock);
+}
+
+static void cancelAllTrackedCanvasJobs(void) {
+    NSArray<NSURLSessionTask *> *tasks = nil;
+    NSArray<AVAssetExportSession *> *exports = nil;
+    os_unfair_lock_lock(&sg_cancelRegistryLock);
+    if (sg_activeDownloadTasks.count) {
+        tasks = sg_activeDownloadTasks.allObjects;
+        [sg_activeDownloadTasks removeAllObjects];
+    }
+    if (sg_activeExportSessions.count) {
+        exports = sg_activeExportSessions.allObjects;
+        [sg_activeExportSessions removeAllObjects];
+    }
+    os_unfair_lock_unlock(&sg_cancelRegistryLock);
+    for (NSURLSessionTask *t in tasks) [t cancel];
+    for (AVAssetExportSession *e in exports) [e cancelExport];
+}
 
 NSNotificationName const SGCanvasCacheDidUpdateNotification = @"spotifyglass.canvas.cacheDidUpdate";
 
@@ -145,12 +201,14 @@ static NSURL *pickBestHLSVariantURL(NSString *masterText, NSURL *masterURL, NSIn
     return pool.firstObject[@"url"];
 }
 
-static NSData *syncDownloadURLWithRange(NSURLSession *session, NSURL *url, NSString *rangeHeader, NSTimeInterval timeoutSec, BOOL allowBackground) {
+static NSData *syncDownloadURLWithRange(NSURLSession *session, NSURL *url, NSString *rangeHeader, NSTimeInterval timeoutSec, BOOL allowBackground, SGCanvasCancelCheck isCancelled) {
     if (!session || !url) return nil;
     for (int attempt = 0; attempt < 2; attempt++) {
+        if (isCancelled && isCancelled()) return nil;
         if (attempt > 0) {
             if (!allowBackground && SGAppIsBackgrounded()) return nil;
             usleep(350000);
+            if (isCancelled && isCancelled()) return nil;
         }
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         __block NSData *result = nil;
@@ -162,7 +220,9 @@ static NSData *syncDownloadURLWithRange(NSURLSession *session, NSURL *url, NSStr
         if (rangeHeader.length) {
             [req setValue:rangeHeader forHTTPHeaderField:@"Range"];
         }
-        NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        __block NSURLSessionDataTask *task = nil;
+        task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            unregisterActiveDownloadTask(task);
             statusCode = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 200;
             lastErr = err;
             if (!err && statusCode >= 200 && statusCode < 300 && data.length > 0) {
@@ -170,8 +230,14 @@ static NSData *syncDownloadURLWithRange(NSURLSession *session, NSURL *url, NSStr
             }
             dispatch_semaphore_signal(sem);
         }];
+        if (!allowBackground) registerActiveDownloadTask(task);
         [task resume];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeoutSec + 2.0) * NSEC_PER_SEC)));
+        unregisterActiveDownloadTask(task);
+        if (lastErr && [lastErr.domain isEqualToString:NSURLErrorDomain] && lastErr.code == NSURLErrorCancelled) {
+            return nil;
+        }
+        if (isCancelled && isCancelled()) return nil;
         if (result.length > 0) return result;
         if (statusCode == 403 || statusCode == 404 || statusCode == 410) {
             SGLog(@"canvas-cache: HTTP %ld for %@", (long)statusCode, url.lastPathComponent ?: url.absoluteString);
@@ -185,8 +251,8 @@ static NSData *syncDownloadURLWithRange(NSURLSession *session, NSURL *url, NSStr
     return nil;
 }
 
-static NSData *syncDownloadURL(NSURLSession *session, NSURL *url, NSTimeInterval timeoutSec, BOOL allowBackground) {
-    return syncDownloadURLWithRange(session, url, nil, timeoutSec, allowBackground);
+static NSData *syncDownloadURL(NSURLSession *session, NSURL *url, NSTimeInterval timeoutSec, BOOL allowBackground, SGCanvasCancelCheck isCancelled) {
+    return syncDownloadURLWithRange(session, url, nil, timeoutSec, allowBackground, isCancelled);
 }
 
 static BOOL parseHLSByteRange(NSString *spec, long long *lenOut, long long *offOut, BOOL *hasOffOut) {
@@ -208,7 +274,8 @@ static BOOL parseHLSByteRange(NSString *spec, long long *lenOut, long long *offO
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-static BOOL remuxTempFileToCleanMP4(NSURL *rawTempURL, NSURL *destURL) {
+static BOOL remuxTempFileToCleanMP4(NSURL *rawTempURL, NSURL *destURL, BOOL allowBackground, SGCanvasCancelCheck isCancelled) {
+    if (isCancelled && isCancelled()) return NO;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:rawTempURL options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @NO}];
     NSArray<AVAssetTrack *> *videoTracks = [asset tracksWithMediaType:AVMediaTypeVideo];
     if (!videoTracks.count) return NO;
@@ -234,30 +301,42 @@ static BOOL remuxTempFileToCleanMP4(NSURL *rawTempURL, NSURL *destURL) {
     exporter.outputFileType = AVFileTypeMPEG4;
     exporter.shouldOptimizeForNetworkUse = YES;
 
+    if (!allowBackground) registerActiveExportSession(exporter);
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     [exporter exportAsynchronouslyWithCompletionHandler:^{
+        unregisterActiveExportSession(exporter);
         dispatch_semaphore_signal(sem);
     }];
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20.0 * NSEC_PER_SEC)));
+    unregisterActiveExportSession(exporter);
+    if (isCancelled && isCancelled()) {
+        [NSFileManager.defaultManager removeItemAtURL:destURL error:nil];
+        return NO;
+    }
     return exporter.status == AVAssetExportSessionStatusCompleted && fileExistsNonEmpty(destURL);
 }
 
 // Downloads either a direct .mp4 OR an Apple Music CMAF HLS (.m3u8) stream to a single local .mp4 file.
-static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSURL *destURL, NSInteger maxShortEdge, BOOL preferLowest, BOOL allowBackground) {
+static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSURL *destURL, NSInteger maxShortEdge, BOOL preferLowest, BOOL allowBackground, SGCanvasCancelCheck isCancelled) {
     if (!session || !remoteURL || !destURL) return NO;
+    if (isCancelled && isCancelled()) return NO;
     NSString *abs = remoteURL.absoluteString.lowercaseString;
     BOOL isHLS = [abs containsString:@".m3u8"];
 
     if (!isHLS) {
-        NSData *mp4 = syncDownloadURL(session, remoteURL, 15.0, allowBackground);
-        if (mp4.length < 4096) return NO;
+        NSData *mp4 = syncDownloadURL(session, remoteURL, 15.0, allowBackground, isCancelled);
+        if (mp4.length < 4096 || (isCancelled && isCancelled())) return NO;
         NSURL *tmp = [destURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.part", NSUUID.UUID.UUIDString]];
         BOOL wrote = [mp4 writeToURL:tmp options:NSDataWritingAtomic error:nil];
         if (!wrote) return NO;
         // Strip any audio track & ensure moov-at-front fast start if passthrough succeeds; else keep direct MP4.
-        if (remuxTempFileToCleanMP4(tmp, destURL)) {
+        if (remuxTempFileToCleanMP4(tmp, destURL, allowBackground, isCancelled)) {
             [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
             return YES;
+        }
+        if (isCancelled && isCancelled()) {
+            [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+            return NO;
         }
         [NSFileManager.defaultManager removeItemAtURL:destURL error:nil];
         BOOL moved = [NSFileManager.defaultManager moveItemAtURL:tmp toURL:destURL error:nil];
@@ -266,8 +345,8 @@ static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSU
     }
 
     // HLS (.m3u8): resolve master playlist -> best capped variant -> download init + fMP4 segments -> remux to clean .mp4.
-    NSData *plData = syncDownloadURL(session, remoteURL, 12.0, allowBackground);
-    if (!plData.length) return NO;
+    NSData *plData = syncDownloadURL(session, remoteURL, 12.0, allowBackground, isCancelled);
+    if (!plData.length || (isCancelled && isCancelled())) return NO;
     NSString *plText = [[NSString alloc] initWithData:plData encoding:NSUTF8StringEncoding];
     if (!plText.length) return NO;
 
@@ -277,8 +356,8 @@ static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSU
         NSURL *picked = pickBestHLSVariantURL(plText, remoteURL, maxShortEdge, preferLowest);
         if (!picked) return NO;
         mediaURL = picked;
-        NSData *mData = syncDownloadURL(session, mediaURL, 12.0, allowBackground);
-        if (!mData.length) return NO;
+        NSData *mData = syncDownloadURL(session, mediaURL, 12.0, allowBackground, isCancelled);
+        if (!mData.length || (isCancelled && isCancelled())) return NO;
         mediaText = [[NSString alloc] initWithData:mData encoding:NSUTF8StringEncoding];
         if (!mediaText.length) return NO;
     }
@@ -354,37 +433,43 @@ static BOOL downloadVideoToLocalMP4(NSURLSession *session, NSURL *remoteURL, NSU
     if (sawByteRange && uniqueSegURIs.count == 1) {
         // Single-file CMAF byte-range MP4 (very common in Apple Music motion artwork): fetch the file once!
         NSURL *singleURL = initURL ?: segments.firstObject[@"url"];
-        NSData *whole = syncDownloadURL(session, singleURL, 15.0, allowBackground);
+        NSData *whole = syncDownloadURL(session, singleURL, 15.0, allowBackground, isCancelled);
         if (whole.length >= 4096) {
             [combined appendData:whole];
         }
     }
 
     if (combined.length < 4096) {
+        if (isCancelled && isCancelled()) return NO;
         [combined setLength:0];
         if (initURL) {
-            NSData *initData = syncDownloadURLWithRange(session, initURL, initRangeHdr, 10.0, allowBackground);
+            NSData *initData = syncDownloadURLWithRange(session, initURL, initRangeHdr, 10.0, allowBackground, isCancelled);
             if (!initData.length) return NO;
             [combined appendData:initData];
         }
         for (NSDictionary *segInfo in segments) {
+            if (isCancelled && isCancelled()) return NO;
             NSURL *seg = segInfo[@"url"];
             NSString *rng = segInfo[@"range"];
-            NSData *segData = syncDownloadURLWithRange(session, seg, rng.length ? rng : nil, 10.0, allowBackground);
+            NSData *segData = syncDownloadURLWithRange(session, seg, rng.length ? rng : nil, 10.0, allowBackground, isCancelled);
             if (!segData.length) return NO;
             [combined appendData:segData];
             if (combined.length > 18 * 1024 * 1024) break; // hard 18 MB single-file ceiling
         }
     }
-    if (combined.length < 4096) return NO;
+    if (combined.length < 4096 || (isCancelled && isCancelled())) return NO;
 
     NSURL *tmp = [destURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.raw.mp4", NSUUID.UUID.UUIDString]];
     if (![combined writeToURL:tmp options:NSDataWritingAtomic error:nil]) return NO;
 
-    BOOL remuxed = remuxTempFileToCleanMP4(tmp, destURL);
+    BOOL remuxed = remuxTempFileToCleanMP4(tmp, destURL, allowBackground, isCancelled);
     if (remuxed) {
         [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
         return YES;
+    }
+    if (isCancelled && isCancelled()) {
+        [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+        return NO;
     }
 
     // If passthrough failed (e.g. non-fMP4 TS), verify if raw file itself is playable or discard.
@@ -417,7 +502,8 @@ static BOOL isCleanAspectVideoOnlyMP4(NSURL *url, CGFloat targetAspect, CGFloat 
     return fabs(aspect - targetAspect) <= tolerance;
 }
 
-static BOOL exportAspectWithSessionFallback(AVURLAsset *asset, AVMutableVideoComposition *vc, CMTime dur, NSURL *destURL, CGFloat maxDim) {
+static BOOL exportAspectWithSessionFallback(AVURLAsset *asset, AVMutableVideoComposition *vc, CMTime dur, NSURL *destURL, CGFloat maxDim, BOOL allowBackground, SGCanvasCancelCheck isCancelled) {
+    if (isCancelled && isCancelled()) return NO;
     // Strip audio tracks via video-only composition so Lock Screen MP4s never carry audio.
     AVAssetTrack *srcTrack = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
     AVAsset *exportAsset = asset;
@@ -441,24 +527,32 @@ static BOOL exportAspectWithSessionFallback(AVURLAsset *asset, AVMutableVideoCom
     exporter.timeRange = CMTimeRangeMake(kCMTimeZero, dur);
     exporter.shouldOptimizeForNetworkUse = YES;
 
+    if (!allowBackground) registerActiveExportSession(exporter);
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     [exporter exportAsynchronouslyWithCompletionHandler:^{
+        unregisterActiveExportSession(exporter);
         dispatch_semaphore_signal(sem);
     }];
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(22.0 * NSEC_PER_SEC)));
+    unregisterActiveExportSession(exporter);
+    if (isCancelled && isCancelled()) {
+        [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+        return NO;
+    }
     BOOL ok = (exporter.status == AVAssetExportSessionStatusCompleted) && fileExistsNonEmpty(tmpDest);
     if (ok) {
         [NSFileManager.defaultManager removeItemAtURL:destURL error:nil];
         ok = [NSFileManager.defaultManager moveItemAtURL:tmpDest toURL:destURL error:nil];
-    } else {
+    } else if (exporter.status != AVAssetExportSessionStatusCancelled) {
         SGLog(@"canvas-cache: export fallback failed (dim=%.0f, err=%@)", maxDim, exporter.error.localizedDescription ?: @"unknown");
     }
     if (!ok) [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
     return ok;
 }
 
-static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat targetW, CGFloat targetH, NSInteger fps, NSInteger bitrate, NSTimeInterval maxSeconds, BOOL allowBackground) {
+static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat targetW, CGFloat targetH, NSInteger fps, NSInteger bitrate, NSTimeInterval maxSeconds, BOOL allowBackground, SGCanvasCancelCheck isCancelled) {
     if (!srcURL || !destURL) return NO;
+    if (isCancelled && isCancelled()) return NO;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:srcURL options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @NO}];
     AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
     if (!track) {
@@ -509,7 +603,7 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
     NSError *err = nil;
     AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&err];
     if (!reader || err) {
-        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim);
+        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim, allowBackground, isCancelled);
     }
     reader.timeRange = CMTimeRangeMake(kCMTimeZero, dur);
 
@@ -521,7 +615,7 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
     readerOut.videoComposition = vc;
     readerOut.alwaysCopiesSampleData = NO;
     if (![reader canAddOutput:readerOut]) {
-        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim);
+        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim, allowBackground, isCancelled);
     }
     [reader addOutput:readerOut];
 
@@ -530,7 +624,7 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
 
     AVAssetWriter *writer = [[AVAssetWriter alloc] initWithURL:tmpDest fileType:AVFileTypeMPEG4 error:&err];
     if (!writer || err) {
-        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim);
+        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim, allowBackground, isCancelled);
     }
     writer.shouldOptimizeForNetworkUse = YES;
 
@@ -548,7 +642,7 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
     AVAssetWriterInput *writerIn = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:writerSettings];
     writerIn.expectsMediaDataInRealTime = NO;
     if (![writer canAddInput:writerIn]) {
-        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim);
+        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim, allowBackground, isCancelled);
     }
     [writer addInput:writerIn];
 
@@ -556,7 +650,7 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
         SGLog(@"canvas-cache: reader/writer start failed (r=%@, w=%@), falling back to export session",
               reader.error.localizedDescription ?: @"ok", writer.error.localizedDescription ?: @"ok");
         [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
-        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim);
+        return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim, allowBackground, isCancelled);
     }
     [writer startSessionAtSourceTime:kCMTimeZero];
 
@@ -567,7 +661,7 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
 
     [writerIn requestMediaDataWhenReadyOnQueue:pumpQ usingBlock:^{
         while (writerIn.isReadyForMoreMediaData) {
-            if (!allowBackground && SGAppIsBackgrounded()) {
+            if ((isCancelled && isCancelled()) || (!allowBackground && SGAppIsBackgrounded())) {
                 aborted = YES;
                 [reader cancelReading];
                 [writerIn markAsFinished];
@@ -595,12 +689,13 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
 
     dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)));
     if (aborted || reader.status == AVAssetReaderStatusFailed) {
-        SGLog(@"canvas-cache: reader/writer aborted (r=%@, w=%@)",
-              reader.error.localizedDescription ?: @"none", writer.error.localizedDescription ?: @"none");
         [writer cancelWriting];
         [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+        if (isCancelled && isCancelled()) return NO;
+        SGLog(@"canvas-cache: reader/writer aborted (r=%@, w=%@)",
+              reader.error.localizedDescription ?: @"none", writer.error.localizedDescription ?: @"none");
         if (allowBackground || !SGAppIsBackgrounded()) {
-            return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim);
+            return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim, allowBackground, isCancelled);
         }
         return NO;
     }
@@ -611,6 +706,11 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
     }];
     dispatch_semaphore_wait(finSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)));
 
+    if (isCancelled && isCancelled()) {
+        [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
+        return NO;
+    }
+
     BOOL ok = (writer.status == AVAssetWriterStatusCompleted) && fileExistsNonEmpty(tmpDest);
     if (ok) {
         [NSFileManager.defaultManager removeItemAtURL:destURL error:nil];
@@ -619,27 +719,29 @@ static BOOL transcodeAspectMP4Once(NSURL *srcURL, NSURL *destURL, CGFloat target
         SGLog(@"canvas-cache: writer finish failed (err=%@), trying export fallback", writer.error.localizedDescription ?: @"none");
         [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
         if (allowBackground || !SGAppIsBackgrounded()) {
-            return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim);
+            return exportAspectWithSessionFallback(asset, vc, dur, destURL, maxDim, allowBackground, isCancelled);
         }
     }
     if (!ok) [NSFileManager.defaultManager removeItemAtURL:tmpDest error:nil];
     return ok;
 }
 
-static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL) {
-    if (transcodeAspectMP4Once(srcURL, destURL, 144.0, 144.0, 16, 150000, 12.0, NO)) return YES;
-    if (SGAppIsBackgrounded()) return NO;
+static BOOL transcodeSquareProxy144(NSURL *srcURL, NSURL *destURL, SGCanvasCancelCheck isCancelled) {
+    if (isCancelled && isCancelled()) return NO;
+    if (transcodeAspectMP4Once(srcURL, destURL, 144.0, 144.0, 16, 150000, 12.0, NO, isCancelled)) return YES;
+    if (SGAppIsBackgrounded() || (isCancelled && isCancelled())) return NO;
     usleep(250000);
+    if (isCancelled && isCancelled()) return NO;
     SGLog(@"canvas-cache: retrying 144x144 proxy transcode for %@", srcURL.lastPathComponent);
-    return transcodeAspectMP4Once(srcURL, destURL, 144.0, 144.0, 16, 150000, 12.0, NO);
+    return transcodeAspectMP4Once(srcURL, destURL, 144.0, 144.0, 16, 150000, 12.0, NO, isCancelled);
 }
 
-static BOOL transcodeSquareLockScreen540(NSURL *srcURL, NSURL *destURL) {
-    return transcodeAspectMP4Once(srcURL, destURL, 540.0, 540.0, 24, 900000, 15.0, YES);
+static BOOL transcodeSquareLockScreen540(NSURL *srcURL, NSURL *destURL, SGCanvasCancelCheck isCancelled) {
+    return transcodeAspectMP4Once(srcURL, destURL, 540.0, 540.0, 24, 900000, 15.0, YES, isCancelled);
 }
 
-static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
-    return transcodeAspectMP4Once(srcURL, destURL, 540.0, 720.0, 24, 1200000, 15.0, YES);
+static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL, SGCanvasCancelCheck isCancelled) {
+    return transcodeAspectMP4Once(srcURL, destURL, 540.0, 720.0, 24, 1200000, 15.0, YES, isCancelled);
 }
 #pragma clang diagnostic pop
 
@@ -657,6 +759,7 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
     dispatch_queue_t _workQueue;
     dispatch_semaphore_t _concurrencySem;
     NSURLSession *_session;
+    _Atomic uint64_t _activeTrackJobGen;
 }
 
 + (instancetype)shared {
@@ -674,7 +777,10 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
     _fullWaitersByKey = [NSMutableDictionary dictionary];
     _workQueue = dispatch_queue_create("com.prism.canvas.cache",
                                        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_UTILITY, 0));
-    _concurrencySem = dispatch_semaphore_create(2); // strictly max 2 concurrent downloads/transcodes
+    // Strictly max 1 active Canvas download/transcode/export pipeline at a time so rapid skips
+    // never stack VideoToolbox encoders or saturate cooperative background threads.
+    _concurrencySem = dispatch_semaphore_create(1);
+    atomic_store(&_activeTrackJobGen, 0);
 
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
     cfg.timeoutIntervalForRequest = 15.0;
@@ -917,8 +1023,14 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
     return dst.URLByResolvingSymlinksInPath ?: dst;
 }
 
-- (NSURL *)ensure3x4LockScreenFileForSource:(NSURL *)srcURL cacheKey:(NSString *)key pinned:(BOOL)pinned {
+- (void)cancelActiveTrackJobs {
+    atomic_fetch_add(&_activeTrackJobGen, 1);
+    cancelAllTrackedCanvasJobs();
+}
+
+- (NSURL *)ensure3x4LockScreenFileForSource:(NSURL *)srcURL cacheKey:(NSString *)key pinned:(BOOL)pinned isCancelled:(SGCanvasCancelCheck)isCancelled {
     if (!srcURL || !fileExistsNonEmpty(srcURL) || !key.length) return nil;
+    if (isCancelled && isCancelled()) return nil;
     // If source is already a clean video-only 3:4 faststart MP4 (e.g. Apple Music motionDetailTall),
     // reuse it directly with zero extra transcoding.
     if (isCleanAspectVideoOnlyMP4(srcURL, 0.75, 0.06)) {
@@ -929,7 +1041,7 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
     if (fileExistsNonEmpty(ls3x4Dest)) {
         return ls3x4Dest;
     }
-    if (transcodeTall3x4LockScreen(srcURL, ls3x4Dest)) {
+    if (transcodeTall3x4LockScreen(srcURL, ls3x4Dest, isCancelled)) {
         return ls3x4Dest;
     }
     return srcURL;
@@ -1006,9 +1118,28 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
     NSURL *tallRemote = asset.tallURL;
     NSURL *squareRemote = asset.squareURL;
     NSString *trackURI = [asset.trackURI copy];
+    uint64_t jobGen = atomic_load(&_activeTrackJobGen);
+    SGCanvasCancelCheck isCancelled = (allowBackground || forcePin) ? nil : ^BOOL {
+        return atomic_load(&self->_activeTrackJobGen) != jobGen;
+    };
 
     dispatch_async(_workQueue, ^{
+        if (isCancelled && isCancelled()) {
+            os_unfair_lock_lock(&self->_lock);
+            [self->_inFlightKeys removeObject:flightKey];
+            os_unfair_lock_unlock(&self->_lock);
+            [self signalFullWaitersForKey:key];
+            return;
+        }
         dispatch_semaphore_wait(self->_concurrencySem, DISPATCH_TIME_FOREVER);
+        if (isCancelled && isCancelled()) {
+            os_unfair_lock_lock(&self->_lock);
+            [self->_inFlightKeys removeObject:flightKey];
+            os_unfair_lock_unlock(&self->_lock);
+            [self signalFullWaitersForKey:key];
+            dispatch_semaphore_signal(self->_concurrencySem);
+            return;
+        }
 
         NSURL *dir = [self dirForPinned:targetPinned];
         NSString *tallName = [NSString stringWithFormat:@"%@_tall.mp4", key];
@@ -1021,16 +1152,16 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
         BOOL fullUpdated = NO;
         BOOL proxyUpdated = NO;
 
-        if (!tallURL && tallRemote && (allowBackground || !SGAppIsBackgrounded())) {
+        if (!tallURL && tallRemote && (allowBackground || !SGAppIsBackgrounded()) && !(isCancelled && isCancelled())) {
             NSURL *dest = [dir URLByAppendingPathComponent:tallName];
-            if (downloadVideoToLocalMP4(self->_session, tallRemote, dest, 720, NO, allowBackground)) {
+            if (downloadVideoToLocalMP4(self->_session, tallRemote, dest, 720, NO, allowBackground, isCancelled)) {
                 tallURL = dest;
                 fullUpdated = YES;
             }
         }
-        if (!sqURL && squareRemote && (allowBackground || !SGAppIsBackgrounded())) {
+        if (!sqURL && squareRemote && (allowBackground || !SGAppIsBackgrounded()) && !(isCancelled && isCancelled())) {
             NSURL *dest = [dir URLByAppendingPathComponent:sqName];
-            if (downloadVideoToLocalMP4(self->_session, squareRemote, dest, 720, NO, allowBackground)) {
+            if (downloadVideoToLocalMP4(self->_session, squareRemote, dest, 720, NO, allowBackground, isCancelled)) {
                 sqURL = dest;
                 fullUpdated = YES;
             }
@@ -1038,8 +1169,8 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
 
         // Eagerly prepare the 3:4 Lock Screen .mp4 while full-res is warm so locking the phone
         // serves a valid 3:4 faststart MP4 in <1ms without waiting for background transcoding.
-        if (SGCanvasLockScreenEnabled() && (tallURL || sqURL)) {
-            [self ensure3x4LockScreenFileForSource:(tallURL ?: sqURL) cacheKey:key pinned:targetPinned];
+        if (SGCanvasLockScreenEnabled() && (tallURL || sqURL) && !(isCancelled && isCancelled())) {
+            [self ensure3x4LockScreenFileForSource:(tallURL ?: sqURL) cacheKey:key pinned:targetPinned isCancelled:isCancelled];
         }
 
         // Persist full-res entry immediately so Now Playing & iOS 26 Lock Screen can use it without waiting for proxy!
@@ -1064,9 +1195,9 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
 
         // Generate tiny 144x144 square proxy (~80-140 KB) from square (preferred) or tall local MP4.
         NSURL *proxySource = sqURL ?: tallURL;
-        if (!pxURL && proxySource && !SGAppIsBackgrounded()) {
+        if (!pxURL && proxySource && !SGAppIsBackgrounded() && !(isCancelled && isCancelled())) {
             NSURL *pxDest = [dir URLByAppendingPathComponent:pxName];
-            if (transcodeSquareProxy144(proxySource, pxDest)) {
+            if (transcodeSquareProxy144(proxySource, pxDest, isCancelled)) {
                 pxURL = pxDest;
                 proxyUpdated = YES;
             }
@@ -1137,24 +1268,34 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
     NSURL *existingFull = [self localFullSquareURLForAsset:asset] ?: [self localFullTallURLForAsset:asset];
     NSURL *remote = asset.squareURL ?: asset.tallURL;
     NSString *trackURI = [asset.trackURI copy];
+    uint64_t jobGen = atomic_load(&_activeTrackJobGen);
+    SGCanvasCancelCheck isCancelled = ^BOOL {
+        return atomic_load(&self->_activeTrackJobGen) != jobGen;
+    };
 
     dispatch_async(_workQueue, ^{
+        if (isCancelled()) {
+            os_unfair_lock_lock(&self->_lock);
+            [self->_inFlightKeys removeObject:flightKey];
+            os_unfair_lock_unlock(&self->_lock);
+            return;
+        }
         dispatch_semaphore_wait(self->_concurrencySem, DISPATCH_TIME_FOREVER);
 
         NSURL *pxURL = nil;
-        if (!SGAppIsBackgrounded()) {
+        if (!SGAppIsBackgrounded() && !isCancelled()) {
             NSURL *src = existingFull;
             NSURL *tempSrc = nil;
             if (!src && remote) {
                 tempSrc = [self->_cacheDir URLByAppendingPathComponent:[NSString stringWithFormat:@"tmp_%@.mp4", NSUUID.UUID.UUIDString]];
-                if (downloadVideoToLocalMP4(self->_session, remote, tempSrc, 360, YES, NO)) {
+                if (downloadVideoToLocalMP4(self->_session, remote, tempSrc, 360, YES, NO, isCancelled)) {
                     src = tempSrc;
                 }
             }
-            if (src) {
+            if (src && !isCancelled()) {
                 NSString *pxName = [NSString stringWithFormat:@"%@_proxy144.mp4", key];
                 NSURL *pxDest = [self->_cacheDir URLByAppendingPathComponent:pxName];
-                if (transcodeSquareProxy144(src, pxDest)) {
+                if (transcodeSquareProxy144(src, pxDest, isCancelled)) {
                     pxURL = pxDest;
                     os_unfair_lock_lock(&self->_lock);
                     SGCanvasCacheEntry *e = self->_entries[key] ?: [SGCanvasCacheEntry new];
@@ -1211,7 +1352,7 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
                 NSURL *dir = [self dirForPinned:pinned];
                 NSString *sqName = [NSString stringWithFormat:@"%@_square.mp4", key];
                 NSURL *sqDest = [dir URLByAppendingPathComponent:sqName];
-                if (transcodeSquareLockScreen540(tall, sqDest)) {
+                if (transcodeSquareLockScreen540(tall, sqDest, nil)) {
                     os_unfair_lock_lock(&self->_lock);
                     SGCanvasCacheEntry *e = self->_entries[key] ?: [SGCanvasCacheEntry new];
                     e.key = key;
@@ -1234,7 +1375,7 @@ static BOOL transcodeTall3x4LockScreen(NSURL *srcURL, NSURL *destURL) {
             // Spotify Canvases to 540x720 when needed so mediaremoted never rejects the aspect ratio.
             NSURL *src = tall ?: sq;
             if (!src) return nil;
-            NSURL *ready3x4 = [self ensure3x4LockScreenFileForSource:src cacheKey:key pinned:pinned];
+            NSURL *ready3x4 = [self ensure3x4LockScreenFileForSource:src cacheKey:key pinned:pinned isCancelled:nil];
             return ready3x4 ? [self stageLockScreenMP4FromSource:ready3x4 artworkID:artIDCopy cacheKey:key aspectTag:aspectTag] : nil;
         }
     };

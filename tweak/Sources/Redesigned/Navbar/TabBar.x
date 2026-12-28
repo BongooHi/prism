@@ -378,10 +378,11 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     UIImageView *_rightIcon;
 
     // Scroll-collapse 48pt left interactive Liquid Glass circle (takes over from _leftTabBar on scroll).
-    // Also hosts lightweight _morphExpandedIcons so icons crossfade concurrently WITH the morph
-    // (never waiting for the completion block to pop in).
+    // Also hosts lightweight _morphActivePill + _morphExpandedIcons so the active-tab dark circle and
+    // expanded tab glyphs appear from frame 0 of the expand/collapse morph with zero late pop-in.
     UIView *_compactLeftCircle;
     UIVisualEffectView *_compactLeftGlass;
+    UIView *_morphActivePill;
     UIImageView *_compactLeftIcon;
     NSMutableArray<UIImageView *> *_morphExpandedIcons;
     NSMutableArray<NSNumber *> *_cachedExpandedSlotRatios;
@@ -472,6 +473,13 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     _compactLeftGlass.userInteractionEnabled = YES;
     SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
     [_compactLeftCircle addSubview:_compactLeftGlass];
+
+    _morphActivePill = [UIView new];
+    _morphActivePill.userInteractionEnabled = NO;
+    _morphActivePill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+    _morphActivePill.layer.cornerCurve = kCACornerCurveContinuous;
+    _morphActivePill.alpha = 0.0;
+    [_compactLeftGlass.contentView addSubview:_morphActivePill];
 
     _compactLeftIcon = [UIImageView new];
     _compactLeftIcon.contentMode = UIViewContentModeScaleAspectFit;
@@ -607,6 +615,9 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     _leftSourceIndices = newLeft;
 
     if (structureChanged) {
+        // Clear cached slot geometry whenever tabs change so Home/Search icons can never overlap.
+        [_cachedExpandedSlotRatios removeAllObjects];
+        _cachedPlatterRect = CGRectNull;
         NSMutableArray<UITabBarItem *> *leftItems = [NSMutableArray arrayWithCapacity:newLeft.count];
         for (NSNumber *num in newLeft) {
             NSUInteger srcIdx = num.unsignedIntegerValue;
@@ -831,12 +842,15 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     if (!animating) {
         CGRect miniRect = SGRNowPlayingCardFrameIn(self, NULL);
         BOOL hasMini = !CGRectIsNull(miniRect) && miniRect.size.height > 10.0;
+        // Pre-reserve height for the stacked Mini Player (52pt + 6pt gap + 52pt feather above tab bar)
+        // even before expand starts so frame 0 already has full glass blur behind the song title.
+        CGFloat stackedMiniTop = hasMini ? floor(MIN(minTop, -58.0 - kMiniFeatherTop)) : minTop;
         if (!collapsed && hasMini && miniRect.origin.y < 0.0) {
-            _restingBackdropTop = MIN(minTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
+            _restingBackdropTop = MIN(stackedMiniTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
         } else if (!hasMini) {
             _restingBackdropTop = minTop;
         } else {
-            _restingBackdropTop = MIN(_restingBackdropTop, minTop);
+            _restingBackdropTop = MIN(_restingBackdropTop, stackedMiniTop);
         }
 
         CGFloat restTopY = MIN(minTop, _restingBackdropTop);
@@ -938,20 +952,40 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         _compactLeftCircle.frame = leftTargetFrame;
     }
 
-    // Synchronized icon crossfade inside _compactLeftGlass.contentView:
-    // Compact single icon fades in/out while expanded tab glyphs glide concurrently to/from their
-    // exact resting slot centers so icons never pop in late on completion.
+    // Synchronized active-tab highlight capsule + icon crossfade inside _compactLeftGlass.contentView:
+    // Active-tab dark/translucent selection pill and expanded tab glyphs animate from frame 0 so the
+    // expanded pill never flashes bare icons without the active highlight circle.
     CGPoint compactCenter = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
     CGFloat focalRatio = 0.25;
+    BOOL hasActiveLeftTab = NO;
     if (_leftSourceIndices.count > 0) {
         NSUInteger focalSlot = 0;
         for (NSUInteger i = 0; i < _leftSourceIndices.count; i++) {
-            if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) { focalSlot = i; break; }
+            if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) {
+                focalSlot = i;
+                hasActiveLeftTab = YES;
+                break;
+            }
         }
         focalRatio = (focalSlot < _cachedExpandedSlotRatios.count)
             ? _cachedExpandedSlotRatios[focalSlot].doubleValue
             : (((CGFloat)focalSlot + 0.5) / (CGFloat)_leftSourceIndices.count);
     }
+
+    NSUInteger activeSlotCount = MAX((NSUInteger)1, _leftSourceIndices.count);
+    CGFloat pillH = MAX(40.0, expandedPill.size.height - 8.0);
+    CGFloat pillW = MAX(pillH, MIN(98.0, round(expandedPill.size.width / (CGFloat)activeSlotCount) - 6.0));
+    CGRect activePillBounds = collapsed
+        ? CGRectMake(0, 0, kAppleCompactH - 8.0, kAppleCompactH - 8.0)
+        : CGRectMake(0, 0, pillW, pillH);
+    CGPoint activePillCenter = collapsed
+        ? compactCenter
+        : CGPointMake(round(expandedPill.size.width * focalRatio), expandedPill.size.height / 2.0);
+    _morphActivePill.bounds = activePillBounds;
+    _morphActivePill.center = activePillCenter;
+    _morphActivePill.layer.cornerRadius = activePillBounds.size.height / 2.0;
+    _morphActivePill.alpha = (collapsed || !hasActiveLeftTab) ? 0.0 : 1.0;
+
     // Constant 24x24 icon bounds across compact/expanded so glyphs never reshape or blur during morph.
     static const CGFloat kTabIconSide = 24.0;
     CGRect fixedIconBounds = CGRectMake(0, 0, kTabIconSide, kTabIconSide);
@@ -1073,12 +1107,12 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     BOOL fromCollapsed = _scrollCollapsed;
     _scrollCollapsed = collapsed;
     _animTargetContracted = collapsed;
-    _inMorphAnim = YES;
 
-    // Position the single persistent morphing left capsule at its exact starting geometry
-    // (expanded platter rect with expanded icons at 100% alpha when collapsing; 48pt compact circle
-    // with compact icon at 100% alpha when expanding) before starting.
+    // Synchronously size _bottomBlur and lay out _compactLeftCircle / _morphActivePill BEFORE
+    // marking _inMorphAnim = YES so frame 0 already matches settled glass blur & active-tab geometry.
     [UIView performWithoutAnimation:^{
+        [self updateBottomBackdropForCollapsed:fromCollapsed];
+        self->_inMorphAnim = YES;
         [self applyGeometryForCollapsed:fromCollapsed];
         self->_leftTabBar.hidden = YES;
         self->_leftTabBar.alpha = 0.0;
@@ -1086,6 +1120,9 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         self->_compactLeftCircle.hidden = NO;
         self->_compactLeftCircle.alpha = 1.0;
         self->_compactLeftCircle.userInteractionEnabled = YES;
+        [self->_compactLeftCircle layoutIfNeeded];
+        [self->_compactLeftGlass layoutIfNeeded];
+        [self layoutIfNeeded];
     }];
 
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];

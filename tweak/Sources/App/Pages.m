@@ -40,14 +40,9 @@ void SGSetRedesignedUI(BOOL on) {
 }
 
 static void offerRestart(BOOL on) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart Spotify"
-        message:on ? @"Prism Interface will take effect the next time Spotify opens." : @"Spotify's standard interface will be restored the next time Spotify opens."
-        preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        SGRestartSpotify();
-    }]];
-    [SGTopController() presentViewController:alert animated:YES completion:nil];
+    SGPresentRestartRequiredSheet(SGTopController(), @"Restart Required",
+                                  on ? @"Prism Interface will take effect after restarting Spotify."
+                                     : @"Spotify's standard interface will be restored after restarting Spotify.");
 }
 
 static SGModRow *unavailableRow(void) {
@@ -200,7 +195,12 @@ SGModSection *SGAppearanceSection(void) {
     [rows addObject:SGWithSymbol(redesign, @"paintbrush.fill")];
     [rows addObjectsFromArray:SGRedesignedUIStored() ? SGRAppearanceRows() : SGNativeAppearanceRows()];
     if (SGRedesignedUIStored()) {
-        [rows addObject:SGWithSymbol(SGSwitchRow(@"Apple Music Style", @"Compact floating mini player and navigation chrome", SGRKeyAppleMusicStyle), @"dock.rectangle")];
+        SGModRow *appleStyle = SGSwitchRow(@"Apple Music Style", @"Compact floating mini player and navigation chrome", SGRKeyAppleMusicStyle);
+        appleStyle.changed = ^(__unused BOOL on) {
+            SGPresentRestartRequiredSheet(SGTopController(), @"Restart Required",
+                                          @"Restart Spotify to apply the updated navigation style.");
+        };
+        [rows addObject:SGWithSymbol(appleStyle, @"dock.rectangle")];
     }
     return SGNotedSection(@"Appearance", rows, @"Interface changes take effect after restarting Spotify. App Icon applies immediately.");
 }

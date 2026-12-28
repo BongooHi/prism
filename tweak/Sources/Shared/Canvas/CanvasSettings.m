@@ -471,7 +471,7 @@ UIViewController *SGCanvasSettingsPage(void) {
                                                       @"Choose whether Lyrics appear over the Fluid Background or blurred live artwork."),
                                        SGNotedSection(@"Compact Surfaces & Lock Screen",
                                                       everywhereRows,
-                                                      @"Mini Player and Queue thumbnails use lightweight square previews and pause automatically while scrolling."),
+                                                      @"Mini Player and Queue thumbnails use lightweight square previews and pause automatically when closed or under thermal load."),
                                        SGNotedSection(@"Storage & Downloads",
                                                       @[SGWithSymbol(cacheToggle, @"internaldrive.fill"),
                                                         SGWithSymbol(limitRow, @"externaldrive.badge.timemachine"),

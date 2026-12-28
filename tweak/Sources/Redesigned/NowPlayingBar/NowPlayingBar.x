@@ -489,19 +489,14 @@ static NSDictionary *miniBarNoActions(void) {
     _textInner.bounds = _textWrap.bounds;
     _textInner.center = CGPointMake(tw / 2.0, midY);
 
-    // During spring morph, avoid snapping _textFadeMask out of sync with animating _textWrap.bounds;
-    // update cleanly once resting or outside animated layout.
-    BOOL inAnim = (UIView.inheritedAnimationDuration > 0.0);
-    if (!inAnim) {
-        if (_textWrap.layer.mask != _textFadeMask) _textWrap.layer.mask = _textFadeMask;
-        if (!CGRectEqualToRect(_textFadeMask.frame, _textWrap.bounds)) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            _textFadeMask.frame = _textWrap.bounds;
-            [CATransaction commit];
-        }
-    } else if (_textWrap.layer.mask != nil) {
-        _textWrap.layer.mask = nil;
+    // Keep the song-title fade mask attached and synchronously sized on frame 0 and throughout
+    // expand/collapse springs (with implicit CALayer actions disabled) so it never pops in late.
+    if (_textWrap.layer.mask != _textFadeMask) _textWrap.layer.mask = _textFadeMask;
+    if (!CGRectEqualToRect(_textFadeMask.frame, _textWrap.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _textFadeMask.frame = _textWrap.bounds;
+        [CATransaction commit];
     }
 
     if (_compact) {

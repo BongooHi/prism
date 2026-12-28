@@ -22,6 +22,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
 @implementation SGTypographySettingsController {
     NSArray<NSString *> *_builtinIDs;
     NSArray<SGImportedFont *> *_customFonts;
+    UIView *_restartBanner;
 }
 
 - (instancetype)init {
@@ -52,15 +53,25 @@ typedef NS_ENUM(NSInteger, SGFontSection) {
     [self.tableView reloadData];
 }
 
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if (_restartBanner) SGFitRestartBanner(self.tableView, _restartBanner);
+}
+
+- (void)showRestartBannerAndPromptForChoice:(NSString *)displayName {
+    if (!_restartBanner) {
+        _restartBanner = SGRestartRequiredBanner(@"Restart Spotify to apply this font across all screens.");
+    }
+    if (self.tableView.tableHeaderView != _restartBanner) {
+        self.tableView.tableHeaderView = _restartBanner;
+    }
+    SGFitRestartBanner(self.tableView, _restartBanner);
+    SGPresentRestartRequiredSheet(self, @"Restart Required",
+                                  [NSString stringWithFormat:@"\"%@\" is active for new views. Restart Spotify to update all existing screens.", displayName]);
+}
+
 - (void)promptRestartForChoice:(NSString *)displayName {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Font Updated"
-                                                                   message:[NSString stringWithFormat:@"\"%@\" is active for new views. Restart Spotify to update all existing screens.", displayName]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        SGRestartSpotify();
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [self showRestartBannerAndPromptForChoice:displayName];
 }
 
 - (void)presentDocumentPicker {

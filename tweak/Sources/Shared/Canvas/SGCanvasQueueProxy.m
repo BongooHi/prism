@@ -4,7 +4,8 @@
 //   - Capped at kMaxActiveProxyPlayers (4) simultaneously playing top-down visible cells.
 //   - Drains a pending FIFO prefetch queue (max 2 concurrent fetches) so visible rows are NEVER
 //     dropped when Queue opens or scrolls; binds immediately on SGCanvasCacheDidUpdateNotification.
-//   - Immediately pauses on fast scrolling, Queue close, backgrounding, or SGPowerIsThrottled().
+//   - Keeps visible 144x144 thumbnails animating smoothly during scrolling; detaches off-screen
+//     recycled cells and pauses when Queue closes, on backgrounding, Critical thermals, or SGPowerIsThrottled().
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import "Core/SGCore.h"
@@ -48,7 +49,6 @@ static NSInteger parseRowIndexFromCellID(NSString *cellID) {
     NSMutableOrderedSet<NSString *> *_pendingPrefetchURIs;
     NSMutableDictionary<NSString *, SPTPlayerTrack *> *_pendingTrackByURI;
     BOOL _queueVisible;
-    BOOL _scrolling;
 }
 
 + (instancetype)shared {
@@ -73,6 +73,7 @@ static NSInteger parseRowIndexFromCellID(NSString *cellID) {
     [nc addObserver:self selector:@selector(onCacheUpdated:) name:SGCanvasCacheDidUpdateNotification object:nil];
     [nc addObserver:self selector:@selector(onSettingsChanged) name:SGCanvasSettingsDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(onPowerOrLifecycleChanged) name:SGPowerThrottleDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(onPowerOrLifecycleChanged) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(onAppBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [nc addObserver:self selector:@selector(onAppBackground) name:UIApplicationWillResignActiveNotification object:nil];
     [nc addObserver:self selector:@selector(onPowerOrLifecycleChanged) name:UIApplicationDidBecomeActiveNotification object:nil];
@@ -86,10 +87,10 @@ static NSInteger parseRowIndexFromCellID(NSString *cellID) {
 
 - (BOOL)canAnimateNow {
     return _queueVisible
-        && !_scrolling
         && SGCanvasQueueUpcomingEnabled()
         && !SGAppIsBackgrounded()
         && !SGPowerIsThrottled()
+        && NSProcessInfo.processInfo.thermalState != NSProcessInfoThermalStateCritical
         && !UIAccessibilityIsReduceMotionEnabled()
         && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
@@ -110,23 +111,9 @@ static NSInteger parseRowIndexFromCellID(NSString *cellID) {
 }
 
 - (void)setQueueScrolling:(BOOL)scrolling {
-    if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self setQueueScrolling:scrolling]; });
-        return;
-    }
-    if (_scrolling == scrolling) return;
-    _scrolling = scrolling;
-    if (scrolling) {
-        for (SGQueueProxySlot *slot in _slots.allValues) {
-            if (slot.player && slot.playing) {
-                [slot.player pause];
-                slot.playing = NO;
-            }
-        }
-    } else {
-        [self reconcileAllSlots];
-        [self drainPrefetchQueue];
-    }
+    // Keep visible 144x144 proxy thumbnails animating smoothly while scrolling; off-screen
+    // cells are still unbound on didEndDisplayingCell and paused on Queue close / Critical thermal.
+    (void)scrolling;
 }
 
 - (void)pauseAndReleaseAll {

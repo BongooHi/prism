@@ -164,6 +164,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 }
 
 @interface SGCanvasManager () <SGPlayerStateObserver>
+- (void)cancelPendingTrackDebounce;
 @end
 
 @implementation SGCanvasManager {
@@ -203,6 +204,8 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     NSUInteger _recoveryAttempts;
     NSUInteger _recoveryGen;
     NSUInteger _transitionWatchdogGen;
+    dispatch_block_t _trackDebounceBlock;
+    NSUInteger _trackDebounceGen;
 
     // Telemetry deduplication to avoid spamming SGCanvasDidUpdateNotification on unchanged player ticks.
     BOOL _hasPublishedTelemetry;
@@ -463,10 +466,16 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
         dispatch_async(dispatch_get_main_queue(), ^{ [self settingsDidChange]; });
         return;
     }
+    [NSUserDefaults.standardUserDefaults synchronize];
+    // Force a fresh broadcast even if the underlying playback status stayed identical (e.g. toggling
+    // Lyrics Background between Moving Background and Blurred Canvas while lyrics are open).
+    _hasPublishedTelemetry = NO;
     [NSNotificationCenter.defaultCenter postNotificationName:SGCanvasSettingsDidChangeNotification object:nil];
     NSArray<NSString *> *order = SGCanvasEnabledSourceOrder();
     if (!SGCanvasEnabled() || order.count == 0) {
+        [self cancelPendingTrackDebounce];
         [[SGCanvasFetcher shared] cancelCurrentFetch];
+        [[SGCanvasCache shared] cancelActiveTrackJobs];
         [[SGCanvasCoverMatcher shared] cancelPending];
         _currentAsset = nil;
         _lastFetchedSourceOrder = nil;
@@ -485,6 +494,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     }
     [self evaluateCoverMatchIfNeeded];
     [self reconcilePlaybackState];
+    [self publishTelemetryAndNotify];
 }
 
 #pragma mark - Lifecycle & Guardrails
@@ -626,6 +636,51 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
 
 #pragma mark - Player State Tracking
 
+- (void)cancelPendingTrackDebounce {
+    _trackDebounceGen++;
+    if (_trackDebounceBlock) {
+        dispatch_block_cancel(_trackDebounceBlock);
+        _trackDebounceBlock = nil;
+    }
+}
+
+- (void)scheduleDebouncedFetchForTrack:(SPTPlayerTrack *)track
+                                   uri:(NSString *)uri
+                           sourceOrder:(NSArray<NSString *> *)order
+                             delaySec:(NSTimeInterval)delaySec {
+    [self cancelPendingTrackDebounce];
+    if (!track || !uri.length || !order.count) return;
+    NSUInteger debounceGen = ++_trackDebounceGen;
+    uint64_t trackGen = SGTrackGeneration();
+    NSString *wantedURI = [uri copy];
+    NSArray<NSString *> *orderCopy = [order copy];
+    __weak typeof(self) weakSelf = self;
+    dispatch_block_t work = dispatch_block_create(0, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s->_trackDebounceGen != debounceGen) return;
+        s->_trackDebounceBlock = nil;
+        if (SGTrackGeneration() != trackGen) return;
+        if (![wantedURI isEqualToString:s->_currentTrackURI]) return;
+        if (SGAppIsBackgrounded() || s->_screenLocked || SGPowerIsThrottled()) return;
+        [[SGCanvasFetcher shared] fetchForTrack:track sourceOrder:orderCopy completion:^(SGCanvasAsset *asset) {
+            if (SGTrackGeneration() != trackGen) return;
+            if (![wantedURI isEqualToString:s->_currentTrackURI]) return;
+            s->_currentAsset = asset;
+            if (asset && (SGCanvasCacheEnabled() || SGCanvasLockScreenEnabled())) {
+                [[SGCanvasCache shared] cacheFullAndProxyForAsset:asset forcePin:NO completion:nil];
+            }
+            [s evaluateCoverMatchIfNeeded];
+            [s reconcilePlaybackState];
+        }];
+    });
+    _trackDebounceBlock = work;
+    if (delaySec <= 0.0) {
+        dispatch_async(dispatch_get_main_queue(), work);
+    } else {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), work);
+    }
+}
+
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self playerStateDidChange:state]; });
@@ -633,6 +688,7 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     }
     NSArray<NSString *> *order = SGCanvasEnabledSourceOrder();
     if (!SGCanvasEnabled() || order.count == 0) {
+        [self cancelPendingTrackDebounce];
         if (_queuePlayer || _currentAsset) {
             _currentAsset = nil;
             [self teardownDecoder];
@@ -646,48 +702,34 @@ void SGCanvasLayoutSquareLayer(AVPlayerLayer *layer, UIView *hostView, CGFloat c
     BOOL trackChanged = (uri.length && ![uri isEqualToString:_currentTrackURI]);
 
     if (trackChanged) {
+        SGTrackGenerationNoteURI(uri);
         _currentTrackURI = [uri copy];
         _currentAsset = nil;
         _recoveryAttempts = 0;
         _recoveryGen++;
         _lastFetchedSourceOrder = [order copy];
+        // Immediately abort any abandoned fetch, transcode, download, or cover-match from the skipped track.
+        [self cancelPendingTrackDebounce];
+        [[SGCanvasFetcher shared] cancelCurrentFetch];
+        [[SGCanvasCache shared] cancelActiveTrackJobs];
         [[SGCanvasCoverMatcher shared] cancelPending];
         [self teardownDecoder];
         [self publishTelemetryAndNotify];
 
         if (!SGAppIsBackgrounded() && !_screenLocked && !SGPowerIsThrottled()) {
-            NSString *wantedURI = [uri copy];
-            [[SGCanvasFetcher shared] fetchForTrack:track sourceOrder:order completion:^(SGCanvasAsset *asset) {
-                if (![wantedURI isEqualToString:self->_currentTrackURI]) return;
-                self->_currentAsset = asset;
-                if (asset && (SGCanvasCacheEnabled() || SGCanvasLockScreenEnabled())) {
-                    [[SGCanvasCache shared] cacheFullAndProxyForAsset:asset forcePin:NO completion:nil];
-                }
-                [self evaluateCoverMatchIfNeeded];
-                [self reconcilePlaybackState];
-            }];
+            // Strict 350ms debounce before launching Canvas fetch / download / proxy / 3:4 Lock Screen export.
+            [self scheduleDebouncedFetchForTrack:track uri:uri sourceOrder:order delaySec:0.35];
         }
         return;
     }
 
     // Track stayed same, but playback may have paused/resumed or metadata arrived after cold start.
-    if (uri.length && !_currentAsset && !state.isPaused && !SGAppIsBackgrounded() && !_screenLocked && !SGPowerIsThrottled()) {
+    if (uri.length && !_currentAsset && !_trackDebounceBlock && !state.isPaused && !SGAppIsBackgrounded() && !_screenLocked && !SGPowerIsThrottled()) {
         static NSString *retriedURI;
         if (![retriedURI isEqualToString:uri]) {
             retriedURI = [uri copy];
             _lastFetchedSourceOrder = [order copy];
-            NSString *wantedURI = [uri copy];
-            [[SGCanvasFetcher shared] fetchForTrack:track sourceOrder:order completion:^(SGCanvasAsset *asset) {
-                if (![wantedURI isEqualToString:self->_currentTrackURI]) return;
-                if (asset) {
-                    self->_currentAsset = asset;
-                    if (SGCanvasCacheEnabled() || SGCanvasLockScreenEnabled()) {
-                        [[SGCanvasCache shared] cacheFullAndProxyForAsset:asset forcePin:NO completion:nil];
-                    }
-                    [self evaluateCoverMatchIfNeeded];
-                    [self reconcilePlaybackState];
-                }
-            }];
+            [self scheduleDebouncedFetchForTrack:track uri:uri sourceOrder:order delaySec:0.35];
         }
     }
 

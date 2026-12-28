@@ -23,10 +23,13 @@
                          forcePin:(BOOL)forcePin
                        completion:(void (^)(NSURL *fullTallURL, NSURL *fullSquareURL, NSURL *proxy144URL))completion;
 
-// Lightweight off-main job for unplayed upcoming Queue tracks (max 2 concurrent, low priority):
+// Lightweight off-main job for unplayed upcoming Queue tracks (max 1 concurrent, low priority):
 // generates ONLY the tiny 144x144 square proxy .mp4 without bloating disk with full-res streams.
 - (void)cacheProxy144OnlyForAsset:(SGCanvasAsset *)asset
                        completion:(void (^)(NSURL *proxy144URL))completion;
+
+// Immediately cancels in-flight downloads, remuxes, and transcodes for abandoned tracks on skip.
+- (void)cancelActiveTrackJobs;
 
 // Lock Screen (MPMediaItemAnimatedArtwork) async helper:
 // Returns a symlink-resolved, faststart, video-only local file:// .mp4 URL staged inside real

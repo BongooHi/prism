@@ -3726,6 +3726,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private var geminiTranslationsKey: String?
     private var userRequestedGeminiForTrackKey: String?
     private var translationTask: Task<Void, Never>?
+    private var fetchDebounceWorkItem: DispatchWorkItem?
     private var annotatedLineIndices: Set<Int> = []
     private var meaningsLoadedKey: String?
     private var fetchGeneration: UInt64 = 0
@@ -3926,6 +3927,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     deinit {
         fetchGeneration &+= 1
         activeFetchTrackID = nil
+        fetchDebounceWorkItem?.cancel()
+        fetchDebounceWorkItem = nil
         translationTask?.cancel()
         translationTask = nil
         toastHideWorkItem?.cancel()
@@ -4014,6 +4017,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let prevTrackID = currentTrackID
         fetchGeneration &+= 1
         activeFetchTrackID = nil
+        fetchDebounceWorkItem?.cancel()
+        fetchDebounceWorkItem = nil
         translationTask?.cancel()
         translationTask = nil
         setTranslatingIndicatorVisible(false)
@@ -4040,15 +4045,32 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private func scheduleFetchTask(forTrackID tid: String) {
         guard !tid.isEmpty else { return }
         if activeFetchTrackID == tid { return }
+        fetchDebounceWorkItem?.cancel()
+        fetchDebounceWorkItem = nil
         fetchGeneration &+= 1
         let gen = fetchGeneration
         activeFetchTrackID = tid
-        // Avoid waking Swift Concurrency's cooperative thread pool for pure main-actor work.
-        DispatchQueue.main.async { [weak self] in
+
+        // Instant hit when lyrics are already warm in memory; otherwise debounce 350ms so rapid
+        // track skips never kick off redundant lyrics fetches or Gemini translation tasks.
+        if currentDocument == nil, let delegate = hostDelegate, let doc = delegate.spicyLyricsDocument(forTrackID: tid) {
+            activeFetchTrackID = nil
+            currentDocument = doc
+            renderedDocument = doc
+            activeConfig = SpicyChoreographyConfig.current(from: delegate)
+            if bounds.width > 80 {
+                rebuildDocumentLayout()
+            }
+            updateStatusOverlay(trackID: tid)
+            return
+        }
+
+        let work = DispatchWorkItem { [weak self] in
             guard let self,
                   self.fetchGeneration == gen,
                   tid == self.currentTrackID,
                   let delegate = self.hostDelegate else { return }
+            self.fetchDebounceWorkItem = nil
             defer {
                 if self.activeFetchTrackID == tid {
                     self.activeFetchTrackID = nil
@@ -4071,6 +4093,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             }
             self.updateStatusOverlay(trackID: tid)
         }
+        fetchDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     @objc public func reloadCurrentTrack() {
@@ -4818,11 +4842,15 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             return
         }
         let langName = hostDelegate?.spicyLyricsTargetLanguageName() ?? "English"
+        let expectedGen = fetchGeneration
         translationTask?.cancel()
         setTranslatingIndicatorVisible(true)
         // Run off-main on explicit .utility priority so network calls never inherit .userInitiated
-        // onto Swift Concurrency's cooperative pool.
+        // onto Swift Concurrency's cooperative pool. Guard against stale track skips via fetchGeneration.
         translationTask = Task.detached(priority: .utility) { [weak self] in
+            // 350ms settle window before issuing Gemini network call on track skips.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
             let fetchedTrackID = tid
             let result = await SGLyricsTranslateHelper.translateBatchWithGemini(
                 lines: lineTexts,
@@ -4841,6 +4869,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             await MainActor.run {
                 guard let self,
                       !Task.isCancelled,
+                      self.fetchGeneration == expectedGen,
                       fetchedTrackID == self.currentTrackID else { return }
                 self.setTranslatingIndicatorVisible(false)
                 if let translated = result.translations {

@@ -9,6 +9,7 @@
 #import "LyricsSources.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Lyrics/SGSpicyBridge.h"
+#import "Shared/Player/PlayerState.h"
 #import "Headers/SPTPlayer.h"
 #import <stdatomic.h>
 
@@ -670,6 +671,7 @@ static BOOL named(SGLyricsQuery *query) {
 @property (nonatomic, strong) SGLyricsResult *merged;
 @property (nonatomic, strong) NSMutableArray<NSString *> *passedOver;
 @property (nonatomic) NSUInteger failuresAtStart;
+@property (nonatomic) uint64_t trackGeneration;
 @property (nonatomic) BOOL retriedPassedOver;
 @property (nonatomic) BOOL cancelled;
 @end
@@ -793,6 +795,14 @@ static BOOL resultHasSyllableTiming(SGLyricsResult *res) {
 
 static void step(SGLyricsWalk *walk) {
     if (walk.cancelled) return;
+    if (walk.trackGeneration != 0 && SGTrackGeneration() != walk.trackGeneration) {
+        walk.cancelled = YES;
+        cancelTasksForTrack(walk.query.trackID);
+        [sg_activeWalks removeObjectForKey:walk.query.trackID];
+        [sg_waiting removeObjectForKey:walk.query.trackID];
+        @synchronized (sg_inFlight) { [sg_inFlight removeObject:walk.query.trackID]; }
+        return;
+    }
     SGLyricsQuery *query = walk.query;
     SGLyricsResult *merged = walk.merged;
     BOOL wantSyllable = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
@@ -889,8 +899,15 @@ static void step(SGLyricsWalk *walk) {
     askProvider();
 }
 
-static void startWalk(NSString *trackID, SGLyricsQuery *query) {
+static void startWalk(NSString *trackID, SGLyricsQuery *query, uint64_t trackGen) {
     if (!sg_waiting[trackID]) return;
+    if (trackGen != 0 && SGTrackGeneration() != trackGen) {
+        [sg_waiting removeObjectForKey:trackID];
+        @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+        return;
+    }
+    // Strictly max 1 active lyrics fetch pipeline at a time: cancel any lingering walks for skipped tracks.
+    SGLyricsCancelAllFetchesExcept(trackID);
     SGLog(@"lyrics: asking [%@] for %@ as \"%@\" by \"%@\", album \"%@\", %lds",
           [SGLyricsOrder() componentsJoinedByString:@" -> "], trackID, query.title, query.artist, query.album, (long)query.seconds);
     SGLyricsWalk *walk = [SGLyricsWalk new];
@@ -899,21 +916,52 @@ static void startWalk(NSString *trackID, SGLyricsQuery *query) {
     walk.merged = [SGLyricsResult new];
     walk.passedOver = [NSMutableArray array];
     walk.failuresAtStart = atomic_load(&sg_failures);
+    walk.trackGeneration = trackGen;
     sg_activeWalks[trackID] = walk;
     step(walk);
 }
 
-static void whenNamed(NSString *trackID, NSTimeInterval waited) {
+static void whenNamed(NSString *trackID, NSTimeInterval waited, uint64_t trackGen) {
     if (!sg_waiting[trackID]) return;
+    if (trackGen != 0 && SGTrackGeneration() != trackGen) {
+        [sg_waiting removeObjectForKey:trackID];
+        @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+        return;
+    }
     SGLyricsQuery *query = queryFor(trackID);
     if (named(query) || waited >= kNameWait) {
         if (!named(query)) SGLog(@"lyrics: the player never named %@ in %.1fs", trackID, waited);
-        startWalk(trackID, query);
+        startWalk(trackID, query, trackGen);
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kNamePoll * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        whenNamed(trackID, waited + kNamePoll);
+        whenNamed(trackID, waited + kNamePoll, trackGen);
     });
+}
+
+void SGLyricsCancelAllFetchesExcept(NSString *keepTrackID) {
+    setUp();
+    void (^cancelBlock)(void) = ^{
+        NSArray<NSString *> *activeKeys = sg_activeWalks.allKeys;
+        for (NSString *tid in activeKeys) {
+            if (keepTrackID.length && [tid isEqualToString:keepTrackID]) continue;
+            SGLyricsWalk *w = sg_activeWalks[tid];
+            w.cancelled = YES;
+            [sg_activeWalks removeObjectForKey:tid];
+            [sg_waiting removeObjectForKey:tid];
+            @synchronized (sg_inFlight) { [sg_inFlight removeObject:tid]; }
+            cancelTasksForTrack(tid);
+        }
+        NSArray<NSString *> *waitingKeys = sg_waiting.allKeys;
+        for (NSString *tid in waitingKeys) {
+            if (keepTrackID.length && [tid isEqualToString:keepTrackID]) continue;
+            [sg_waiting removeObjectForKey:tid];
+            @synchronized (sg_inFlight) { [sg_inFlight removeObject:tid]; }
+            cancelTasksForTrack(tid);
+        }
+    };
+    if (NSThread.isMainThread) cancelBlock();
+    else dispatch_async(dispatch_get_main_queue(), cancelBlock);
 }
 
 void SGLyricsCancelFetchForTrack(NSString *trackID) {
@@ -965,7 +1013,9 @@ void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result)) {
         @synchronized (sg_inFlight) { [sg_inFlight addObject:trackID]; }
         @synchronized (sg_exhausted) { [sg_exhausted removeObject:trackID]; }
         SGLyricsNotifyStatusChange();
-        whenNamed(trackID, 0);
+        NSString *playingID = SGKaraokePlayingTrack();
+        uint64_t trackGen = (playingID.length && [trackID isEqualToString:playingID]) ? SGTrackGeneration() : 0;
+        whenNamed(trackID, 0, trackGen);
     });
 }
 

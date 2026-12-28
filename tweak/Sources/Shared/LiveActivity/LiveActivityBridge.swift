@@ -24,14 +24,16 @@ public final class SGLiveActivityBridge: NSObject {
     private struct Pending: Sendable {
         var changes: [Change] = []
         var sending = false
+        var generation: UInt64 = 0
     }
 
     private static let pending = OSAllocatedUnfairLock(initialState: Pending())
 
     private static func queue(_ change: Change) {
         let start = pending.withLock { pending -> Bool in
+            pending.generation &+= 1
             if case .update(let id, _) = change {
-                // Coalesce any existing queued update for the same activity so rapid updates never pile up.
+                // Coalesce any existing queued update for the same activity so rapid skips never pile up.
                 pending.changes.removeAll { existing in
                     if case .update(let waiting, _) = existing, waiting == id { return true }
                     return false
@@ -57,14 +59,22 @@ public final class SGLiveActivityBridge: NSObject {
     private static func send() async {
         var iterations = 0
         while !Task.isCancelled {
-            let change = pending.withLock { pending -> Change? in
+            let (change, gen) = pending.withLock { pending -> (Change?, UInt64) in
                 if pending.changes.isEmpty {
                     pending.sending = false
-                    return nil
+                    return (nil, pending.generation)
                 }
-                return pending.changes.removeFirst()
+                return (pending.changes.removeFirst(), pending.generation)
             }
             guard let change else { return }
+            if case .update = change, iterations > 0 {
+                // Coalesce bursty rapid-skip updates (350ms settle window) so ActivityKit XPC
+                // never floods swift_task_createNullaryContinuationJob while the user skips songs.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if Task.isCancelled { break }
+                let superseded = pending.withLock { $0.generation != gen && !$0.changes.isEmpty }
+                if superseded { continue }
+            }
             let activities = Activity<SGLyricsAttributes>.activities
             switch change {
             case .update(let id, let content):
@@ -75,12 +85,6 @@ public final class SGLiveActivityBridge: NSObject {
                 }
             }
             iterations += 1
-            // Throttle back-to-back ActivityKit XPC updates so rapid lyric/state bursts cannot
-            // saturate Swift Concurrency's cooperative thread pool.
-            let hasMore = pending.withLock { !$0.changes.isEmpty }
-            if hasMore && iterations >= 2 {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
         }
         pending.withLock { $0.sending = false }
     }

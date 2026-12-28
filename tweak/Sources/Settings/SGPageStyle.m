@@ -378,3 +378,128 @@ void SGOpenURL(NSString *url) {
         [UIApplication.sharedApplication openURL:target options:@{} completionHandler:nil];
     });
 }
+
+@interface SGRestartBannerWrapper : UIView
+@property (nonatomic, readonly) UIView *card;
+@property (nonatomic, readonly) UIImageView *iconView;
+@property (nonatomic, readonly) UILabel *titleLabel;
+@property (nonatomic, readonly) UILabel *messageLabel;
+@property (nonatomic, readonly) UIButton *restartButton;
+@end
+
+@implementation SGRestartBannerWrapper
+
+- (instancetype)initWithMessage:(NSString *)message {
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, 320, 84)])) return nil;
+    self.backgroundColor = UIColor.clearColor;
+
+    _card = [UIView new];
+    _card.backgroundColor = [UIColor colorWithRed:0.16 green:0.15 blue:0.12 alpha:1.0];
+    _card.layer.cornerRadius = 14.0;
+    _card.layer.cornerCurve = kCACornerCurveContinuous;
+    _card.layer.borderWidth = 0.5;
+    _card.layer.borderColor = [UIColor colorWithRed:1.0 green:0.68 blue:0.18 alpha:0.32].CGColor;
+    [self addSubview:_card];
+
+    UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold];
+    _iconView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.clockwise.circle.fill" withConfiguration:symCfg]];
+    _iconView.tintColor = [UIColor colorWithRed:1.0 green:0.68 blue:0.18 alpha:1.0];
+    _iconView.contentMode = UIViewContentModeCenter;
+    [_card addSubview:_iconView];
+
+    _titleLabel = [UILabel new];
+    _titleLabel.text = @"Restart Required";
+    _titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    _titleLabel.textColor = UIColor.whiteColor;
+    [_card addSubview:_titleLabel];
+
+    _messageLabel = [UILabel new];
+    _messageLabel.text = message.length ? message : @"Restart Spotify to apply your changes.";
+    _messageLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    _messageLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    _messageLabel.numberOfLines = 0;
+    [_card addSubview:_messageLabel];
+
+    _restartButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_restartButton setTitle:@"Restart Now" forState:UIControlStateNormal];
+    [_restartButton setTitleColor:UIColor.blackColor forState:UIControlStateNormal];
+    _restartButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _restartButton.backgroundColor = SGGreen();
+    _restartButton.layer.cornerRadius = 15.0;
+    _restartButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [_restartButton addTarget:self action:@selector(restartTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_card addSubview:_restartButton];
+    return self;
+}
+
+- (void)restartTapped {
+    SGRestartSpotify();
+}
+
+- (CGFloat)layoutForWidth:(CGFloat)width sideInset:(CGFloat)inset {
+    CGFloat cardW = MAX(200.0, width - inset * 2.0);
+    CGFloat padX = 14.0;
+    CGFloat padY = 12.0;
+    CGFloat iconSide = 24.0;
+    CGFloat btnW = 96.0;
+    CGFloat btnH = 30.0;
+    CGFloat textX = padX + iconSide + 10.0;
+    CGFloat textW = MAX(80.0, cardW - textX - btnW - 12.0 - padX);
+
+    CGFloat titleH = ceil([_titleLabel sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height);
+    CGFloat msgH = ceil([_messageLabel sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height);
+    CGFloat textBlockH = titleH + 2.0 + msgH;
+    CGFloat cardH = MAX(58.0, textBlockH + padY * 2.0);
+
+    _card.frame = CGRectMake(inset, 12.0, cardW, cardH);
+    _iconView.frame = CGRectMake(padX, round((cardH - iconSide) / 2.0), iconSide, iconSide);
+    CGFloat textY = round((cardH - textBlockH) / 2.0);
+    _titleLabel.frame = CGRectMake(textX, textY, textW, titleH);
+    _messageLabel.frame = CGRectMake(textX, textY + titleH + 2.0, textW, msgH);
+    _restartButton.frame = CGRectMake(cardW - padX - btnW, round((cardH - btnH) / 2.0), btnW, btnH);
+    return cardH + 20.0;
+}
+
+@end
+
+UIView *SGRestartRequiredBanner(NSString *message) {
+    return [[SGRestartBannerWrapper alloc] initWithMessage:message];
+}
+
+void SGFitRestartBanner(UITableView *table, UIView *wrapper) {
+    if (!table || ![wrapper isKindOfClass:SGRestartBannerWrapper.class]) return;
+    CGFloat w = table.bounds.size.width;
+    if (w < 100.0) return;
+    CGFloat inset = MAX(16.0, table.layoutMargins.left);
+    CGFloat h = [(SGRestartBannerWrapper *)wrapper layoutForWidth:w sideInset:inset];
+    CGSize target = CGSizeMake(w, h);
+    if (CGSizeEqualToSize(wrapper.bounds.size, target)) return;
+    wrapper.frame = (CGRect){wrapper.frame.origin, target};
+    if (wrapper == table.tableHeaderView) table.tableHeaderView = wrapper;
+}
+
+void SGPresentRestartRequiredSheet(UIViewController *presenter, NSString *title, NSString *message) {
+    UIViewController *host = presenter ?: SGTopController();
+    if (!host) return;
+    NSString *sheetTitle = title.length ? title : @"Restart Required";
+    NSString *sheetMsg = message.length ? message : @"Restart Spotify to apply your changes cleanly.";
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:sheetTitle
+                                                                   message:sheetMsg
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    sheet.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Restart Now"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        SGRestartSpotify();
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Later"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop && host.view) {
+        pop.sourceView = host.view;
+        pop.sourceRect = CGRectMake(CGRectGetMidX(host.view.bounds), CGRectGetMaxY(host.view.bounds) - 44.0, 1.0, 1.0);
+        pop.permittedArrowDirections = 0;
+    }
+    [host presentViewController:sheet animated:YES completion:nil];
+}

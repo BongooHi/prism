@@ -1,6 +1,8 @@
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
+#import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
 
@@ -10,7 +12,7 @@
 // spotify:playlists is the form its collection URI parser lists, next to spotify:playlists:by-you.
 // The picker still asks the dispatcher about each one and leaves out what it has nowhere to send.
 static NSArray<NSDictionary *> *tabPresets(void) {
-    return @[
+    NSMutableArray<NSDictionary *> *list = [NSMutableArray arrayWithArray:@[
         @{SGRNavbarTitle: @"Home", SGRNavbarURI: @"spotify:home", SGRNavbarIcon: @"home"},
         @{SGRNavbarTitle: @"Search", SGRNavbarURI: @"spotify:search", SGRNavbarIcon: @"search"},
         @{SGRNavbarTitle: @"Your Library", SGRNavbarURI: @"spotify:collection", SGRNavbarIcon: @"collection"},
@@ -27,12 +29,27 @@ static NSArray<NSDictionary *> *tabPresets(void) {
         @{SGRNavbarTitle: @"Made For You", SGRNavbarURI: @"spotify:made-for-you", SGRNavbarIcon: @"user"},
         @{SGRNavbarTitle: @"Concerts", SGRNavbarURI: @"spotify:concerts", SGRNavbarIcon: @"events"},
         @{SGRNavbarTitle: @"Queue", SGRNavbarURI: @"spotify:now-playing:queue", SGRNavbarIcon: @"queue"},
-        @{SGRNavbarTitle: @"Create", SGRNavbarURI: @"spotify:create-menu", SGRNavbarIcon: @"plus"},
-    ];
+    ]];
+    if (!SGRUsesAppleMusicBars()) {
+        [list addObject:@{SGRNavbarTitle: @"Create", SGRNavbarURI: @"spotify:create-menu", SGRNavbarIcon: @"plus"}];
+    }
+    return list;
+}
+
+static BOOL isExcludedCreateEntry(NSDictionary *entry) {
+    if (!SGRUsesAppleMusicBars()) return NO;
+    NSString *uri = [entry[SGRNavbarURI] isKindOfClass:NSString.class] ? ((NSString *)entry[SGRNavbarURI]).lowercaseString : nil;
+    if ([uri isEqualToString:@"spotify:create-menu"]) return YES;
+    if (!uri.length) {
+        NSString *ident = [entry[SGRNavbarID] isKindOfClass:NSString.class] ? ((NSString *)entry[SGRNavbarID]).lowercaseString : @"";
+        NSString *title = [entry[SGRNavbarTitle] isKindOfClass:NSString.class] ? ((NSString *)entry[SGRNavbarTitle]).lowercaseString : @"";
+        if ([ident isEqualToString:@"create"] || [title isEqualToString:@"create"] || [ident isEqualToString:@"+"]) return YES;
+    }
+    return NO;
 }
 
 // The list the Navbar page edits: the saved order first, then every tab of Spotify's it does not
-// name, in Spotify's order. Entries for tabs Spotify no longer has drop out.
+// name, in Spotify's order. Entries for tabs Spotify no longer has (or Create in Prism Interface) drop out.
 static NSMutableArray<NSMutableDictionary *> *navbarEntries(void) {
     NSArray<NSString *> *stock = SGRNavbarStock();
     NSMutableArray<NSMutableDictionary *> *entries = [NSMutableArray array];
@@ -41,23 +58,29 @@ static NSMutableArray<NSMutableDictionary *> *navbarEntries(void) {
         NSString *ident = entry[SGRNavbarID];
         if (![ident isKindOfClass:NSString.class] || [seen containsObject:ident]) continue;
         if (!entry[SGRNavbarURI] && ![stock containsObject:ident]) continue;
+        if (isExcludedCreateEntry(entry)) continue;
         [seen addObject:ident];
         [entries addObject:[entry mutableCopy]];
     }
     for (NSString *ident in stock) {
         if ([seen containsObject:ident]) continue;
-        [entries addObject:[@{SGRNavbarID: ident, SGRNavbarTitle: ident} mutableCopy]];
+        NSDictionary *candidate = @{SGRNavbarID: ident, SGRNavbarTitle: ident};
+        if (isExcludedCreateEntry(candidate)) continue;
+        [entries addObject:[candidate mutableCopy]];
     }
     return entries;
 }
 
-// A tab of the mod's own carries an identity of its own, so the same page can sit on the bar twice
-// and renaming one does not shuffle the order.
+// Tracks whether a Tab Bar layout edit has been saved this session so the page shows a Restart banner
+// instead of hot-mutating the live floating pill bar mid-scroll.
+static BOOL sg_navbarDirtyThisSession = NO;
+
 static void appendTab(NSDictionary *tab) {
     NSMutableDictionary *entry = [tab mutableCopy];
     entry[SGRNavbarID] = NSUUID.UUID.UUIDString;
     SGRSetNavbarLayout([navbarEntries() arrayByAddingObject:entry]);
-    SGRRefreshTabBar();
+    [NSUserDefaults.standardUserDefaults synchronize];
+    sg_navbarDirtyThisSession = YES;
 }
 
 @interface SGRTabPickerPage : SGPage
@@ -124,7 +147,7 @@ static NSArray<NSDictionary *> *openablePresets(void) {
 }
 
 - (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
-    return SGSectionHeader(table, section == 0 ? @"Spotify's pages" : @"Anywhere else");
+    return SGSectionHeader(table, section == 0 ? @"Destinations" : @"Custom Link");
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
@@ -141,7 +164,7 @@ static NSArray<NSDictionary *> *openablePresets(void) {
         NSDictionary *tab = _presets[(NSUInteger)path.row];
         SGFillCell(cell, tab[SGRNavbarTitle], tab[SGRNavbarURI], nil, nil);
     } else {
-        SGFillCell(cell, @"Any link…", nil, nil, @"link");
+        SGFillCell(cell, @"Custom Spotify Link…", nil, nil, @"link");
     }
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
@@ -204,6 +227,7 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
 @implementation SGRNavbarPage {
     NSMutableArray<NSMutableDictionary *> *_entries;
     UIView *_intro;
+    UIView *_restartBanner;
 }
 
 - (instancetype)init {
@@ -212,25 +236,43 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
     return self;
 }
 
+- (void)updateHeaderView {
+    if (sg_navbarDirtyThisSession) {
+        if (!_restartBanner) {
+            _restartBanner = SGRestartRequiredBanner(@"Tab Bar layout changes take effect after restarting Spotify.");
+        }
+        if (self.tableView.tableHeaderView != _restartBanner) {
+            self.tableView.tableHeaderView = _restartBanner;
+        }
+        SGFitRestartBanner(self.tableView, _restartBanner);
+    } else {
+        if (self.tableView.tableHeaderView != _intro) {
+            self.tableView.tableHeaderView = _intro;
+        }
+        SGFitNote(self.tableView, _intro, 20, 0);
+    }
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.tableView.allowsSelectionDuringEditing = YES;
     self.tableView.editing = YES;
-    _intro = SGNote(@"Drag to reorder, tap to show or hide.");
-    self.tableView.tableHeaderView = _intro;
+    _intro = SGNote(@"Drag to reorder or tap a tab to show or hide it. Tab Bar layout changes apply after restarting Spotify.");
     _entries = navbarEntries();
+    [self updateHeaderView];
 }
 
 // The Add page writes straight to the layout, so the list is read again on the way back.
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     _entries = navbarEntries();
+    [self updateHeaderView];
     [self.tableView reloadData];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    SGFitNote(self.tableView, _intro, 24, 0);
+    [self updateHeaderView];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -238,9 +280,15 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
     SGInsetForBars(self.tableView);
 }
 
-- (void)save {
+- (void)saveAndMarkRestartNeeded:(BOOL)presentSheet {
     SGRSetNavbarLayout(_entries);
-    SGRRefreshTabBar();
+    [NSUserDefaults.standardUserDefaults synchronize];
+    sg_navbarDirtyThisSession = YES;
+    [self updateHeaderView];
+    if (presentSheet) {
+        SGPresentRestartRequiredSheet(self, @"Restart Required",
+                                      @"Restart Spotify to apply your updated Tab Bar layout cleanly.");
+    }
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table {
@@ -248,7 +296,7 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
 }
 
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section == SGRNavbarSectionSwitch) return 2;
+    if (section == SGRNavbarSectionSwitch) return SGRUsesAppleMusicBars() ? 1 : 2;
     return section == SGRNavbarSectionTabs ? (NSInteger)_entries.count : 1;
 }
 
@@ -275,7 +323,10 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
     switch (path.section) {
         case SGRNavbarSectionSwitch: {
             BOOL labels = path.row == 1;
-            SGFillCell(cell, labels ? @"Hide labels" : @"Custom navbar", labels ? @"Icons only" : nil, nil, nil);
+            SGFillCell(cell,
+                       labels ? @"Hide Tab Labels" : @"Custom Tab Bar",
+                       labels ? @"Show icons without text labels" : @"Customize tab order and destinations",
+                       nil, nil);
             UISwitch *toggle = [UISwitch new];
             toggle.onTintColor = SGGreen();
             toggle.tag = path.row;
@@ -288,16 +339,16 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
             NSDictionary *entry = _entries[(NSUInteger)path.row];
             BOOL hidden = [entry[SGRNavbarHidden] boolValue];
             NSString *uri = entry[SGRNavbarURI];
-            SGFillCell(cell, entry[SGRNavbarTitle], hidden ? @"Hidden" : (uri ?: @"Spotify's own tab"),
+            SGFillCell(cell, entry[SGRNavbarTitle], hidden ? @"Hidden" : (uri ?: @"Default tab"),
                      hidden ? SGGrey() : nil, hidden ? @"eye.slash" : @"eye");
             break;
         }
         case SGRNavbarSectionAdd:
-            SGFillCell(cell, @"Add a tab…", nil, nil, @"plus");
+            SGFillCell(cell, @"Add Tab…", nil, nil, @"plus");
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             break;
         default:
-            SGFillCell(cell, @"Use Spotify's order", nil, nil, @"arrow.uturn.backward");
+            SGFillCell(cell, @"Reset to Default Order", nil, nil, @"arrow.uturn.backward");
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             break;
     }
@@ -326,13 +377,13 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
     NSMutableDictionary *entry = _entries[(NSUInteger)from.row];
     [_entries removeObjectAtIndex:(NSUInteger)from.row];
     [_entries insertObject:entry atIndex:(NSUInteger)to.row];
-    [self save];
+    [self saveAndMarkRestartNeeded:NO];
 }
 
 - (void)tableView:(UITableView *)table commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)path {
     if (style != UITableViewCellEditingStyleDelete) return;
     [_entries removeObjectAtIndex:(NSUInteger)path.row];
-    [self save];
+    [self saveAndMarkRestartNeeded:NO];
     [table deleteRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 
@@ -341,7 +392,7 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
     if (path.section == SGRNavbarSectionTabs) {
         NSMutableDictionary *entry = _entries[(NSUInteger)path.row];
         entry[SGRNavbarHidden] = [entry[SGRNavbarHidden] boolValue] ? nil : @YES;
-        [self save];
+        [self saveAndMarkRestartNeeded:NO];
         [table reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
     } else if (path.section == SGRNavbarSectionAdd) {
         [self.navigationController pushViewController:[SGRTabPickerPage new] animated:YES];
@@ -352,19 +403,27 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
 
 - (void)toggled:(UISwitch *)toggle {
     SGSetEnabled(toggle.tag == 1 ? SGRKeyNavbarHideLabels : SGRKeyNavbar, toggle.on);
-    SGRRefreshTabBar();
+    [NSUserDefaults.standardUserDefaults synchronize];
+    sg_navbarDirtyThisSession = YES;
+    [self updateHeaderView];
+    SGPresentRestartRequiredSheet(self, @"Restart Required",
+                                  @"Restart Spotify to apply your Tab Bar settings cleanly.");
 }
 
 - (void)reset {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Use Spotify's order"
-                                                                  message:@"Every tab of Spotify's comes back where Spotify put it, and the tabs you added go."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset Tab Bar Order"
+                                                                  message:@"Restores default tabs and removes any custom tabs you added."
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         SGRSetNavbarLayout(@[]);
-        SGRRefreshTabBar();
+        [NSUserDefaults.standardUserDefaults synchronize];
+        sg_navbarDirtyThisSession = YES;
         self->_entries = navbarEntries();
+        [self updateHeaderView];
         [self.tableView reloadData];
+        SGPresentRestartRequiredSheet(self, @"Restart Required",
+                                      @"Restart Spotify to restore the default Tab Bar layout.");
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }

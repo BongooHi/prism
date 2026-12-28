@@ -1299,23 +1299,6 @@ static SGRQueueObserver *sg_queueObserver;
     }
 }
 
-- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
-    (void)scrollView;
-    [[SGCanvasQueueProxyManager shared] setQueueScrolling:YES];
-}
-
-- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    (void)scrollView;
-    if (!decelerate) {
-        [[SGCanvasQueueProxyManager shared] setQueueScrolling:NO];
-    }
-}
-
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    (void)scrollView;
-    [[SGCanvasQueueProxyManager shared] setQueueScrolling:NO];
-}
-
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     if (_selecting) return;
     [table deselectRowAtIndexPath:path animated:YES];

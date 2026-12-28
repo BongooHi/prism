@@ -24,3 +24,7 @@ void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer);
 SPTPlayerState *SGPlayerState(void);
 // The captured SPTEsperantoPlayer instance, nil before Spotify attaches an observer.
 id<SPTPlayer> SGPlayer(void);
+
+// Monotonic generation bumped whenever the active playing track URI changes (lock-free, thread-safe).
+uint64_t SGTrackGeneration(void);
+uint64_t SGTrackGenerationNoteURI(NSString *trackURI);

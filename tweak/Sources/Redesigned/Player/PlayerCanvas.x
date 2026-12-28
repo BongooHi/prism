@@ -69,6 +69,7 @@ static CGImageRef cachedVariableBlurMaskImage(void) {
 @implementation SGRCanvasVariableBlurView {
     BOOL _usingVariableBlur;
     BOOL _blurActive;
+    BOOL _hadWindow;
     id _varBlurFilter;
 }
 
@@ -114,7 +115,14 @@ static CGImageRef cachedVariableBlurMaskImage(void) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window) {
+    if (self.window) {
+        _hadWindow = YES;
+        if (_blurActive && _varBlurFilter && (self.layer.filters.count != 1 || self.layer.filters.firstObject != _varBlurFilter)) {
+            self.layer.filters = @[_varBlurFilter];
+            self.hidden = NO;
+        }
+    } else if (_hadWindow) {
+        _hadWindow = NO;
         _blurActive = NO;
         self.layer.filters = nil;
         self.hidden = YES;
@@ -130,7 +138,9 @@ static CGImageRef cachedVariableBlurMaskImage(void) {
 }
 
 - (void)setBlurActive:(BOOL)active {
-    BOOL want = active && _usingVariableBlur && _varBlurFilter != nil && self.window != nil;
+    // Allow arming as soon as attached to a superview (e.g. viewWillAppear before first frame)
+    // so Now Playing's progressive title blur renders on frame 0 with zero pop-in.
+    BOOL want = active && _usingVariableBlur && _varBlurFilter != nil && (self.window != nil || self.superview != nil);
     if (_blurActive == want && self.hidden == !want) {
         if (want && (self.layer.filters.count != 1 || self.layer.filters.firstObject != _varBlurFilter)) {
             self.layer.filters = @[_varBlurFilter];
@@ -143,6 +153,98 @@ static CGImageRef cachedVariableBlurMaskImage(void) {
     // Always replace the filters array cleanly (never append) and clear completely when inactive
     // so detached/hidden CABackdropLayers can never accumulate live GPU blur passes.
     self.layer.filters = want ? @[_varBlurFilter] : nil;
+    self.hidden = !want;
+}
+
+@end
+
+// Saturation-preserving full-screen Gaussian backdrop blur for Blurred Canvas Lyrics mode.
+// Unlike UIBlurEffectStyleSystemThickMaterialDark (which paints an ~85% opaque dark charcoal slab
+// that buries the live Canvas video), CABackdropLayer + gaussianBlur preserves full motion and vivid hues.
+@interface SGRCanvasFullBlurView : UIView
+@property (nonatomic, readonly) BOOL usingBackdropBlur;
+@property (nonatomic, getter=isBlurActive) BOOL blurActive;
+@end
+
+@implementation SGRCanvasFullBlurView {
+    BOOL _usingBackdropBlur;
+    BOOL _blurActive;
+    BOOL _hadWindow;
+    id _blurFilter;
+}
+
++ (Class)layerClass {
+    Class cls = NSClassFromString(@"CABackdropLayer");
+    return cls ?: CALayer.class;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.layer.backgroundColor = UIColor.clearColor.CGColor;
+    self.hidden = YES;
+
+    Class backdropCls = NSClassFromString(@"CABackdropLayer");
+    Class filterCls = NSClassFromString(@"CAFilter");
+    SEL filterSel = NSSelectorFromString(@"filterWithType:");
+    if (backdropCls && [self.layer isKindOfClass:backdropCls] && [filterCls respondsToSelector:filterSel]) {
+        id blur = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, filterSel, @"gaussianBlur");
+        if (blur) {
+            [blur setValue:@26.0 forKey:@"inputRadius"];
+            [blur setValue:@YES forKey:@"inputNormalizeEdges"];
+            _blurFilter = blur;
+            SEL scaleSel = NSSelectorFromString(@"setScale:");
+            if ([self.layer respondsToSelector:scaleSel]) {
+                ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.layer, scaleSel, 0.5);
+            }
+            self.layer.filters = nil;
+            _usingBackdropBlur = YES;
+        }
+    }
+    return self;
+}
+
+- (void)dealloc {
+    self.layer.filters = nil;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) {
+        _hadWindow = YES;
+        if (_blurActive && _blurFilter && (self.layer.filters.count != 1 || self.layer.filters.firstObject != _blurFilter)) {
+            self.layer.filters = @[_blurFilter];
+            self.hidden = NO;
+        }
+    } else if (_hadWindow) {
+        _hadWindow = NO;
+        _blurActive = NO;
+        self.layer.filters = nil;
+        self.hidden = YES;
+    }
+}
+
+- (BOOL)usingBackdropBlur {
+    return _usingBackdropBlur;
+}
+
+- (BOOL)isBlurActive {
+    return _blurActive;
+}
+
+- (void)setBlurActive:(BOOL)active {
+    BOOL want = active && _usingBackdropBlur && _blurFilter != nil && (self.window != nil || self.superview != nil);
+    if (_blurActive == want && self.hidden == !want) {
+        if (want && (self.layer.filters.count != 1 || self.layer.filters.firstObject != _blurFilter)) {
+            self.layer.filters = @[_blurFilter];
+        } else if (!want && self.layer.filters.count > 0) {
+            self.layer.filters = nil;
+        }
+        return;
+    }
+    _blurActive = want;
+    self.layer.filters = want ? @[_blurFilter] : nil;
     self.hidden = !want;
 }
 
@@ -237,8 +339,9 @@ static BOOL sg_npPlaneOnScreen;
     CAGradientLayer *_fallbackBlurMask;
     CAGradientLayer *_lowerGradient;
 
-    // Full-screen blur + dark contrast scrim shown smoothly when Inline Lyrics uses Blurred Canvas mode.
-    UIVisualEffectView *_lyricsFullBlur;
+    // Full-screen saturation-preserving blur + balanced contrast scrim for Inline Lyrics Blurred Canvas mode.
+    SGRCanvasFullBlurView *_lyricsFullBlur;
+    UIVisualEffectView *_lyricsFallbackBlur;
     UIView *_lyricsFullScrim;
 
     UIColor *_tintColor;
@@ -330,13 +433,21 @@ static BOOL sg_npPlaneOnScreen;
     _lowerGradient = [CAGradientLayer layer];
     [self.layer addSublayer:_lowerGradient];
 
-    // 6. Full-screen blur + dark contrast scrim for Inline Lyrics Blurred Canvas mode.
-    _lyricsFullBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
-    _lyricsFullBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _lyricsFullBlur.userInteractionEnabled = NO;
-    _lyricsFullBlur.contentView.userInteractionEnabled = NO;
-    _lyricsFullBlur.alpha = 0.0;
-    [self addSubview:_lyricsFullBlur];
+    // 6. Full-screen saturation-preserving blur + balanced contrast scrim for Inline Lyrics Blurred Canvas mode.
+    _lyricsFullBlur = [[SGRCanvasFullBlurView alloc] initWithFrame:CGRectZero];
+    if (_lyricsFullBlur.usingBackdropBlur) {
+        _lyricsFullBlur.alpha = 0.0;
+        [self addSubview:_lyricsFullBlur];
+    } else {
+        _lyricsFullBlur = nil;
+        _lyricsFallbackBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        _lyricsFallbackBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        _lyricsFallbackBlur.userInteractionEnabled = NO;
+        _lyricsFallbackBlur.contentView.userInteractionEnabled = NO;
+        _lyricsFallbackBlur.alpha = 0.0;
+        _lyricsFallbackBlur.hidden = YES;
+        [self addSubview:_lyricsFallbackBlur];
+    }
 
     _lyricsFullScrim = [[UIView alloc] initWithFrame:CGRectZero];
     _lyricsFullScrim.userInteractionEnabled = NO;
@@ -353,6 +464,7 @@ static BOOL sg_npPlaneOnScreen;
 
 - (void)dealloc {
     [_variableBlur setBlurActive:NO];
+    [_lyricsFullBlur setBlurActive:NO];
     _playerLayer.player = nil;
     _mirrorPlayerLayer.player = nil;
     if (sg_npCanvasView == self || sg_npCanvasView == nil) {
@@ -368,7 +480,9 @@ static BOOL sg_npPlaneOnScreen;
         // Immediately disarm live CABackdropLayer filters & detach AVPlayerLayers when off-window
         // so orphaned or cached Now Playing view controllers never stack live GPU blur passes.
         [_variableBlur setBlurActive:NO];
+        [_lyricsFullBlur setBlurActive:NO];
         if (_fallbackBlur) _fallbackBlur.hidden = YES;
+        if (_lyricsFallbackBlur) _lyricsFallbackBlur.hidden = YES;
         _playerLayer.player = nil;
         _mirrorPlayerLayer.player = nil;
     } else if (sg_npCanvasView == self) {
@@ -378,6 +492,9 @@ static BOOL sg_npPlaneOnScreen;
         if (_showingVideo && !_showingBlurredLyrics) {
             [_variableBlur setBlurActive:YES];
             if (_fallbackBlur) _fallbackBlur.hidden = NO;
+        } else if (_showingVideo && _showingBlurredLyrics) {
+            [_lyricsFullBlur setBlurActive:YES];
+            if (_lyricsFallbackBlur) _lyricsFallbackBlur.hidden = NO;
         }
     }
 }
@@ -387,9 +504,17 @@ static BOOL sg_npPlaneOnScreen;
     _showingVideo = NO;
     _showingBlurredLyrics = NO;
     [_variableBlur setBlurActive:NO];
+    [_lyricsFullBlur setBlurActive:NO];
     if (_fallbackBlur) _fallbackBlur.hidden = YES;
+    if (_lyricsFallbackBlur) {
+        _lyricsFallbackBlur.alpha = 0.0;
+        _lyricsFallbackBlur.hidden = YES;
+    }
     _lyricsFullBlur.alpha = 0.0;
     _lyricsFullScrim.alpha = 0.0;
+    _mirrorHost.hidden = NO;
+    _lowerGradient.opacity = 1.0f;
+    _topScrim.opacity = 1.0f;
     _playerLayer.player = nil;
     _mirrorPlayerLayer.player = nil;
     self.alpha = 0.0;
@@ -470,7 +595,9 @@ static BOOL sg_npPlaneOnScreen;
     ];
     _topScrim.locations = @[@0.0, @0.46, @1.0];
 
-    CGFloat lyricsAlpha = 0.42 + 0.18 * boost;
+    // Balanced translucent hue-preserving scrim for Blurred Canvas Lyrics: keeps white lyric text
+    // crisp while letting the blurred live Canvas motion & colors shine unmistakably through.
+    CGFloat lyricsAlpha = 0.22 + 0.16 * boost;
     _lyricsFullScrim.backgroundColor = [deepHue colorWithAlphaComponent:lyricsAlpha];
 }
 
@@ -514,8 +641,8 @@ static BOOL sg_npPlaneOnScreen;
     CGFloat titleTopY = (liveTitleY > 100.0) ? round(liveTitleY) : round(screenH * 0.64);
     _lastTitleTopY = titleTopY;
 
-    CGFloat videoH = round(MIN(screenH * 0.74, titleTopY + 28.0));
     CGFloat totalH = MAX(b.size.height, screenH) + kBottomBleed;
+    CGFloat videoH = _showingBlurredLyrics ? MAX(b.size.height, screenH) : round(MIN(screenH * 0.74, titleTopY + 28.0));
     CGFloat mirrorH = MAX(1.0, totalH - videoH);
 
     // Keep blurZoneH anchored to screen height (not growing scroll height) so the 26% mask ramp
@@ -527,12 +654,14 @@ static BOOL sg_npPlaneOnScreen;
 
     _videoHost.frame = CGRectMake(0, 0, w, videoH);
     _mirrorHost.frame = CGRectMake(0, videoH, w, mirrorH);
+    _mirrorHost.hidden = _showingBlurredLyrics;
     if (_variableBlur) {
         _variableBlur.frame = CGRectMake(0, blurTop, w, blurZoneH);
     } else if (_fallbackBlur) {
         _fallbackBlur.frame = CGRectMake(0, blurTop, w, blurZoneH);
     }
-    _lyricsFullBlur.frame = CGRectMake(0, 0, w, totalH);
+    if (_lyricsFullBlur) _lyricsFullBlur.frame = CGRectMake(0, 0, w, totalH);
+    if (_lyricsFallbackBlur) _lyricsFallbackBlur.frame = CGRectMake(0, 0, w, totalH);
     _lyricsFullScrim.frame = CGRectMake(0, 0, w, totalH);
 
     [CATransaction begin];
@@ -584,16 +713,30 @@ static BOOL sg_npPlaneOnScreen;
     if (mgr.currentAsset.bgColor) [self setBaseTintColor:mgr.currentAsset.bgColor];
     else if (SGRPlayerField().fieldColor) [self setBaseTintColor:SGRPlayerField().fieldColor];
 
-    // Attach the shared AVPlayerLayer and hide the static cover BEFORE the first rendered frame
-    // so reopening Now Playing transitions straight into Canvas with zero static-cover flash.
-    [mgr prepareNowPlayingSurfaceForPresentation];
-    SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
+    // Attach the shared AVPlayerLayer, arm the progressive title blur, lay out synchronously, and
+    // hide the static cover BEFORE the first rendered frame so Now Playing opens with zero pop-in.
+    [UIView performWithoutAnimation:^{
+        [mgr prepareNowPlayingSurfaceForPresentation];
+        SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
 
-    _showingVideo = YES;
-    self.hidden = NO;
-    self.alpha = 1.0;
-    [_variableBlur setBlurActive:(self.window != nil)];
-    if (_fallbackBlur) _fallbackBlur.hidden = NO;
+        self->_showingVideo = YES;
+        self->_showingBlurredLyrics = NO;
+        self.hidden = NO;
+        self.alpha = 1.0;
+        [self->_lyricsFullBlur setBlurActive:NO];
+        if (self->_lyricsFallbackBlur) {
+            self->_lyricsFallbackBlur.alpha = 0.0;
+            self->_lyricsFallbackBlur.hidden = YES;
+        }
+        self->_lyricsFullScrim.alpha = 0.0;
+        self->_mirrorHost.hidden = NO;
+        self->_lowerGradient.opacity = 1.0f;
+        self->_topScrim.opacity = 1.0f;
+        [self->_variableBlur setBlurActive:YES];
+        if (self->_fallbackBlur) self->_fallbackBlur.hidden = NO;
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    }];
 
     // Safety fallback: if AVPlayerLayer hasn't signaled readyForDisplay within 1.5s, restore static cover.
     NSUInteger gen = ++_reopenFallbackGen;
@@ -664,23 +807,44 @@ static BOOL sg_npPlaneOnScreen;
     BOOL wantBlurredLyricsOverlay = effectiveReady && blurredLyricsMode;
     // Never stack _variableBlur underneath _lyricsFullBlur: enable variableBlur ONLY when Canvas
     // is actively shown in normal Now Playing mode (not Blurred Lyrics and not hidden).
-    BOOL wantLowerBlur = effectiveReady && !wantBlurredLyricsOverlay && self.window != nil;
+    BOOL wantLowerBlur = effectiveReady && !wantBlurredLyricsOverlay && (self.window != nil || self.superview != nil);
     [_variableBlur setBlurActive:wantLowerBlur];
     if (_fallbackBlur) _fallbackBlur.hidden = !wantLowerBlur;
 
     if (wantBlurredLyricsOverlay != _showingBlurredLyrics) {
         _showingBlurredLyrics = wantBlurredLyricsOverlay;
+        if (wantBlurredLyricsOverlay) {
+            [_lyricsFullBlur setBlurActive:YES];
+            if (_lyricsFallbackBlur) _lyricsFallbackBlur.hidden = NO;
+        }
+        // Expand _videoHost full-screen for Blurred Canvas Lyrics or restore upper-bleed + mirror for Now Playing.
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
         void (^applyBlur)(void) = ^{
             self->_lyricsFullBlur.alpha = wantBlurredLyricsOverlay ? 1.0 : 0.0;
+            if (self->_lyricsFallbackBlur) self->_lyricsFallbackBlur.alpha = wantBlurredLyricsOverlay ? 1.0 : 0.0;
             self->_lyricsFullScrim.alpha = wantBlurredLyricsOverlay ? 1.0 : 0.0;
+            self->_lowerGradient.opacity = wantBlurredLyricsOverlay ? 0.0f : 1.0f;
+            self->_topScrim.opacity = wantBlurredLyricsOverlay ? 0.0f : 1.0f;
+        };
+        void (^doneBlur)(BOOL) = ^(__unused BOOL finished) {
+            if (!self->_showingBlurredLyrics) {
+                [self->_lyricsFullBlur setBlurActive:NO];
+                if (self->_lyricsFallbackBlur) self->_lyricsFallbackBlur.hidden = YES;
+            }
         };
         if (self.window && !SGRReduceMotion()) {
-            [UIView animateWithDuration:0.34 delay:0
+            [UIView animateWithDuration:0.32 delay:0
                                 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
-                             animations:applyBlur completion:nil];
+                             animations:applyBlur completion:doneBlur];
         } else {
             applyBlur();
+            doneBlur(YES);
         }
+    } else if (wantBlurredLyricsOverlay) {
+        // Ensure backdrop filter stays armed if view just moved onto window while already in Blurred Lyrics.
+        [_lyricsFullBlur setBlurActive:YES];
+        if (_lyricsFallbackBlur) _lyricsFallbackBlur.hidden = NO;
     }
 
     if (effectiveReady == _showingVideo) return;
@@ -780,12 +944,15 @@ void SGRPlayerCanvasRefreshVisibility(void) {
     UIView *plane = ((UIViewController *)self).viewIfLoaded;
     sg_npPlane = plane;
     if (plane) {
-        SGRPlayerCanvasView *cv = canvasViewIn(plane);
-        if (cv.superview != plane) [plane addSubview:cv];
-        [plane bringSubviewToFront:cv];
-        cv.frame = plane.bounds;
-        [cv setBaseTintColor:SGRPlayerField().fieldColor];
-        [cv prepareForSeamlessReopen];
+        [UIView performWithoutAnimation:^{
+            SGRPlayerCanvasView *cv = canvasViewIn(plane);
+            if (cv.superview != plane) [plane addSubview:cv];
+            [plane bringSubviewToFront:cv];
+            cv.frame = plane.bounds;
+            [cv setBaseTintColor:SGRPlayerField().fieldColor];
+            [cv prepareForSeamlessReopen];
+            [cv layoutIfNeeded];
+        }];
     }
     SGRPlayerCanvasRefreshVisibility();
 }

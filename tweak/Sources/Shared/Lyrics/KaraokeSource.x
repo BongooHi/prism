@@ -9,6 +9,7 @@
 #import "SGSpicyBridge.h"
 #import "Shared/LockScreenLyrics/LockScreenLyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
+#import "Shared/Player/PlayerState.h"
 #import "Headers/SPTPlayer.h"
 
 static const NSUInteger kKeptTracks = 40;
@@ -459,21 +460,51 @@ void SGKaraokeRememberTrack(SPTPlayerTrack *track) {
 // for the track after it, while this one still plays: Spotify asks for a track's lyrics within a
 // beat of starting it and gives its card list about a second to load, so an answer that is already
 // in is what puts the card there. The track is named here, so no walk waits for a name.
+// Strict 350ms track-change debounce so rapid skipping never fires overlapping lyrics waterfalls
+// or spawns Swift Concurrency storms for abandoned tracks.
 static NSUInteger sg_prefetchGen;
+static dispatch_block_t sg_trackDebounceBlock;
+
+static void cancelPendingKaraokeDebounce(void) {
+    sg_prefetchGen++;
+    if (sg_trackDebounceBlock) {
+        dispatch_block_cancel(sg_trackDebounceBlock);
+        sg_trackDebounceBlock = nil;
+    }
+}
 
 static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *state) {
     if (!sg_ownSources) return;
-    SGLyricsPrefetch(trackID);
+    cancelPendingKaraokeDebounce();
     SPTPlayerTrack *next = upNextIn(state);
     NSString *nextID = idOf(next);
-    if (!nextID || [nextID isEqualToString:trackID]) return;
-    remember(next, nextID);
-    // Debounce upNext prefetch so rapid track skipping does not spawn storms of HTTP waterfalls.
+    if (nextID && ![nextID isEqualToString:trackID]) remember(next, nextID);
+
+    // If lyrics for this track are already warm in memory, don't delay; otherwise debounce 350ms.
+    if (sg_lyrics[trackID].count > 0) return;
+
     NSUInteger gen = ++sg_prefetchGen;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (gen != sg_prefetchGen || SGAppIsBackgrounded()) return;
-        SGLyricsPrefetch(nextID);
+    uint64_t trackGen = SGTrackGeneration();
+    NSString *tidCopy = [trackID copy];
+    NSString *nextCopy = (nextID && ![nextID isEqualToString:trackID]) ? [nextID copy] : nil;
+
+    dispatch_block_t work = dispatch_block_create(0, ^{
+        if (gen != sg_prefetchGen || SGTrackGeneration() != trackGen) return;
+        sg_trackDebounceBlock = nil;
+        if (SGAppIsBackgrounded()) return;
+        SGLyricsPrefetch(tidCopy);
+        if (nextCopy.length) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (gen != sg_prefetchGen || SGTrackGeneration() != trackGen || SGAppIsBackgrounded()) return;
+                // Only prefetch upNext once current track isn't actively saturating the single pipeline.
+                if (!SGLyricsIsFetchingForTrack(tidCopy)) {
+                    SGLyricsPrefetch(nextCopy);
+                }
+            });
+        }
     });
+    sg_trackDebounceBlock = work;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), work);
 }
 
 %hook SPTEsperantoPlayer
@@ -487,7 +518,11 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
         if (trackID && ![trackID isEqualToString:sg_lastSeenID]) {
             NSString *prevID = sg_lastSeenID;
             sg_lastSeenID = trackID;
+            NSString *fullURI = SGURIString(track.URI) ?: [@"spotify:track:" stringByAppendingString:trackID];
+            SGTrackGenerationNoteURI(fullURI);
+            cancelPendingKaraokeDebounce();
             if (prevID.length) SGKaraokeCancelFetchForTrack(prevID);
+            SGLyricsCancelAllFetchesExcept(trackID);
             remember(track, trackID);
             prefetch(track, trackID, state);
         }
