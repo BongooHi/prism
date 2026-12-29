@@ -86,15 +86,25 @@ static void triggerSpotifyBarOpen(UIView *root) {
 - (void)syncFromState:(SPTPlayerState *)state;
 @end
 
-static NSDictionary *miniBarNoActions(void) {
-    static NSDictionary *none;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSNull *off = NSNull.null;
-        none = @{@"bounds": off, @"position": off, @"frame": off, @"colors": off, @"locations": off, @"opacity": off};
-    });
-    return none;
+// UIView-backed gradient mask so UIKit animates its bounds/position with the exact same
+// UIViewPropertyAnimator spring as _textWrap (zero unmasked text during expand or late pop-in).
+@interface SGRMiniBarFadeMaskView : UIView
+@end
+
+@implementation SGRMiniBarFadeMaskView
++ (Class)layerClass { return CAGradientLayer.class; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    CAGradientLayer *g = (CAGradientLayer *)self.layer;
+    g.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor];
+    g.startPoint = CGPointMake(0.0, 0.5);
+    g.endPoint = CGPointMake(1.0, 0.5);
+    g.locations = @[@0.0, @0.84, @1.0];
+    return self;
 }
+@end
 
 @implementation SGRAppleMiniBar {
     UIVisualEffectView *_glassView;
@@ -102,7 +112,7 @@ static NSDictionary *miniBarNoActions(void) {
     AVPlayerLayer *_miniCanvasLayer;
     UIView *_textWrap;
     UIView *_textInner;
-    CAGradientLayer *_textFadeMask;
+    SGRMiniBarFadeMaskView *_textFadeMaskView;
     UILabel *_titleLabel;
     UILabel *_artistLabel;
     UIButton *_playButton;
@@ -158,13 +168,8 @@ static NSDictionary *miniBarNoActions(void) {
     _textWrap = [UIView new];
     _textWrap.userInteractionEnabled = NO;
     _textWrap.clipsToBounds = YES;
-    _textFadeMask = [CAGradientLayer layer];
-    _textFadeMask.actions = miniBarNoActions();
-    _textFadeMask.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor];
-    _textFadeMask.startPoint = CGPointMake(0, 0.5);
-    _textFadeMask.endPoint = CGPointMake(1, 0.5);
-    _textFadeMask.locations = @[@0.0, @0.86, @1.0];
-    _textWrap.layer.mask = _textFadeMask;
+    _textFadeMaskView = [[SGRMiniBarFadeMaskView alloc] initWithFrame:CGRectZero];
+    _textWrap.maskView = _textFadeMaskView;
     [_glassView.contentView addSubview:_textWrap];
 
     _textInner = [UIView new];
@@ -507,14 +512,11 @@ static NSDictionary *miniBarNoActions(void) {
     _textInner.bounds = _textWrap.bounds;
     _textInner.center = CGPointMake(tw / 2.0, midY);
 
-    // Keep the song-title fade mask attached and synchronously sized on frame 0 and throughout
-    // expand/collapse springs (with implicit CALayer actions disabled) so it never pops in late.
-    if (_textWrap.layer.mask != _textFadeMask) _textWrap.layer.mask = _textFadeMask;
-    if (!CGRectEqualToRect(_textFadeMask.frame, _textWrap.bounds)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _textFadeMask.frame = _textWrap.bounds;
-        [CATransaction commit];
+    // Keep _textFadeMaskView attached as _textWrap.maskView and sized directly via UIView frame/bounds
+    // (NO setDisableActions:YES) so it interpolates with the exact same spring as _textWrap on every frame.
+    if (_textWrap.maskView != _textFadeMaskView) _textWrap.maskView = _textFadeMaskView;
+    if (!CGRectEqualToRect(_textFadeMaskView.frame, _textWrap.bounds)) {
+        _textFadeMaskView.frame = _textWrap.bounds;
     }
 
     if (_compact) {
@@ -567,11 +569,14 @@ void SGRNowPlayingBarFinishCoordinatedState(BOOL collapsed) {
     if (!container || !mini) return;
     if (!CGAffineTransformIsIdentity(mini.transform)) mini.transform = CGAffineTransformIdentity;
     CGRect target = appleBarTargetFrame(container, collapsed);
-    mini.compact = collapsed;
-    mini.frame = target;
-    [mini syncFromState:SGPlayerState()];
-    [mini setNeedsLayout];
-    [mini layoutIfNeeded];
+    BOOL needsUpdate = (mini.compact != collapsed) || !CGRectEqualToRect(mini.frame, target);
+    if (needsUpdate) {
+        [UIView performWithoutAnimation:^{
+            mini.compact = collapsed;
+            mini.frame = target;
+            [mini layoutIfNeeded];
+        }];
+    }
 }
 
 void SGRNowPlayingBarSetCollapsed(BOOL collapsed, BOOL animated) {
@@ -746,7 +751,9 @@ static void styleNowPlayingBar(UIViewController *container) {
 
         BOOL created = NO;
         if (!mini) {
-            mini = [[SGRAppleMiniBar alloc] initWithFrame:CGRectZero];
+            CGRect initialFrame = appleBarTargetFrame(container.view, sg_barCollapsed);
+            mini = [[SGRAppleMiniBar alloc] initWithFrame:initialFrame];
+            mini.compact = sg_barCollapsed;
             objc_setAssociatedObject(container.view, &kAppleBarKey, mini, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             created = YES;
         }

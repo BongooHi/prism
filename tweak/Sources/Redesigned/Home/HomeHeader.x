@@ -460,8 +460,59 @@ static void openSpotifySideDrawer(UIView *origin) {
 static void vanish(UIView *view) {
     if (!view) return;
     if (view.alpha != 0) view.alpha = 0;
+    if (!view.layer.mask) view.layer.mask = [CALayer layer];
     view.userInteractionEnabled = NO;
     view.accessibilityElementsHidden = YES;
+}
+
+static void hardSuppressStockAvatar(UIView *view) {
+    if (!view || [view isKindOfClass:SGRHomeAvatarButton.class]) return;
+    if (!view.hidden) view.hidden = YES;
+    if (view.alpha != 0) view.alpha = 0;
+    if (!view.layer.mask) view.layer.mask = [CALayer layer];
+    view.userInteractionEnabled = NO;
+    view.accessibilityElementsHidden = YES;
+}
+
+static BOOL isInsideHomeHeader(UIView *view) {
+    if (!view) return NO;
+    UIView *header = sg_header;
+    if (header && (view == header || [view isDescendantOfView:header])) return YES;
+    UIView *v = view.superview;
+    for (int depth = 0; v && depth < 8; depth++, v = v.superview) {
+        NSString *cls = NSStringFromClass(v.class);
+        if ([cls containsString:@"HomeHeaderView"] || [cls containsString:@"HomeHeaderElement"]) return YES;
+    }
+    return NO;
+}
+
+static void suppressAllStockHeaderViews(UIView *header, UIStackView *stack) {
+    if (!header) return;
+    UILabel *title = objc_getAssociatedObject(header, &kTitleKey);
+    SGRHomeAvatarButton *avatarBtn = objc_getAssociatedObject(header, &kAvatarBtnKey);
+
+    for (UIView *part in stack.arrangedSubviews) {
+        vanish(part);
+    }
+    for (UIView *sub in header.subviews) {
+        if (sub == stack || sub == title || sub == avatarBtn || [sub isKindOfClass:SGRHomeAvatarButton.class]) continue;
+        hardSuppressStockAvatar(sub);
+    }
+
+    // Also hard-suppress any stock side drawer button / AdaptiveFaceContainer anywhere inside the
+    // Home header or its HomeHeaderElement wrapper (excluding our own SGRHomeAvatarButton).
+    UIView *scope = header.superview && [NSStringFromClass(header.superview.class) containsString:@"HomeHeaderElement"]
+        ? header.superview
+        : header;
+    Class faceClass = NSClassFromString(@"_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer");
+    SGForEachView(scope, ^(UIView *v) {
+        if (v == header || v == stack || v == title || v == avatarBtn || [v isKindOfClass:SGRHomeAvatarButton.class]) return;
+        if (avatarBtn && [v isDescendantOfView:avatarBtn]) return;
+        if ([v.accessibilityIdentifier isEqualToString:@"Components.UI.SideDrawerButton"] ||
+            (faceClass && [v isKindOfClass:faceClass])) {
+            hardSuppressStockAvatar(v);
+        }
+    });
 }
 
 static UIView *childNamed(UIView *host, NSString *marker) {
@@ -572,21 +623,14 @@ static void layoutHeader(UIViewController *page) {
     header.clipsToBounds = NO;
     vanish(sg_scrim);
 
-    // Capture the stock drawer trigger before hiding stock stack items (keeps its tap handler alive
-    // while removing any 3-line hamburger menu icon, notification dots, or filter pills from view).
+    // Capture the stock drawer trigger before suppressing stock stack items (keeps its tap handler alive
+    // while permanently removing any duplicate left-side avatar, 3-line icon, notification dots, or pills).
     UIView *stockTrigger = findStockDrawerTrigger(header, stack, page);
     if (stockTrigger) {
         sg_stockDrawerTrigger = stockTrigger;
         harvestFallbackPhotoFromStockTrigger(stockTrigger);
     }
-    for (UIView *part in stack.arrangedSubviews) {
-        vanish(part);
-    }
-    // Also hide any stray stock drawer/hamburger siblings directly under header (except our own views).
-    for (UIView *sub in header.subviews) {
-        if (sub == stack || [sub isKindOfClass:SGRHomeAvatarButton.class] || sub == objc_getAssociatedObject(header, &kTitleKey)) continue;
-        vanish(sub);
-    }
+    suppressAllStockHeaderViews(header, stack);
 
     // Place standalone circular Clear Liquid Glass avatar blob at top-trailing edge of Home header.
     SGRHomeAvatarButton *avatarBtn = avatarButtonIn(header);
@@ -649,6 +693,16 @@ static void layoutHeader(UIViewController *page) {
 #pragma mark - hooks
 
 %hook _TtC19Home_FunkisPageImpl20FunkisViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    layoutHeader((UIViewController *)self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    layoutHeader((UIViewController *)self);
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     CFTimeInterval began = SGRHomeProbeBegin();
@@ -660,6 +714,75 @@ static void layoutHeader(UIViewController *page) {
     %orig;
     [((UIViewController *)self).viewIfLoaded setNeedsLayout];
 }
+%end
+
+// Continuously suppress stock Spotify's left-side AdaptiveFaceContainer whenever Spotify refreshes,
+// re-lays out, or unhides it inside the Home header (leaves Prism's right-side glass avatar untouched).
+%group SGRHomeAdaptiveFaceHook
+%hook _TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer
+- (void)didMoveToWindow {
+    %orig;
+    if (isInsideHomeHeader((UIView *)self)) {
+        harvestFallbackPhotoFromStockTrigger((UIView *)self);
+        hardSuppressStockAvatar((UIView *)self);
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if (isInsideHomeHeader((UIView *)self)) {
+        harvestFallbackPhotoFromStockTrigger((UIView *)self);
+        hardSuppressStockAvatar((UIView *)self);
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && isInsideHomeHeader((UIView *)self)) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    if (alpha > 0.0 && isInsideHomeHeader((UIView *)self)) {
+        %orig(0.0);
+        return;
+    }
+    %orig;
+}
+%end
+%end
+
+%group SGRHomeHeaderViewHook
+%hook _TtC19Home_FunkisPageImplP33_297EC57FD07AE9FCEAA7B66079FC278C14HomeHeaderView
+- (void)didMoveToWindow {
+    %orig;
+    if ((UIView *)self == sg_header) suppressAllStockHeaderViews((UIView *)self, sg_stack);
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if ((UIView *)self == sg_header &&
+        subview != sg_stack &&
+        ![subview isKindOfClass:SGRHomeAvatarButton.class] &&
+        subview != objc_getAssociatedObject(self, &kTitleKey)) {
+        harvestFallbackPhotoFromStockTrigger(subview);
+        hardSuppressStockAvatar(subview);
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if ((UIView *)self == sg_header) {
+        suppressAllStockHeaderViews((UIView *)self, sg_stack);
+        SGRHomeAvatarButton *btn = objc_getAssociatedObject(self, &kAvatarBtnKey);
+        if (btn && btn.superview == (UIView *)self && ((UIView *)self).subviews.lastObject != btn) {
+            [(UIView *)self bringSubviewToFront:btn];
+        }
+    }
+}
+%end
 %end
 
 %hook _TtC18Profile_CommonImpl35ProfileUserDataLoaderImplementation
@@ -691,6 +814,12 @@ static void layoutHeader(UIViewController *page) {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kLegacyCachedDisplayNameKey];
     primeCachedAvatarOnLaunch();
     %init;
+    if (objc_getClass("_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer")) {
+        %init(SGRHomeAdaptiveFaceHook);
+    }
+    if (objc_getClass("_TtC19Home_FunkisPageImplP33_297EC57FD07AE9FCEAA7B66079FC278C14HomeHeaderView")) {
+        %init(SGRHomeHeaderViewHook);
+    }
     SGRequireClasses(@[
         @"_TtC19Home_FunkisPageImpl20FunkisViewController",
         @"_TtC18Profile_CommonImpl35ProfileUserDataLoaderImplementation",

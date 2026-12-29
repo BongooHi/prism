@@ -32,7 +32,7 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 - (void)animateSelectionSpring;
 @end
 
-@interface SGRAppleTabBar : UIView <UITabBarDelegate, UIGestureRecognizerDelegate>
+@interface SGRAppleTabBar : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *stockBar;
 @property (nonatomic) BOOL scrollCollapsed;
 - (void)syncWithSources:(NSArray<UIView *> *)sources items:(NSArray<UITabBarItem *> *)items selectedIndex:(NSUInteger)selectedIndex;
@@ -318,22 +318,9 @@ static BOOL isLibraryTab(UIView *source) {
     return name.length && ([name containsString:@"collection"] || [name containsString:@"library"]);
 }
 
-static UIView *findPlatterIn(UIView *view) {
-    if (!view) return nil;
-    __block UIView *found = nil;
-    SGForEachView(view, ^(UIView *v) {
-        if (found || v.hidden || v.alpha < 0.01) return;
-        if ([NSStringFromClass(v.class) hasSuffix:@"PlatterView"] && v.bounds.size.width >= 40.0 && v.bounds.size.height >= 40.0) {
-            found = v;
-        }
-    });
-    return found;
-}
-
 static char kClearPlatterKey;
 
-// Upgrades UITabBar's internal iOS 26 glass platter from regular (dark-tinted) to UIGlassEffectStyleClear
-// without disturbing active drag-loupe effects or resetting already-upgraded panes.
+// Upgrades SGRSystemTabBar's internal iOS 26 glass platter (Spotify bar style) to UIGlassEffectStyleClear.
 static void upgradeTabBarPlatterToClearGlass(UITabBar *tabBar) {
     if (!tabBar) return;
     SGForEachView(tabBar, ^(UIView *v) {
@@ -354,6 +341,45 @@ static void upgradeTabBarPlatterToClearGlass(UITabBar *tabBar) {
     });
 }
 
+// Permanently suppresses Spotify's bottom gradient/blur curtains (TabBarGradientView, TabBarBlurView)
+// so colorful rows and album artwork pass cleanly behind Clear Liquid Glass pills instead of black.
+static void suppressTabBarCurtainView(UIView *view) {
+    if (!view) return;
+    if (!view.hidden) view.hidden = YES;
+    if (view.alpha != 0.0) view.alpha = 0.0;
+    if (view.userInteractionEnabled) view.userInteractionEnabled = NO;
+    view.backgroundColor = UIColor.clearColor;
+    view.layer.backgroundColor = NULL;
+    if ([view.layer isKindOfClass:CAGradientLayer.class]) {
+        ((CAGradientLayer *)view.layer).colors = @[];
+    }
+    if (!view.layer.mask) view.layer.mask = [CALayer layer];
+}
+
+static id pointerIvarOf(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    return iv ? object_getIvar(obj, iv) : nil;
+}
+
+static void suppressTabBarContainerCurtains(UIViewController *container) {
+    if (!container || !container.isViewLoaded) return;
+    id grad = pointerIvarOf(container, "tabBarGradientView");
+    if ([grad isKindOfClass:UIView.class]) suppressTabBarCurtainView((UIView *)grad);
+    id backdrop = pointerIvarOf(container, "backdropView");
+    if ([backdrop isKindOfClass:UIView.class]) suppressTabBarCurtainView((UIView *)backdrop);
+    id blur = pointerIvarOf(container, "blurView");
+    if ([blur isKindOfClass:UIView.class]) suppressTabBarCurtainView((UIView *)blur);
+
+    UIView *root = container.view;
+    for (UIView *sub in root.subviews) {
+        NSString *cls = NSStringFromClass(sub.class);
+        if ([cls containsString:@"TabBarGradientView"] || [cls containsString:@"TabBarBlurView"]) {
+            suppressTabBarCurtainView(sub);
+        }
+    }
+}
+
 static void applyClearIconShadow(UIView *view) {
     view.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45].CGColor;
     view.layer.shadowOpacity = 1.0f;
@@ -362,33 +388,32 @@ static void applyClearIconShadow(UIView *view) {
 }
 
 @implementation SGRAppleTabBar {
-    // Real iOS 26 UITabBar for the left pill (Home + Search) — natively renders Apple's interactive
-    // expanding chromatic-dispersion Liquid Glass refracting loupe on press-and-drag.
-    UITabBar *_leftTabBar;
-    UILongPressGestureRecognizer *_homeHold;
+    // Single persistent left interactive Clear Liquid Glass pill (always mounted at alpha = 1.0;
+    // morphs smoothly between expanded ~204x62 pill and compact 48x48 circle with zero completion swap).
+    UIView *_leftCircle;
+    UIVisualEffectView *_leftGlass;
+    UIView *_activePill;
+    UIImageView *_compactLeftIcon;
+    NSMutableArray<UIImageView *> *_expandedIcons;
 
-    // Detached right interactive Liquid Glass circle (Your Library) aligned to the live PlatterView.
+    UITapGestureRecognizer *_leftTap;
+    UIPanGestureRecognizer *_leftPan;
+    UILongPressGestureRecognizer *_homeHold;
+    NSInteger _scrubSlot;
+    BOOL _scrubbing;
+
+    // Single persistent detached right interactive Clear Liquid Glass circle (Your Library, always alpha = 1.0).
     UIView *_rightCircle;
     UIVisualEffectView *_rightGlass;
     UIImageView *_rightIcon;
-
-    // Scroll-collapse 48pt left interactive Liquid Glass circle (takes over from _leftTabBar on scroll).
-    // Also hosts lightweight _morphActivePill + _morphExpandedIcons so the active-tab dark circle and
-    // expanded tab glyphs appear from frame 0 of the expand/collapse morph with zero late pop-in.
-    UIView *_compactLeftCircle;
-    UIVisualEffectView *_compactLeftGlass;
-    UIView *_morphActivePill;
-    UIImageView *_compactLeftIcon;
-    NSMutableArray<UIImageView *> *_morphExpandedIcons;
-    NSMutableArray<NSNumber *> *_cachedExpandedSlotRatios;
 
     NSArray<UIView *> *_sources;
     NSArray<UITabBarItem *> *_sourceItems;
     NSMutableArray<NSNumber *> *_leftSourceIndices;
     NSUInteger _rightSourceIndex;
     NSUInteger _selectedSourceIndex;
-    CGRect _cachedPlatterRect;
     UIViewPropertyAnimator *_morphAnim;
+    UIViewPropertyAnimator *_pillSlideAnim;
     BOOL _animTargetContracted;
     BOOL _inMorphAnim;
     BOOL _holdingHome;
@@ -397,82 +422,78 @@ static void applyClearIconShadow(UIView *view) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.backgroundColor = UIColor.clearColor;
     self.clipsToBounds = NO;
     _leftSourceIndices = [NSMutableArray array];
-    _morphExpandedIcons = [NSMutableArray array];
-    _cachedExpandedSlotRatios = [NSMutableArray array];
+    _expandedIcons = [NSMutableArray array];
     _rightSourceIndex = NSNotFound;
     _selectedSourceIndex = 0;
-    _cachedPlatterRect = CGRectNull;
+    _scrubSlot = -1;
 
-    CGFloat initH = MAX(83.0, frame.size.height);
+    // 1) Single persistent left interactive Clear Liquid Glass pill (ALWAYS alpha = 1.0, hidden = NO).
+    CGRect initLeftBounds = CGRectMake(0, 0, 200.0, kAppleFallbackSide);
+    _leftCircle = [[UIView alloc] initWithFrame:initLeftBounds];
+    _leftCircle.backgroundColor = UIColor.clearColor;
+    _leftCircle.clipsToBounds = NO;
+    _leftCircle.hidden = NO;
+    _leftCircle.alpha = 1.0;
+    _leftCircle.userInteractionEnabled = YES;
+    [self addSubview:_leftCircle];
 
-    // 1) Real Apple iOS 26 UITabBar for the left capsule (Home + Search, icon-only), upgraded to Clear Liquid Glass.
-    _leftTabBar = [[UITabBar alloc] initWithFrame:CGRectMake(0, 0, 240.0, initH)];
-    _leftTabBar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _leftTabBar.delegate = self;
-    _leftTabBar.tintColor = SGRAccent();
-    _leftTabBar.unselectedItemTintColor = UIColor.whiteColor;
-    _leftTabBar.backgroundColor = UIColor.clearColor;
-    _leftTabBar.clipsToBounds = NO;
-    UITabBarAppearance *tabApp = [[UITabBarAppearance alloc] init];
-    [tabApp configureWithTransparentBackground];
-    tabApp.backgroundColor = UIColor.clearColor;
-    tabApp.shadowColor = UIColor.clearColor;
-    _leftTabBar.standardAppearance = tabApp;
-    _leftTabBar.scrollEdgeAppearance = tabApp;
-    _homeHold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(homeHeld:)];
-    _homeHold.minimumPressDuration = 0.85;
-    _homeHold.allowableMovement = 8.0;
-    _homeHold.delegate = self;
-    [_leftTabBar addGestureRecognizer:_homeHold];
-    [self addSubview:_leftTabBar];
+    _leftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
+    _leftGlass.frame = initLeftBounds;
+    _leftGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _leftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _leftGlass.backgroundColor = UIColor.clearColor;
+    _leftGlass.contentView.backgroundColor = UIColor.clearColor;
+    _leftGlass.alpha = 1.0;
+    _leftGlass.contentView.clipsToBounds = YES;
+    _leftGlass.userInteractionEnabled = YES;
+    SGShapeGlass(_leftGlass, kAppleFallbackSide / 2.0, YES);
+    [_leftCircle addSubview:_leftGlass];
 
-    // 2) Compact left interactive Clear Liquid Glass circle (UIGlassEffectStyleClear, untinted).
-    CGRect initCompactBounds = CGRectMake(0, 0, kAppleCompactH, kAppleCompactH);
-    _compactLeftCircle = [[UIView alloc] initWithFrame:initCompactBounds];
-    _compactLeftCircle.backgroundColor = UIColor.clearColor;
-    _compactLeftCircle.clipsToBounds = NO;
-    _compactLeftCircle.hidden = YES;
-    _compactLeftCircle.alpha = 1.0;
-    _compactLeftCircle.userInteractionEnabled = NO;
-    [self addSubview:_compactLeftCircle];
-
-    _compactLeftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
-    _compactLeftGlass.frame = initCompactBounds;
-    _compactLeftGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _compactLeftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _compactLeftGlass.backgroundColor = UIColor.clearColor;
-    _compactLeftGlass.contentView.backgroundColor = UIColor.clearColor;
-    _compactLeftGlass.alpha = 1.0;
-    _compactLeftGlass.contentView.clipsToBounds = YES;
-    _compactLeftGlass.userInteractionEnabled = YES;
-    SGShapeGlass(_compactLeftGlass, kAppleCompactH / 2.0, YES);
-    [_compactLeftCircle addSubview:_compactLeftGlass];
-
-    _morphActivePill = [UIView new];
-    _morphActivePill.userInteractionEnabled = NO;
-    _morphActivePill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-    _morphActivePill.layer.cornerCurve = kCACornerCurveContinuous;
-    _morphActivePill.alpha = 0.0;
-    [_compactLeftGlass.contentView addSubview:_morphActivePill];
+    // Single persistent active-tab selection capsule inside _leftGlass.contentView.
+    // Never swapped or re-tinted on animation completion so it looks identical from frame 0 to settled.
+    _activePill = [UIView new];
+    _activePill.userInteractionEnabled = NO;
+    _activePill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+    _activePill.layer.borderWidth = 0.5;
+    _activePill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    _activePill.layer.cornerCurve = kCACornerCurveContinuous;
+    _activePill.alpha = 1.0;
+    [_leftGlass.contentView addSubview:_activePill];
 
     _compactLeftIcon = [UIImageView new];
     _compactLeftIcon.contentMode = UIViewContentModeScaleAspectFit;
     _compactLeftIcon.userInteractionEnabled = NO;
+    _compactLeftIcon.alpha = 0.0;
     applyClearIconShadow(_compactLeftIcon);
-    [_compactLeftGlass.contentView addSubview:_compactLeftIcon];
+    [_leftGlass.contentView addSubview:_compactLeftIcon];
 
-    UITapGestureRecognizer *compactLeftTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(compactLeftTapped)];
-    compactLeftTap.cancelsTouchesInView = NO;
-    compactLeftTap.delegate = self;
-    [_compactLeftGlass addGestureRecognizer:compactLeftTap];
+    _leftTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(leftPillTapped:)];
+    _leftTap.cancelsTouchesInView = NO;
+    _leftTap.delegate = self;
+    [_leftGlass addGestureRecognizer:_leftTap];
 
-    // 3) Detached right interactive Clear Liquid Glass circle (Your Library).
+    _leftPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(leftPillPanned:)];
+    _leftPan.maximumNumberOfTouches = 1;
+    _leftPan.cancelsTouchesInView = YES;
+    _leftPan.delegate = self;
+    [_leftGlass addGestureRecognizer:_leftPan];
+    [_leftTap requireGestureRecognizerToFail:_leftPan];
+
+    _homeHold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(homeHeld:)];
+    _homeHold.minimumPressDuration = 0.85;
+    _homeHold.allowableMovement = 8.0;
+    _homeHold.delegate = self;
+    [_leftGlass addGestureRecognizer:_homeHold];
+
+    // 2) Single persistent right interactive Clear Liquid Glass circle (Your Library, ALWAYS alpha = 1.0).
     CGRect initRightBounds = CGRectMake(0, 0, kAppleFallbackSide, kAppleFallbackSide);
     _rightCircle = [[UIView alloc] initWithFrame:initRightBounds];
     _rightCircle.backgroundColor = UIColor.clearColor;
     _rightCircle.clipsToBounds = NO;
+    _rightCircle.alpha = 1.0;
     [self addSubview:_rightCircle];
 
     _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
@@ -500,31 +521,32 @@ static void applyClearIconShadow(UIView *view) {
     return self;
 }
 
-- (CGRect)resolvedPlatterRect {
-    if (!_scrollCollapsed) {
-        UIView *platter = findPlatterIn(_leftTabBar);
-        if (platter) {
-            CGRect r = [self convertRect:platter.bounds fromView:platter];
-            // Only cache resting platter geometry (not enlarged mid-loupe distortion frames).
-            if (r.size.height >= 48.0 && r.size.height <= 68.0 && r.origin.x >= 8.0 && r.origin.x <= 34.0) {
-                _cachedPlatterRect = r;
-            }
-        }
-    }
-    if (!CGRectIsNull(_cachedPlatterRect)) return _cachedPlatterRect;
+- (CGRect)expandedLeftPillRect {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat expSide = kAppleFallbackSide;
+    CGFloat expMargin = kAppleFallbackMargin;
     CGFloat safeBottom = self.superview ? self.superview.safeAreaInsets.bottom : self.safeAreaInsets.bottom;
-    CGFloat y = MAX(0.0, round(self.bounds.size.height - safeBottom - kAppleFallbackSide - 2.0));
-    CGFloat leftW = MAX(140.0, _leftTabBar.bounds.size.width - kAppleFallbackMargin * 2.0);
-    return CGRectMake(kAppleFallbackMargin, y, leftW, kAppleFallbackSide);
+    CGFloat expY = MAX(0.0, round(h - safeBottom - expSide - 2.0));
+    NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
+    CGFloat maxLeftW = MAX(expSide, w - expMargin * 2.0 - (_rightSourceIndex != NSNotFound ? (expSide + 14.0) : 0.0));
+    CGFloat pillW;
+    if (leftCount == 1) {
+        pillW = expSide;
+    } else if (leftCount == 2) {
+        pillW = MIN(maxLeftW, MAX(188.0, round(w * 0.50)));
+    } else {
+        pillW = MIN(maxLeftW, leftCount * 76.0 + 28.0);
+    }
+    return CGRectMake(expMargin, expY, pillW, expSide);
 }
 
 - (CGFloat)expandedHorizontalInset {
-    CGRect p = [self resolvedPlatterRect];
-    return (p.origin.x >= 10.0 && p.origin.x <= 34.0) ? round(p.origin.x) : kAppleFallbackMargin;
+    return kAppleFallbackMargin;
 }
 
 - (CGFloat)compactY {
-    CGRect p = [self resolvedPlatterRect];
+    CGRect p = [self expandedLeftPillRect];
     return round(p.origin.y + (p.size.height - kAppleCompactH) / 2.0);
 }
 
@@ -537,20 +559,14 @@ static void applyClearIconShadow(UIView *view) {
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (_scrollCollapsed) {
-        BOOL inLeft = _compactLeftCircle.userInteractionEnabled && !_compactLeftCircle.hidden && CGRectContainsPoint(_compactLeftCircle.frame, point);
+        BOOL inLeft = _leftCircle.userInteractionEnabled && !_leftCircle.hidden && CGRectContainsPoint(_leftCircle.frame, point);
         BOOL inRight = _rightCircle.userInteractionEnabled && !_rightCircle.hidden && CGRectContainsPoint(_rightCircle.frame, point);
         if (!inLeft && !inRight) {
             return SGRNowPlayingBarHitTest(self, point, event);
         }
     }
     UIView *hit = [super hitTest:point withEvent:event];
-    if (!hit || hit == self) return nil;
-    // Pass touches in the empty transparent area of _leftTabBar outside its glass platter through to the page.
-    if (!_scrollCollapsed && hit == _leftTabBar) {
-        CGRect platter = [self resolvedPlatterRect];
-        if (!CGRectContainsPoint(CGRectInset(platter, -6.0, -6.0), point)) return nil;
-    }
-    return hit;
+    return (hit == self) ? nil : hit;
 }
 
 - (UIImage *)iconForSourceIndex:(NSUInteger)srcIdx active:(BOOL)active {
@@ -565,10 +581,9 @@ static void applyClearIconShadow(UIView *view) {
 - (void)syncWithSources:(NSArray<UIView *> *)sources items:(NSArray<UITabBarItem *> *)items selectedIndex:(NSUInteger)selectedIndex {
     _sources = [sources copy];
     _sourceItems = [items copy];
-    _leftTabBar.tintColor = SGRAccent();
 
     // Exclude Create (+) in Apple Music style; place Your Library in the detached right circle,
-    // and primary tabs (Home, Search) in the real iOS 26 UITabBar on the left.
+    // and primary tabs (Home, Search) in the persistent left Clear Liquid Glass pill.
     NSMutableArray<NSNumber *> *eligible = [NSMutableArray array];
     for (NSUInteger i = 0; i < sources.count; i++) {
         if (!isCreateTab(sources[i])) [eligible addObject:@(i)];
@@ -591,63 +606,16 @@ static void applyClearIconShadow(UIView *view) {
         if (num.unsignedIntegerValue != rightIdx) [newLeft addObject:num];
     }
 
-    BOOL structureChanged = (rightIdx != _rightSourceIndex) || ![newLeft isEqualToArray:_leftSourceIndices] || _leftTabBar.items.count != newLeft.count;
+    BOOL structureChanged = (rightIdx != _rightSourceIndex) || ![newLeft isEqualToArray:_leftSourceIndices];
+    BOOL selectionChanged = (selectedIndex != NSNotFound && selectedIndex != _selectedSourceIndex);
     _rightSourceIndex = rightIdx;
     _leftSourceIndices = newLeft;
-
-    if (structureChanged) {
-        // Clear cached slot geometry whenever tabs change so Home/Search icons can never overlap.
-        [_cachedExpandedSlotRatios removeAllObjects];
-        _cachedPlatterRect = CGRectNull;
-        NSMutableArray<UITabBarItem *> *leftItems = [NSMutableArray arrayWithCapacity:newLeft.count];
-        for (NSNumber *num in newLeft) {
-            NSUInteger srcIdx = num.unsignedIntegerValue;
-            UIImage *img = [self iconForSourceIndex:srcIdx active:NO];
-            UIImage *selImg = [self iconForSourceIndex:srcIdx active:YES];
-            UITabBarItem *tabItem = [[UITabBarItem alloc] initWithTitle:nil image:img selectedImage:selImg];
-            tabItem.tag = (NSInteger)srcIdx;
-            [leftItems addObject:tabItem];
-        }
-        [_leftTabBar setItems:leftItems animated:NO];
-    } else {
-        // Update images in-place without calling setItems: so an active Liquid Glass drag-loupe is never interrupted.
-        for (NSUInteger i = 0; i < _leftSourceIndices.count && i < _leftTabBar.items.count; i++) {
-            NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
-            UITabBarItem *tabItem = _leftTabBar.items[i];
-            UIImage *img = [self iconForSourceIndex:srcIdx active:NO];
-            UIImage *selImg = [self iconForSourceIndex:srcIdx active:YES];
-            if (img && tabItem.image != img) tabItem.image = img;
-            if (selImg && tabItem.selectedImage != selImg) tabItem.selectedImage = selImg;
-            if (tabItem.title != nil) tabItem.title = nil;
-        }
-    }
-
     if (selectedIndex != NSNotFound) _selectedSourceIndex = selectedIndex;
 
-    if (_selectedSourceIndex == _rightSourceIndex) {
-        if (_leftTabBar.selectedItem != nil) _leftTabBar.selectedItem = nil;
-    } else {
-        UITabBarItem *match = nil;
-        for (NSUInteger i = 0; i < _leftSourceIndices.count && i < _leftTabBar.items.count; i++) {
-            if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) {
-                match = _leftTabBar.items[i];
-                break;
-            }
-        }
-        if (match && _leftTabBar.selectedItem != match) _leftTabBar.selectedItem = match;
-    }
-
     [self refreshCircleIcons];
-    BOOL animating = _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
-    if (!animating && (structureChanged || CGRectIsNull(_cachedPlatterRect))) {
-        [self applyLayoutForCollapsed:_scrollCollapsed];
-        __weak typeof(self) weakSelf = self;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strong = weakSelf;
-            if (strong && !strong->_inMorphAnim && (!strong->_morphAnim || strong->_morphAnim.state != UIViewAnimatingStateActive)) {
-                [strong applyLayoutForCollapsed:strong->_scrollCollapsed];
-            }
-        });
+    BOOL animating = [self isMorphAnimating];
+    if (!animating && (structureChanged || selectionChanged)) {
+        [self applyGeometryForCollapsed:_scrollCollapsed];
     }
 }
 
@@ -674,64 +642,67 @@ static void applyClearIconShadow(UIView *view) {
     _compactLeftIcon.image = [self iconForSourceIndex:focalLeftSrc active:YES];
     _compactLeftIcon.tintColor = leftActive ? accent : UIColor.whiteColor;
 
-    // Keep lightweight expanded morph icons in sync with _leftSourceIndices so expand/collapse
-    // animates all glyphs concurrently inside the single persistent Liquid Glass capsule.
     NSUInteger leftCount = _leftSourceIndices.count;
-    while (_morphExpandedIcons.count > leftCount) {
-        UIImageView *extra = _morphExpandedIcons.lastObject;
+    while (_expandedIcons.count > leftCount) {
+        UIImageView *extra = _expandedIcons.lastObject;
         [extra removeFromSuperview];
-        [_morphExpandedIcons removeLastObject];
+        [_expandedIcons removeLastObject];
     }
-    while (_morphExpandedIcons.count < leftCount) {
+    while (_expandedIcons.count < leftCount) {
         UIImageView *iv = [UIImageView new];
         iv.contentMode = UIViewContentModeScaleAspectFit;
         iv.userInteractionEnabled = NO;
         applyClearIconShadow(iv);
-        [_compactLeftGlass.contentView addSubview:iv];
-        [_morphExpandedIcons addObject:iv];
+        [_leftGlass.contentView addSubview:iv];
+        [_expandedIcons addObject:iv];
     }
     for (NSUInteger i = 0; i < leftCount; i++) {
         NSUInteger srcIdx = _leftSourceIndices[i].unsignedIntegerValue;
         BOOL isSel = (srcIdx == _selectedSourceIndex);
-        UIImageView *iv = _morphExpandedIcons[i];
+        UIImageView *iv = _expandedIcons[i];
         iv.image = [self iconForSourceIndex:srcIdx active:isSel];
         iv.tintColor = isSel ? accent : UIColor.whiteColor;
     }
 }
 
-- (void)captureExpandedSlotRatios {
-    if (_scrollCollapsed || _leftTabBar.hidden || _leftTabBar.alpha < 0.5 || !_leftSourceIndices.count) return;
-    CGRect pill = [self expandedLeftPillRect];
-    if (pill.size.width < 60.0) return;
-    NSMutableArray<NSNumber *> *xs = [NSMutableArray array];
-    SGForEachView(_leftTabBar, ^(UIView *v) {
-        if (![v isKindOfClass:UIImageView.class] || v.hidden || v.alpha < 0.01) return;
-        UIImage *img = ((UIImageView *)v).image;
-        if (!img) return;
-        BOOL matches = NO;
-        for (UITabBarItem *it in self->_leftTabBar.items) {
-            if (img == it.image || img == it.selectedImage) { matches = YES; break; }
-        }
-        if (!matches) return;
-        CGFloat cx = [self convertPoint:CGPointMake(CGRectGetMidX(v.bounds), CGRectGetMidY(v.bounds)) fromView:v].x;
-        CGFloat ratio = (cx - pill.origin.x) / pill.size.width;
-        if (ratio > 0.05 && ratio < 0.95) [xs addObject:@(ratio)];
-    });
-    if (xs.count == _leftSourceIndices.count) {
-        [xs sortUsingSelector:@selector(compare:)];
-        _cachedExpandedSlotRatios = xs;
-    }
+#pragma mark - Slot math & gestures
+
+- (NSUInteger)leftSlotForPointInGlass:(CGPoint)pt {
+    NSUInteger count = _leftSourceIndices.count;
+    if (count <= 1) return 0;
+    CGFloat w = MAX(1.0, _leftGlass.bounds.size.width);
+    CGFloat clamped = MAX(0.0, MIN(w - 0.01, pt.x));
+    NSUInteger idx = (NSUInteger)floor((clamped / w) * (CGFloat)count);
+    return MIN(idx, count - 1);
 }
 
-#pragma mark - UITabBarDelegate & gestures
+- (void)animateActivePillToCurrentState {
+    if (SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
+        [self applyGeometryForCollapsed:_scrollCollapsed];
+        return;
+    }
+    [_pillSlideAnim stopAnimation:YES];
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.80 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.32 timingParameters:timing];
+    __weak typeof(self) weakSelf = self;
+    [anim addAnimations:^{
+        __strong typeof(weakSelf) strong = weakSelf;
+        if (strong && !strong->_inMorphAnim) {
+            [strong applyGeometryForCollapsed:strong->_scrollCollapsed];
+        }
+    }];
+    _pillSlideAnim = anim;
+    [anim startAnimation];
+}
 
-- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
-    if (tabBar != _leftTabBar) return;
-    NSUInteger srcIdx = (NSUInteger)item.tag;
-    if (_holdingHome || srcIdx >= _sources.count) return;
+- (void)selectLeftSlot:(NSUInteger)slot {
+    if (_holdingHome || slot >= _leftSourceIndices.count) return;
+    NSUInteger srcIdx = _leftSourceIndices[slot].unsignedIntegerValue;
+    if (srcIdx >= _sources.count) return;
     SGPlayFeedback(SGFeedbackTab);
     _selectedSourceIndex = srcIdx;
     [self refreshCircleIcons];
+    [self animateActivePillToCurrentState];
     forwardTap(_sources[srcIdx]);
     UIView *stockBar = self.stockBar;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -739,35 +710,23 @@ static void applyClearIconShadow(UIView *view) {
     });
 }
 
-- (UITabBarItem *)leftItemAt:(CGPoint)point {
-    __block UITabBarItem *nearest = nil;
-    __block CGFloat best = CGFLOAT_MAX;
-    SGForEachView(_leftTabBar, ^(UIView *v) {
-        if (![v isKindOfClass:UIImageView.class] || v.bounds.size.width < 1) return;
-        UIImage *image = ((UIImageView *)v).image;
-        if (!image) return;
-        CGFloat distance = fabs([v convertPoint:CGPointMake(CGRectGetMidX(v.bounds), 0) toView:_leftTabBar].x - point.x);
-        if (distance >= best) return;
-        for (UITabBarItem *item in _leftTabBar.items) {
-            if (image != item.image && image != item.selectedImage) continue;
-            best = distance;
-            nearest = item;
-            break;
-        }
-    });
-    return nearest;
-}
-
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
-    if (recognizer != _homeHold) return YES;
-    if (_scrollCollapsed) return NO;
-    UITabBarItem *hit = [self leftItemAt:[recognizer locationInView:_leftTabBar]];
-    if (!hit) return NO;
-    NSUInteger srcIdx = (NSUInteger)hit.tag;
-    return srcIdx < _sources.count && isHome(_sources[srcIdx], self.stockBar);
+    if (recognizer == _homeHold) {
+        if (_scrollCollapsed || !_leftSourceIndices.count) return NO;
+        NSUInteger slot = [self leftSlotForPointInGlass:[recognizer locationInView:_leftGlass]];
+        NSUInteger srcIdx = _leftSourceIndices[slot].unsignedIntegerValue;
+        return srcIdx < _sources.count && isHome(_sources[srcIdx], self.stockBar);
+    }
+    if (recognizer == _leftPan) {
+        if (_scrollCollapsed || _leftSourceIndices.count < 2) return NO;
+        CGPoint v = [_leftPan velocityInView:_leftGlass];
+        return fabs(v.x) > fabs(v.y) * 0.9 && fabs(v.x) > 10.0;
+    }
+    return YES;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    if (recognizer == _leftPan || other == _leftPan) return NO;
     return YES;
 }
 
@@ -785,17 +744,53 @@ static void applyClearIconShadow(UIView *view) {
     }
 }
 
-- (void)compactLeftTapped {
-    SGPlayFeedback(SGFeedbackTab);
-    [self setScrollCollapsed:NO animated:YES];
+- (void)leftPillTapped:(UITapGestureRecognizer *)tap {
+    if (_scrollCollapsed) {
+        SGPlayFeedback(SGFeedbackTab);
+        [self setScrollCollapsed:NO animated:YES];
+        return;
+    }
+    NSUInteger slot = [self leftSlotForPointInGlass:[tap locationInView:_leftGlass]];
+    [self selectLeftSlot:slot];
+}
+
+- (void)leftPillPanned:(UIPanGestureRecognizer *)pan {
+    if (_scrollCollapsed || _leftSourceIndices.count < 2) return;
+    CGPoint pt = [pan locationInView:_leftGlass];
+    NSUInteger slot = [self leftSlotForPointInGlass:pt];
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        if (!_scrubbing || _scrubSlot != (NSInteger)slot) {
+            if (_scrubbing) SGPlayFeedback(SGFeedbackTab);
+            _scrubbing = YES;
+            _scrubSlot = (NSInteger)slot;
+            NSUInteger srcIdx = _leftSourceIndices[slot].unsignedIntegerValue;
+            _selectedSourceIndex = srcIdx;
+            [self refreshCircleIcons];
+            [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                [self applyGeometryForCollapsed:NO];
+                self->_activePill.transform = CGAffineTransformMakeScale(1.04, 1.04);
+            } completion:nil];
+        }
+        return;
+    }
+    BOOL commit = (pan.state == UIGestureRecognizerStateEnded);
+    NSUInteger finalSlot = _scrubSlot >= 0 ? (NSUInteger)_scrubSlot : slot;
+    _scrubbing = NO;
+    _scrubSlot = -1;
+    [UIView animateWithDuration:0.26 delay:0 usingSpringWithDamping:0.80 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self->_activePill.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    if (commit && finalSlot < _leftSourceIndices.count) {
+        [self selectLeftSlot:finalSlot];
+    }
 }
 
 - (void)rightCircleTapped {
     if (_rightSourceIndex == NSNotFound || _rightSourceIndex >= _sources.count) return;
     SGPlayFeedback(SGFeedbackTab);
     _selectedSourceIndex = _rightSourceIndex;
-    _leftTabBar.selectedItem = nil;
     [self refreshCircleIcons];
+    [self animateActivePillToCurrentState];
     forwardTap(_sources[_rightSourceIndex]);
     if (_scrollCollapsed) [self setScrollCollapsed:NO animated:YES];
     UIView *stockBar = self.stockBar;
@@ -811,34 +806,8 @@ static void applyClearIconShadow(UIView *view) {
 }
 
 - (void)updateBottomBackdropForCollapsed:(__unused BOOL)collapsed {
-    // Clear Liquid Glass (UIGlassEffectStyleClear) refracts the underlying artwork directly;
-    // avoid stacking a second Gaussian backdrop blur or dark scrim underneath the floating pills.
-}
-
-static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
-    SGForEachView(tabBar, ^(UIView *v) {
-        if ([NSStringFromClass(v.class) hasSuffix:@"PlatterView"]) {
-            if (v.hidden) v.hidden = NO;
-            if (v.alpha < 1.0) v.alpha = 1.0;
-        }
-    });
-}
-
-- (CGRect)expandedLeftPillRect {
-    CGRect platter = [self resolvedPlatterRect];
-    CGFloat w = self.bounds.size.width;
-    CGFloat expSide = platter.size.height;
-    CGFloat expY = platter.origin.y;
-    CGFloat expMargin = (platter.origin.x >= 10.0 && platter.origin.x <= 34.0) ? round(platter.origin.x) : kAppleFallbackMargin;
-    CGFloat pillW = platter.size.width;
-    if (pillW < 100.0 || pillW > w - 80.0) {
-        NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
-        CGFloat targetBarW = (leftCount <= 2)
-            ? MIN(w - 96.0, MAX(224.0, round(w * 0.59)))
-            : MIN(w - 92.0, leftCount * 82.0 + 72.0);
-        pillW = MAX(140.0, targetBarW - expMargin * 2.0);
-    }
-    return CGRectMake(expMargin, expY, pillW, expSide);
+    // Clear Liquid Glass (UIGlassEffectStyleClear) refracts underlying content directly;
+    // zero stacked backdrop blur or dark scrim underneath the floating pills.
 }
 
 - (void)applyGeometryForCollapsed:(BOOL)collapsed {
@@ -846,83 +815,51 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     CGFloat h = self.bounds.size.height;
     if (w < 120 || h < 40) return;
 
-    [self updateBottomBackdropForCollapsed:collapsed];
-
-    // 1) Left real iOS 26 UITabBar sized to match Apple Music's compact Home+Search capsule proportions.
-    NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
-    CGFloat targetBarW = (leftCount <= 2)
-        ? MIN(w - 96.0, MAX(224.0, round(w * 0.59)))
-        : MIN(w - 92.0, leftCount * 82.0 + 72.0);
-    CGRect leftBarBounds = CGRectMake(0, 0, targetBarW, h);
-    BOOL leftBoundsChanged = !CGRectEqualToRect(_leftTabBar.bounds, leftBarBounds);
-    if (leftBoundsChanged) {
-        _leftTabBar.bounds = leftBarBounds;
-    }
-
     CGRect expandedPill = [self expandedLeftPillRect];
     CGFloat expSide = expandedPill.size.height;
     CGFloat expY = expandedPill.origin.y;
     CGFloat expMargin = expandedPill.origin.x;
     CGFloat cmpY = round(expY + (expSide - kAppleCompactH) / 2.0);
 
-    CGPoint leftBarCenter = CGPointMake(targetBarW / 2.0, h / 2.0);
-    if (!CGPointEqualToPoint(_leftTabBar.center, leftBarCenter)) {
-        _leftTabBar.center = leftBarCenter;
-    }
-
-    BOOL animating = [self isMorphAnimating];
-    if (!collapsed && !animating && leftBoundsChanged) {
-        [_leftTabBar setNeedsLayout];
-        [_leftTabBar layoutIfNeeded];
-    }
-    if (!collapsed) upgradeTabBarPlatterToClearGlass(_leftTabBar);
-
-    // 2) Single persistent morphing left Liquid Glass capsule (_compactLeftCircle / _compactLeftGlass).
-    // Animates smoothly between expandedPill (~240x62) and compactFrame (48x48); _compactLeftGlass
-    // resizes solely via autoresizingMask so UIGlassEffect + capsuleConfiguration never flicker or snap.
-    if (!CGAffineTransformIsIdentity(_compactLeftCircle.transform)) _compactLeftCircle.transform = CGAffineTransformIdentity;
+    // 1) Single persistent left Clear Liquid Glass capsule (_leftCircle / _leftGlass).
+    // Stays alpha = 1.0 & hidden = NO forever; _leftGlass resizes cleanly via autoresizingMask.
+    if (!CGAffineTransformIsIdentity(_leftCircle.transform)) _leftCircle.transform = CGAffineTransformIdentity;
     CGRect leftTargetFrame = collapsed
         ? CGRectMake(kAppleCompactMargin, cmpY, kAppleCompactH, kAppleCompactH)
         : expandedPill;
-    if (!CGRectEqualToRect(_compactLeftCircle.frame, leftTargetFrame)) {
-        _compactLeftCircle.frame = leftTargetFrame;
+    if (!CGRectEqualToRect(_leftCircle.frame, leftTargetFrame)) {
+        _leftCircle.frame = leftTargetFrame;
     }
 
-    // Synchronized active-tab highlight capsule + icon crossfade inside _compactLeftGlass.contentView:
-    // Active-tab dark/translucent selection pill and expanded tab glyphs animate from frame 0 so the
-    // expanded pill never flashes bare icons without the active highlight circle.
+    // Active-tab highlight capsule + icons inside _leftGlass.contentView.
     CGPoint compactCenter = CGPointMake(kAppleCompactH / 2.0, kAppleCompactH / 2.0);
-    CGFloat focalRatio = 0.25;
+    NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
+    NSUInteger focalSlot = 0;
     BOOL hasActiveLeftTab = NO;
-    if (_leftSourceIndices.count > 0) {
-        NSUInteger focalSlot = 0;
-        for (NSUInteger i = 0; i < _leftSourceIndices.count; i++) {
-            if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) {
-                focalSlot = i;
-                hasActiveLeftTab = YES;
-                break;
-            }
+    for (NSUInteger i = 0; i < _leftSourceIndices.count; i++) {
+        if (_leftSourceIndices[i].unsignedIntegerValue == _selectedSourceIndex) {
+            focalSlot = i;
+            hasActiveLeftTab = YES;
+            break;
         }
-        focalRatio = (focalSlot < _cachedExpandedSlotRatios.count)
-            ? _cachedExpandedSlotRatios[focalSlot].doubleValue
-            : (((CGFloat)focalSlot + 0.5) / (CGFloat)_leftSourceIndices.count);
     }
+    CGFloat focalRatio = ((CGFloat)focalSlot + 0.5) / (CGFloat)leftCount;
 
-    NSUInteger activeSlotCount = MAX((NSUInteger)1, _leftSourceIndices.count);
-    CGFloat pillH = MAX(40.0, expandedPill.size.height - 8.0);
-    CGFloat pillW = MAX(pillH, MIN(98.0, round(expandedPill.size.width / (CGFloat)activeSlotCount) - 6.0));
+    CGFloat pillH = MAX(42.0, expandedPill.size.height - 10.0);
+    CGFloat slotW = expandedPill.size.width / (CGFloat)leftCount;
+    CGFloat pillW = MAX(pillH, MIN(slotW - 10.0, 96.0));
     CGRect activePillBounds = collapsed
         ? CGRectMake(0, 0, kAppleCompactH - 8.0, kAppleCompactH - 8.0)
         : CGRectMake(0, 0, pillW, pillH);
     CGPoint activePillCenter = collapsed
         ? compactCenter
         : CGPointMake(round(expandedPill.size.width * focalRatio), expandedPill.size.height / 2.0);
-    _morphActivePill.bounds = activePillBounds;
-    _morphActivePill.center = activePillCenter;
-    _morphActivePill.layer.cornerRadius = activePillBounds.size.height / 2.0;
-    _morphActivePill.alpha = (collapsed || !hasActiveLeftTab) ? 0.0 : 1.0;
+    _activePill.bounds = activePillBounds;
+    _activePill.center = activePillCenter;
+    _activePill.layer.cornerRadius = activePillBounds.size.height / 2.0;
+    _activePill.alpha = (collapsed || !hasActiveLeftTab) ? 0.0 : 1.0;
 
-    // Constant 24x24 icon bounds across compact/expanded so glyphs never reshape or blur during morph.
+    // Constant 24x24 icon bounds across compact/expanded so glyphs never reshape or blur mid-spring.
     static const CGFloat kTabIconSide = 24.0;
     CGRect fixedIconBounds = CGRectMake(0, 0, kTabIconSide, kTabIconSide);
     if (!CGRectEqualToRect(_compactLeftIcon.bounds, fixedIconBounds)) _compactLeftIcon.bounds = fixedIconBounds;
@@ -933,12 +870,10 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     _compactLeftIcon.alpha = collapsed ? 1.0 : 0.0;
     if (!CGAffineTransformIsIdentity(_compactLeftIcon.transform)) _compactLeftIcon.transform = CGAffineTransformIdentity;
 
-    NSUInteger morphCount = _morphExpandedIcons.count;
-    for (NSUInteger i = 0; i < morphCount; i++) {
-        UIImageView *iv = _morphExpandedIcons[i];
-        CGFloat ratio = (i < _cachedExpandedSlotRatios.count)
-            ? _cachedExpandedSlotRatios[i].doubleValue
-            : (((CGFloat)i + 0.5) / (CGFloat)MAX((NSUInteger)1, morphCount));
+    NSUInteger iconCount = _expandedIcons.count;
+    for (NSUInteger i = 0; i < iconCount; i++) {
+        UIImageView *iv = _expandedIcons[i];
+        CGFloat ratio = ((CGFloat)i + 0.5) / (CGFloat)MAX((NSUInteger)1, iconCount);
         if (!CGRectEqualToRect(iv.bounds, fixedIconBounds)) iv.bounds = fixedIconBounds;
         CGPoint ic = collapsed
             ? compactCenter
@@ -948,8 +883,7 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         if (!CGAffineTransformIsIdentity(iv.transform)) iv.transform = CGAffineTransformIdentity;
     }
 
-    // 3) Detached right interactive native iOS 26 Liquid Glass circle (Your Library).
-    // _rightGlass resizes solely via autoresizingMask (zero conflicting manual frame writes mid-animation).
+    // 2) Single persistent right interactive Clear Liquid Glass circle (Your Library, ALWAYS alpha = 1.0).
     CGFloat rightSide = collapsed ? kAppleCompactH : expSide;
     CGFloat rightMargin = collapsed ? kAppleCompactMargin : expMargin;
     CGFloat rightY = collapsed ? cmpY : expY;
@@ -962,52 +896,15 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     if (!CGAffineTransformIsIdentity(_rightIcon.transform)) _rightIcon.transform = CGAffineTransformIdentity;
 }
 
-- (void)applyRestingVisibilityForCollapsed:(BOOL)collapsed {
-    if (collapsed) {
-        _leftTabBar.hidden = YES;
-        _leftTabBar.alpha = 0.0;
-        _leftTabBar.userInteractionEnabled = NO;
-
-        _compactLeftCircle.hidden = NO;
-        _compactLeftCircle.alpha = 1.0;
-        _compactLeftCircle.userInteractionEnabled = YES;
-    } else {
-        _compactLeftCircle.hidden = YES;
-        _compactLeftCircle.alpha = 0.0;
-        _compactLeftCircle.userInteractionEnabled = NO;
-
-        BOOL wasHidden = _leftTabBar.hidden;
-        _leftTabBar.hidden = NO;
-        if (!CGAffineTransformIsIdentity(_leftTabBar.transform)) _leftTabBar.transform = CGAffineTransformIdentity;
-        _leftTabBar.alpha = 1.0;
-        _leftTabBar.userInteractionEnabled = YES;
-        if (wasHidden) {
-            [_leftTabBar setNeedsLayout];
-            [_leftTabBar layoutIfNeeded];
-        }
-        restoreTabBarPlatterVisibility(_leftTabBar);
-        upgradeTabBarPlatterToClearGlass(_leftTabBar);
-        [self captureExpandedSlotRatios];
-    }
-}
-
-- (void)applyLayoutForCollapsed:(BOOL)collapsed {
-    [self applyGeometryForCollapsed:collapsed];
-    if (![self isMorphAnimating]) {
-        [self applyRestingVisibilityForCollapsed:collapsed];
-    }
-}
-
 - (void)layoutSubviews {
     [super layoutSubviews];
     if ([self isMorphAnimating]) return;
-    [self applyLayoutForCollapsed:_scrollCollapsed];
+    [self applyGeometryForCollapsed:_scrollCollapsed];
 }
 
-// Snappy native Apple Music spring (0.36s, damping 0.90), fully interruptible on scroll reversal,
-// driving one persistent left Liquid Glass capsule (_compactLeftCircle) with synchronized icon
-// crossfades inside its contentView so expanded icons glide into place during the morph (zero late
-// pop, zero double-glass overlap, zero mask resizing, zero blur flicker).
+// Interruptible Apple Music spring (0.36s, damping 0.90) operating strictly on frame/bounds of the
+// ONE persistent left Clear Liquid Glass capsule and ONE persistent right glass circle (always alpha = 1.0).
+// Zero view swaps, zero effect reassignments, and zero capsule/glass pops in completion:.
 - (void)setScrollCollapsed:(BOOL)collapsed animated:(BOOL)animated {
     if (!SGRUsesAppleMusicBars()) collapsed = NO;
 
@@ -1019,7 +916,7 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         _scrollCollapsed = collapsed;
         _animTargetContracted = collapsed;
         _inMorphAnim = NO;
-        [self applyLayoutForCollapsed:collapsed];
+        [self applyGeometryForCollapsed:collapsed];
         SGRNowPlayingBarFinishCoordinatedState(collapsed);
         return;
     }
@@ -1028,8 +925,6 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         if (_animTargetContracted == collapsed) return;
         _animTargetContracted = collapsed;
         _scrollCollapsed = collapsed;
-        // _compactLeftCircle is already the sole animating left view in both directions — reverse
-        // cleanly in-place with zero .hidden swaps or glass flashes.
         [_morphAnim pauseAnimation];
         _morphAnim.reversed = !_morphAnim.reversed;
         UISpringTimingParameters *revTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
@@ -1038,27 +933,15 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
     }
 
     if (_scrollCollapsed == collapsed) return;
-    if (!collapsed) [self refreshCircleIcons];
-    else [self captureExpandedSlotRatios];
+    [self refreshCircleIcons];
 
     BOOL fromCollapsed = _scrollCollapsed;
     _scrollCollapsed = collapsed;
     _animTargetContracted = collapsed;
 
-    // Synchronously size _bottomBlur and lay out _compactLeftCircle / _morphActivePill BEFORE
-    // marking _inMorphAnim = YES so frame 0 already matches settled glass blur & active-tab geometry.
     [UIView performWithoutAnimation:^{
-        [self updateBottomBackdropForCollapsed:fromCollapsed];
         self->_inMorphAnim = YES;
         [self applyGeometryForCollapsed:fromCollapsed];
-        self->_leftTabBar.hidden = YES;
-        self->_leftTabBar.alpha = 0.0;
-        self->_leftTabBar.userInteractionEnabled = NO;
-        self->_compactLeftCircle.hidden = NO;
-        self->_compactLeftCircle.alpha = 1.0;
-        self->_compactLeftCircle.userInteractionEnabled = YES;
-        [self->_compactLeftCircle layoutIfNeeded];
-        [self->_compactLeftGlass layoutIfNeeded];
         [self layoutIfNeeded];
     }];
 
@@ -1078,8 +961,6 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         strong->_morphAnim = nil;
         strong->_inMorphAnim = NO;
         strong->_scrollCollapsed = finalState;
-        [strong applyGeometryForCollapsed:finalState];
-        [strong applyRestingVisibilityForCollapsed:finalState];
         SGRNowPlayingBarFinishCoordinatedState(finalState);
     }];
     _morphAnim = anim;
@@ -1324,7 +1205,9 @@ static void syncBar(UIView *stockBar) {
     if (host.superview != stockBar) [stockBar addSubview:host];
     else if (stockBar.subviews.lastObject != host) [stockBar bringSubviewToFront:host];
     logBarOnce(bar);
-    makeRoom(containerOf(stockBar));
+    UIViewController *container = containerOf(stockBar);
+    suppressTabBarContainerCurtains(container);
+    makeRoom(container);
 }
 
 #pragma mark - hooks
@@ -1395,6 +1278,10 @@ static void itemDidLayOut(UIView *item) {
 
 // A tab changed from elsewhere (a link, the side drawer) repaints the labels without a layout pass.
 %hook _TtC23NavigationUI_TabBarImpl19TabBarContainerImpl
+- (void)viewDidLayoutSubviews {
+    %orig;
+    suppressTabBarContainerCurtains((UIViewController *)self);
+}
 - (void)setSelectedViewController:(UIViewController *)controller {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1406,8 +1293,62 @@ static void itemDidLayOut(UIView *item) {
 // so the room follows in that same pass, and inside the message bar's animation.
 - (void)viewSafeAreaInsetsDidChange {
     %orig;
+    suppressTabBarContainerCurtains((UIViewController *)self);
     makeRoom((UIViewController *)self);
 }
+%end
+
+// Permanently suppress Spotify's bottom TabBarGradientView & TabBarBlurView curtains so content
+// scrolling behind the Clear Liquid Glass Tab Bar & Mini Player stays vivid instead of fading to #000000.
+%group SGRTabBarGradientCurtainHook
+%hook _TtC23NavigationUI_TabBarImpl18TabBarGradientView
+- (void)didMoveToWindow {
+    %orig;
+    suppressTabBarCurtainView((UIView *)self);
+}
+- (void)layoutSubviews {
+    %orig;
+    suppressTabBarCurtainView((UIView *)self);
+}
+- (void)setHidden:(BOOL)hidden {
+    (void)hidden;
+    %orig(YES);
+}
+- (void)setAlpha:(CGFloat)alpha {
+    (void)alpha;
+    %orig(0.0);
+}
+%end
+%end
+
+%group SGRTabBarBlurCurtainHook
+%hook _TtC23NavigationUI_TabBarImpl14TabBarBlurView
+- (void)didMoveToWindow {
+    %orig;
+    suppressTabBarCurtainView((UIView *)self);
+}
+- (void)layoutSubviews {
+    %orig;
+    suppressTabBarCurtainView((UIView *)self);
+}
+- (void)setHidden:(BOOL)hidden {
+    (void)hidden;
+    %orig(YES);
+}
+- (void)setAlpha:(CGFloat)alpha {
+    (void)alpha;
+    %orig(0.0);
+}
+%end
+%end
+
+%group SGRNativeTabBarCurtainHook
+%hook _TtC23NavigationUI_TabBarImpl21NativeTabBarContainer
+- (void)viewDidLayoutSubviews {
+    %orig;
+    suppressTabBarContainerCurtains((UIViewController *)self);
+}
+%end
 %end
 
 // Responsive iOS 26 minimize-on-scroll: always expands near top, ignores bottom rubber-band rebound
@@ -1505,6 +1446,15 @@ static CFTimeInterval sg_lastTabBarFlipTime;
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    if (objc_getClass("_TtC23NavigationUI_TabBarImpl18TabBarGradientView")) {
+        %init(SGRTabBarGradientCurtainHook);
+    }
+    if (objc_getClass("_TtC23NavigationUI_TabBarImpl14TabBarBlurView")) {
+        %init(SGRTabBarBlurCurtainHook);
+    }
+    if (objc_getClass("_TtC23NavigationUI_TabBarImpl21NativeTabBarContainer")) {
+        %init(SGRNativeTabBarCurtainHook);
+    }
     SGRequireClasses(@[
         @"_TtC23NavigationUI_TabBarImpl10TabBarView",
         @"_TtC23NavigationUI_TabBarImpl21TabBarItemElementView",

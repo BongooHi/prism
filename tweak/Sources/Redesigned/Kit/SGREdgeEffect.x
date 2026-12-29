@@ -14,13 +14,15 @@ static void soften(UIScrollView *scrollView) {
         UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
         UIScrollEdgeEffect *bottom = scrollView.bottomEdgeEffect;
         id applied = objc_getAssociatedObject(scrollView, &setKey);
-        if (applied && top.style == applied && bottom.style == applied) return;
-        if ((top.style == soft || [top.style isEqual:soft]) && (bottom.style == soft || [bottom.style isEqual:soft])) {
-            objc_setAssociatedObject(scrollView, &setKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
+        if (applied && top.style == applied && bottom.hidden) return;
+        if (top.style != soft && ![top.style isEqual:soft]) {
+            top.style = soft;
         }
-        top.style = soft;
-        bottom.style = soft;
+        // Keep bottomEdgeEffect hidden so scrolling rows and artwork pass cleanly behind
+        // Clear Liquid Glass floating Tab Bar & Mini Player pills instead of fading to #000000.
+        if (!bottom.hidden) {
+            bottom.hidden = YES;
+        }
         objc_setAssociatedObject(scrollView, &setKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         static dispatch_once_t once;
         dispatch_once(&once, ^{ SGLog(@"soft edges: first scroll view %@", NSStringFromClass(scrollView.class)); });
