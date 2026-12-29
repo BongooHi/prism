@@ -330,43 +330,38 @@ static UIView *findPlatterIn(UIView *view) {
     return found;
 }
 
-@interface SGRProgressiveBlurView : UIView
-@end
+static char kClearPlatterKey;
 
-@implementation SGRProgressiveBlurView
-+ (Class)layerClass {
-    Class cls = NSClassFromString(@"CABackdropLayer");
-    return cls ?: CALayer.class;
+// Upgrades UITabBar's internal iOS 26 glass platter from regular (dark-tinted) to UIGlassEffectStyleClear
+// without disturbing active drag-loupe effects or resetting already-upgraded panes.
+static void upgradeTabBarPlatterToClearGlass(UITabBar *tabBar) {
+    if (!tabBar) return;
+    SGForEachView(tabBar, ^(UIView *v) {
+        if ([v isKindOfClass:UIVisualEffectView.class]) {
+            UIVisualEffectView *vev = (UIVisualEffectView *)v;
+            NSString *effCls = vev.effect ? NSStringFromClass(vev.effect.class) : @"";
+            if ([effCls containsString:@"Glass"] && !objc_getAssociatedObject(vev, &kClearPlatterKey)) {
+                vev.effect = SGInteractiveClearGlassEffect();
+                vev.backgroundColor = UIColor.clearColor;
+                vev.contentView.backgroundColor = UIColor.clearColor;
+                objc_setAssociatedObject(vev, &kClearPlatterKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        } else if ([NSStringFromClass(v.class) hasSuffix:@"PlatterView"]) {
+            if (v.backgroundColor && ![v.backgroundColor isEqual:UIColor.clearColor]) {
+                v.backgroundColor = UIColor.clearColor;
+            }
+        }
+    });
 }
-@end
 
-static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
-    CALayer *layer = blurView.layer;
-    layer.backgroundColor = UIColor.clearColor.CGColor;
-    Class filterCls = NSClassFromString(@"CAFilter");
-    Class backdropCls = NSClassFromString(@"CABackdropLayer");
-    SEL filterSel = NSSelectorFromString(@"filterWithType:");
-    if (backdropCls && [layer isKindOfClass:backdropCls] && [filterCls respondsToSelector:filterSel]) {
-        id blur = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, filterSel, @"gaussianBlur");
-        if (blur) {
-            [blur setValue:@20.0 forKey:@"inputRadius"];
-            [blur setValue:@YES forKey:@"inputNormalizeEdges"];
-            layer.filters = @[blur];
-        }
-        SEL scaleSel = NSSelectorFromString(@"setScale:");
-        if ([layer respondsToSelector:scaleSel]) {
-            ((void (*)(id, SEL, CGFloat))objc_msgSend)(layer, scaleSel, 0.25);
-        }
-    }
+static void applyClearIconShadow(UIView *view) {
+    view.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45].CGColor;
+    view.layer.shadowOpacity = 1.0f;
+    view.layer.shadowRadius = 2.5;
+    view.layer.shadowOffset = CGSizeMake(0.0, 0.5);
 }
 
 @implementation SGRAppleTabBar {
-    // Clear, color-neutral progressive Gaussian blur beneath the floating Liquid Glass controls
-    // (CABackdropLayer masked from 0% top to 100% bottom; zero milky white tint, zero black scrim).
-    SGRProgressiveBlurView *_bottomBlur;
-    CAGradientLayer *_bottomBlurMask;
-    CGFloat _restingBackdropTop;
-
     // Real iOS 26 UITabBar for the left pill (Home + Search) — natively renders Apple's interactive
     // expanding chromatic-dispersion Liquid Glass refracting loupe on press-and-drag.
     UITabBar *_leftTabBar;
@@ -409,37 +404,16 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     _rightSourceIndex = NSNotFound;
     _selectedSourceIndex = 0;
     _cachedPlatterRect = CGRectNull;
-    _restingBackdropTop = -36.0;
 
-    CGFloat initW = MAX(320.0, frame.size.width);
     CGFloat initH = MAX(83.0, frame.size.height);
-    CGRect initBackdropFrame = CGRectMake(0, -36.0, initW, initH + 36.0);
 
-    // 1) Clear color-neutral progressive Gaussian blur beneath the bars (no milky tint, no black overlay).
-    _bottomBlur = [[SGRProgressiveBlurView alloc] initWithFrame:initBackdropFrame];
-    _bottomBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _bottomBlur.userInteractionEnabled = NO;
-    _bottomBlur.layer.zPosition = -10;
-    configureProgressiveBlurView(_bottomBlur);
-    _bottomBlurMask = [CAGradientLayer layer];
-    _bottomBlurMask.frame = _bottomBlur.bounds;
-    _bottomBlurMask.colors = @[
-        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.18].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.58].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.90].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
-    ];
-    _bottomBlurMask.locations = @[@0.0, @0.25, @0.55, @0.80, @1.0];
-    _bottomBlur.layer.mask = _bottomBlurMask;
-    [self addSubview:_bottomBlur];
-
-    // 2) Real Apple iOS 26 UITabBar for the left capsule (Home + Search, icon-only).
+    // 1) Real Apple iOS 26 UITabBar for the left capsule (Home + Search, icon-only), upgraded to Clear Liquid Glass.
     _leftTabBar = [[UITabBar alloc] initWithFrame:CGRectMake(0, 0, 240.0, initH)];
     _leftTabBar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _leftTabBar.delegate = self;
     _leftTabBar.tintColor = SGRAccent();
     _leftTabBar.unselectedItemTintColor = UIColor.whiteColor;
+    _leftTabBar.backgroundColor = UIColor.clearColor;
     _leftTabBar.clipsToBounds = NO;
     UITabBarAppearance *tabApp = [[UITabBarAppearance alloc] init];
     [tabApp configureWithTransparentBackground];
@@ -454,20 +428,22 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     [_leftTabBar addGestureRecognizer:_homeHold];
     [self addSubview:_leftTabBar];
 
-    // 3) Compact left interactive native iOS 26 Liquid Glass circle (shown only when contracted;
-    // kept hidden while expanded so two live UIGlassEffect views never stack or refract each other).
+    // 2) Compact left interactive Clear Liquid Glass circle (UIGlassEffectStyleClear, untinted).
     CGRect initCompactBounds = CGRectMake(0, 0, kAppleCompactH, kAppleCompactH);
     _compactLeftCircle = [[UIView alloc] initWithFrame:initCompactBounds];
+    _compactLeftCircle.backgroundColor = UIColor.clearColor;
     _compactLeftCircle.clipsToBounds = NO;
     _compactLeftCircle.hidden = YES;
     _compactLeftCircle.alpha = 1.0;
     _compactLeftCircle.userInteractionEnabled = NO;
     [self addSubview:_compactLeftCircle];
 
-    _compactLeftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _compactLeftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
     _compactLeftGlass.frame = initCompactBounds;
     _compactLeftGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _compactLeftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _compactLeftGlass.backgroundColor = UIColor.clearColor;
+    _compactLeftGlass.contentView.backgroundColor = UIColor.clearColor;
     _compactLeftGlass.alpha = 1.0;
     _compactLeftGlass.contentView.clipsToBounds = YES;
     _compactLeftGlass.userInteractionEnabled = YES;
@@ -476,7 +452,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
 
     _morphActivePill = [UIView new];
     _morphActivePill.userInteractionEnabled = NO;
-    _morphActivePill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+    _morphActivePill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
     _morphActivePill.layer.cornerCurve = kCACornerCurveContinuous;
     _morphActivePill.alpha = 0.0;
     [_compactLeftGlass.contentView addSubview:_morphActivePill];
@@ -484,6 +460,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     _compactLeftIcon = [UIImageView new];
     _compactLeftIcon.contentMode = UIViewContentModeScaleAspectFit;
     _compactLeftIcon.userInteractionEnabled = NO;
+    applyClearIconShadow(_compactLeftIcon);
     [_compactLeftGlass.contentView addSubview:_compactLeftIcon];
 
     UITapGestureRecognizer *compactLeftTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(compactLeftTapped)];
@@ -491,16 +468,19 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     compactLeftTap.delegate = self;
     [_compactLeftGlass addGestureRecognizer:compactLeftTap];
 
-    // 4) Detached right interactive native iOS 26 Liquid Glass circle (Your Library).
+    // 3) Detached right interactive Clear Liquid Glass circle (Your Library).
     CGRect initRightBounds = CGRectMake(0, 0, kAppleFallbackSide, kAppleFallbackSide);
     _rightCircle = [[UIView alloc] initWithFrame:initRightBounds];
+    _rightCircle.backgroundColor = UIColor.clearColor;
     _rightCircle.clipsToBounds = NO;
     [self addSubview:_rightCircle];
 
-    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
     _rightGlass.frame = initRightBounds;
     _rightGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _rightGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _rightGlass.backgroundColor = UIColor.clearColor;
+    _rightGlass.contentView.backgroundColor = UIColor.clearColor;
     _rightGlass.alpha = 1.0;
     _rightGlass.contentView.clipsToBounds = YES;
     _rightGlass.userInteractionEnabled = YES;
@@ -510,6 +490,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     _rightIcon = [UIImageView new];
     _rightIcon.contentMode = UIViewContentModeScaleAspectFit;
     _rightIcon.userInteractionEnabled = NO;
+    applyClearIconShadow(_rightIcon);
     [_rightGlass.contentView addSubview:_rightIcon];
 
     UITapGestureRecognizer *rightTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(rightCircleTapped)];
@@ -563,7 +544,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
         }
     }
     UIView *hit = [super hitTest:point withEvent:event];
-    if (!hit || hit == self || hit == _bottomBlur) return nil;
+    if (!hit || hit == self) return nil;
     // Pass touches in the empty transparent area of _leftTabBar outside its glass platter through to the page.
     if (!_scrollCollapsed && hit == _leftTabBar) {
         CGRect platter = [self resolvedPlatterRect];
@@ -705,6 +686,7 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
         UIImageView *iv = [UIImageView new];
         iv.contentMode = UIViewContentModeScaleAspectFit;
         iv.userInteractionEnabled = NO;
+        applyClearIconShadow(iv);
         [_compactLeftGlass.contentView addSubview:iv];
         [_morphExpandedIcons addObject:iv];
     }
@@ -828,56 +810,9 @@ static void configureProgressiveBlurView(SGRProgressiveBlurView *blurView) {
     return _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
 }
 
-- (void)updateBottomBackdropForCollapsed:(BOOL)collapsed {
-    CGRect b = self.bounds;
-    if (b.size.width < 1 || b.size.height < 1) return;
-
-    // Keep _bottomBlur at ONE constant resting height so its CABackdropLayer bounds and
-    // _bottomBlurMask NEVER resize or flash mid-transition; collapse/expand glides via transform.
-    static const CGFloat kMinBackdropH = 168.0;
-    static const CGFloat kMiniFeatherTop = 52.0;
-
-    CGFloat minTop = floor(b.size.height - kMinBackdropH);
-    BOOL animating = [self isMorphAnimating];
-    if (!animating) {
-        CGRect miniRect = SGRNowPlayingCardFrameIn(self, NULL);
-        BOOL hasMini = !CGRectIsNull(miniRect) && miniRect.size.height > 10.0;
-        // Pre-reserve height for the stacked Mini Player (52pt + 6pt gap + 52pt feather above tab bar)
-        // even before expand starts so frame 0 already has full glass blur behind the song title.
-        CGFloat stackedMiniTop = hasMini ? floor(MIN(minTop, -58.0 - kMiniFeatherTop)) : minTop;
-        if (!collapsed && hasMini && miniRect.origin.y < 0.0) {
-            _restingBackdropTop = MIN(stackedMiniTop, floor(CGRectGetMinY(miniRect) - kMiniFeatherTop));
-        } else if (!hasMini) {
-            _restingBackdropTop = minTop;
-        } else {
-            _restingBackdropTop = MIN(_restingBackdropTop, stackedMiniTop);
-        }
-
-        CGFloat restTopY = MIN(minTop, _restingBackdropTop);
-        CGFloat restH = MAX(1.0, b.size.height - restTopY);
-        CGRect restBounds = CGRectMake(0, 0, b.size.width, restH);
-        CGPoint restCenter = CGPointMake(b.size.width / 2.0, restTopY + restH / 2.0);
-        if (!CGRectEqualToRect(_bottomBlur.bounds, restBounds)) _bottomBlur.bounds = restBounds;
-        if (!CGPointEqualToPoint(_bottomBlur.center, restCenter)) _bottomBlur.center = restCenter;
-
-        if (_bottomBlur.layer.mask != _bottomBlurMask) _bottomBlur.layer.mask = _bottomBlurMask;
-        if (!CGRectEqualToRect(_bottomBlurMask.frame, restBounds)) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            _bottomBlurMask.frame = restBounds;
-            [CATransaction commit];
-        }
-    }
-
-    _bottomBlur.hidden = NO;
-    _bottomBlur.alpha = 1.0;
-    CGFloat restTopY = MIN(minTop, _restingBackdropTop);
-    CGFloat collapsedTopY = floor(b.size.height - 132.0);
-    CGFloat shiftY = MAX(0.0, collapsedTopY - restTopY);
-    CGAffineTransform targetTx = collapsed ? CGAffineTransformMakeTranslation(0.0, shiftY) : CGAffineTransformIdentity;
-    if (!CGAffineTransformEqualToTransform(_bottomBlur.transform, targetTx)) {
-        _bottomBlur.transform = targetTx;
-    }
+- (void)updateBottomBackdropForCollapsed:(__unused BOOL)collapsed {
+    // Clear Liquid Glass (UIGlassEffectStyleClear) refracts the underlying artwork directly;
+    // avoid stacking a second Gaussian backdrop blur or dark scrim underneath the floating pills.
 }
 
 static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
@@ -940,6 +875,7 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
         [_leftTabBar setNeedsLayout];
         [_leftTabBar layoutIfNeeded];
     }
+    if (!collapsed) upgradeTabBarPlatterToClearGlass(_leftTabBar);
 
     // 2) Single persistent morphing left Liquid Glass capsule (_compactLeftCircle / _compactLeftGlass).
     // Animates smoothly between expandedPill (~240x62) and compactFrame (48x48); _compactLeftGlass
@@ -1050,6 +986,7 @@ static void restoreTabBarPlatterVisibility(UITabBar *tabBar) {
             [_leftTabBar layoutIfNeeded];
         }
         restoreTabBarPlatterVisibility(_leftTabBar);
+        upgradeTabBarPlatterToClearGlass(_leftTabBar);
         [self captureExpandedSlotRatios];
     }
 }
@@ -1364,6 +1301,7 @@ static void syncBar(UIView *stockBar) {
     BOOL appleStyle = SGRUsesAppleMusicBars();
     bar.hidden = appleStyle;
     bar.userInteractionEnabled = !appleStyle;
+    if (!appleStyle) upgradeTabBarPlatterToClearGlass(bar);
 
     SGRAppleTabBar *apple = objc_getAssociatedObject(stockBar, &kAppleTabKey);
     if (appleStyle) {

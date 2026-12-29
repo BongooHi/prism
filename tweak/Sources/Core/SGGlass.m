@@ -28,6 +28,38 @@ UIVisualEffect *SGInteractiveGlassEffect(void) {
     return effect;
 }
 
+// UIGlassEffectStyleClear = 1 on iOS 26+; explicitly clear tintColor so no dark veil muddies refraction.
+UIVisualEffect *SGClearGlassEffect(void) {
+    static Class glassClass;
+    static BOOL hasStyle;
+    static SEL setTintColor;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        glassClass = NSClassFromString(@"UIGlassEffect");
+        hasStyle = [glassClass respondsToSelector:@selector(effectWithStyle:)];
+        setTintColor = NSSelectorFromString(@"setTintColor:");
+    });
+    if (hasStyle) {
+        UIVisualEffect *effect = [glassClass effectWithStyle:1];
+        if (effect && [effect respondsToSelector:setTintColor]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(effect, setTintColor, nil);
+        }
+        if (effect) return effect;
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+}
+
+UIVisualEffect *SGInteractiveClearGlassEffect(void) {
+    static SEL setInteractive;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ setInteractive = NSSelectorFromString(@"setInteractive:"); });
+    UIVisualEffect *effect = SGClearGlassEffect();
+    if ([effect respondsToSelector:setInteractive]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, setInteractive, YES);
+    }
+    return effect;
+}
+
 static UIVisualEffectView *newPane(void) {
     UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
     glass.userInteractionEnabled = NO;

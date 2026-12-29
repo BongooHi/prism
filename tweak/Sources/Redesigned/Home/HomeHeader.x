@@ -1,39 +1,55 @@
 // Home redesign: the header the way the Music app has it. The filter pills (All, Music, Podcasts) go and
-// a large title takes their place at the leading edge; the avatar that opens the side drawer moves to the
-// trailing edge; the scrim Spotify lays behind the header goes too, the soft scroll edge (Kit/SGREdgeEffect.x)
-// being what keeps the title clear of the page scrolling under it, as on every other redesigned page.
+// a large title takes their place at the leading edge; a standalone circular Clear Liquid Glass avatar
+// button sits at the trailing edge (profile picture only, zero 3-line/hamburger icons) wired directly to
+// Spotify's native side drawer; the scrim Spotify lays behind the header goes too, the soft scroll edge
+// (Kit/SGREdgeEffect.x) keeping the title clear of the page scrolling under it.
 //
-// Tree (trees/clean/home/10.txt:3018-3051): FunkisViewController's view holds a 402x112 UIView around
-// Reprise_LiquidGlassKit LiquidGlass.GradientView (the scrim) and, at {0, 62}, an
-// ElementView<HomeHeaderElement> 402x50 holding HomeHeaderView > UIStackView {0, 8} 402x34 of two arranged
-// views: ListeningActivity_ElementsKit.AdaptiveFaceContainer {16, 0} 32x34 (the avatar,
-// id=Components.UI.SideDrawerButton) and LiquidGlass.LeadingFadeMaskView {48, 1} 354x32 around
-// Home_PillUIKit.PillScrollView.
-//
-// The avatar moves by the stack's layout direction rather than by a frame of ours. Right to left, the stack
-// lays its first view out at the trailing edge itself on every pass, whatever width the face container
-// takes when friends listening show beside the avatar; its leading margin, 16pt, is the one Spotify gives
-// the header in a right to left language. The pills stay in the stack with no alpha rather than hidden,
-// the way the redesign takes any view out of a stack Spotify arranges (Kit/SGRRestyle.h).
-//
-// The title is Spotify's own name for the tab, read off its tab bar item (id=TabBar.Item.Home, 10.txt:3100),
-// so it follows the app's language.
+// Spotify 9.2.4 binary classes proven:
+//   - _TtC19Home_FunkisPageImpl20FunkisViewController ($__lazy_storage_$_headerElement, $__lazy_storage_$_headerView)
+//   - _TtC19Home_FunkisPageImplP33_297EC57FD07AE9FCEAA7B66079FC278C19HomeHeaderElementUI (stackView, sideDrawerButton)
+//   - _TtC18Profile_CommonImpl35ProfileUserDataLoaderImplementation (-currentUserProfileUserData, -observeCurrentUserProfileUserDataWithCompletion:)
+//   - _TtC18Profile_CommonImpl29ProfileUserDataImplementation (-imageURL, -displayName)
+#import <objc/message.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/Haptics/Haptics.h"
+#import "Shared/Navigation/Links.h"
 #import "Home.h"
+
+@protocol SGRProfileUserDataLike <NSObject>
+@optional
+- (NSURL *)imageURL;
+- (NSString *)displayName;
+@end
 
 // Tries at finding the tab's name before settling for the English one: a miss walks the window.
 static const NSUInteger kTitleTries = 8;
+static const CGFloat kAvatarBlobSide = 40.0;
+static const CGFloat kAvatarPhotoSide = 32.0;
 
-static char kTitleKey, kTabKey;
+static char kTitleKey, kTabKey, kAvatarBtnKey;
 static NSString *sg_tabName;
 // The header's views, found once: the page lays out again as it appears, and the walk names classes.
 static __weak UIView *sg_header;
 static __weak UIStackView *sg_stack;
 static __weak UIView *sg_scrim;
 static __weak UICollectionView *sg_homeFeed;
+static __weak UIView *sg_stockDrawerTrigger;
+static __weak UIViewController *sg_funkisVC;
 
 static NSString *const kLegacyCachedDisplayNameKey = @"spotifyglass.redesign.cachedDisplayName";
+static NSString *const kCachedAvatarURLKey = @"spotifyglass.redesign.home.cachedAvatarURL";
+static NSString *const kAvatarCacheSpace = @"profile_avatar";
+static NSString *const kAvatarCacheKey = @"current";
+
+static UIImage *sg_cachedAvatarImage;
+static NSString *sg_cachedAvatarURL;
+static NSString *sg_liveProfileDisplayName;
+
+@class SGRHomeAvatarButton;
+static __weak SGRHomeAvatarButton *sg_liveAvatarButton;
+
+#pragma mark - greeting & profile display name
 
 static NSString *cleanDisplayName(NSString *raw) {
     if (![raw isKindOfClass:NSString.class]) return nil;
@@ -60,7 +76,9 @@ static NSString *resolveDisplayName(void) {
         NSString *trimmed = [custom stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (trimmed.length) return trimmed;
     }
-    // 2) Real Spotify user display name stored by Spotify's profile model in user defaults.
+    // 2) Live display name from Spotify's ProfileUserDataLoaderImplementation.
+    if (sg_liveProfileDisplayName.length) return sg_liveProfileDisplayName;
+    // 3) Real Spotify user display name stored by Spotify's profile model in user defaults.
     for (NSString *k in @[@"SPTCurrentUserDisplayName", @"com.spotify.user.displayName", @"current_user_display_name", @"user_display_name", @"display_name"]) {
         NSString *found = cleanDisplayName([ud stringForKey:k]);
         if (found.length) return found;
@@ -101,6 +119,343 @@ void SGRHomeRefreshGreeting(void) {
         title.accessibilityLabel = text;
     });
 }
+
+#pragma mark - standalone circular Clear Liquid Glass avatar button
+
+static void openSpotifySideDrawer(UIView *origin);
+
+@interface SGRHomeAvatarButton : UIView
+- (void)setAvatarImage:(UIImage *)image;
+@end
+
+@implementation SGRHomeAvatarButton {
+    UIVisualEffectView *_glass;
+    UIImageView *_photoView;
+    UIImageView *_placeholderIcon;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.backgroundColor = UIColor.clearColor;
+    self.clipsToBounds = NO;
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    self.accessibilityLabel = @"Profile and Settings";
+    self.accessibilityIdentifier = @"Prism.Home.ProfileAvatarButton";
+
+    _glass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
+    _glass.frame = self.bounds;
+    _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _glass.backgroundColor = UIColor.clearColor;
+    _glass.contentView.backgroundColor = UIColor.clearColor;
+    _glass.contentView.clipsToBounds = YES;
+    _glass.userInteractionEnabled = YES;
+    SGShapeGlass(_glass, kAvatarBlobSide / 2.0, YES);
+    [self addSubview:_glass];
+
+    _photoView = [UIImageView new];
+    _photoView.contentMode = UIViewContentModeScaleAspectFill;
+    _photoView.clipsToBounds = YES;
+    _photoView.backgroundColor = UIColor.clearColor;
+    _photoView.userInteractionEnabled = NO;
+    _photoView.layer.borderWidth = 0.5;
+    _photoView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+    _photoView.hidden = YES;
+    [_glass.contentView addSubview:_photoView];
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightSemibold];
+    _placeholderIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"person.fill" withConfiguration:cfg]];
+    _placeholderIcon.tintColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+    _placeholderIcon.contentMode = UIViewContentModeCenter;
+    _placeholderIcon.userInteractionEnabled = NO;
+    _placeholderIcon.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45].CGColor;
+    _placeholderIcon.layer.shadowOpacity = 1.0f;
+    _placeholderIcon.layer.shadowRadius = 2.0;
+    _placeholderIcon.layer.shadowOffset = CGSizeMake(0.0, 0.5);
+    [_glass.contentView addSubview:_placeholderIcon];
+
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleAvatarTap)];
+    tap.cancelsTouchesInView = NO;
+    [_glass addGestureRecognizer:tap];
+
+    if (sg_cachedAvatarImage) {
+        [self setAvatarImage:sg_cachedAvatarImage];
+    }
+    return self;
+}
+
+- (void)setAvatarImage:(UIImage *)image {
+    _photoView.image = image;
+    BOOL hasPhoto = (image != nil);
+    _photoView.hidden = !hasPhoto;
+    _placeholderIcon.hidden = hasPhoto;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    if (b.size.width < 10.0 || b.size.height < 10.0) return;
+    if (!CGRectEqualToRect(_glass.frame, b)) _glass.frame = b;
+    CGFloat photoSide = MIN(kAvatarPhotoSide, b.size.width - 8.0);
+    _photoView.bounds = CGRectMake(0, 0, photoSide, photoSide);
+    _photoView.center = CGPointMake(b.size.width / 2.0, b.size.height / 2.0);
+    _photoView.layer.cornerRadius = photoSide / 2.0;
+    _placeholderIcon.frame = b;
+}
+
+- (void)handleAvatarTap {
+    SGPlayFeedback(SGFeedbackTab);
+    if (!SGRReduceMotion() && !SGPowerIsThrottled()) {
+        __weak typeof(self) weakSelf = self;
+        [UIView animateWithDuration:0.10 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+            weakSelf.transform = CGAffineTransformMakeScale(0.91, 0.91);
+        } completion:^(__unused BOOL finished) {
+            [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.68 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                weakSelf.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        }];
+    }
+    openSpotifySideDrawer(self);
+}
+
+@end
+
+#pragma mark - live profile avatar loading & disk cache
+
+static NSURL *normalizedAvatarURL(id raw) {
+    NSString *str = nil;
+    if ([raw isKindOfClass:NSURL.class]) str = ((NSURL *)raw).absoluteString;
+    else if ([raw isKindOfClass:NSString.class]) str = (NSString *)raw;
+    if (!str.length) return nil;
+    if ([str hasPrefix:@"spotify:image:"]) {
+        NSString *hash = [str substringFromIndex:@"spotify:image:".length];
+        if (!hash.length) return nil;
+        str = [@"https://i.scdn.co/image/" stringByAppendingString:hash];
+    }
+    return [NSURL URLWithString:str];
+}
+
+static void applyResolvedAvatarImage(UIImage *img, BOOL persistToDisk) {
+    if (!img) return;
+    if (persistToDisk && img != sg_cachedAvatarImage) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSData *jpg = UIImageJPEGRepresentation(img, 0.85);
+            if (jpg.length) SGCacheWriteData(kAvatarCacheSpace, kAvatarCacheKey, jpg);
+        });
+    }
+    dispatch_block_t updateUI = ^{
+        sg_cachedAvatarImage = img;
+        [sg_liveAvatarButton setAvatarImage:img];
+    };
+    if (NSThread.isMainThread) updateUI();
+    else dispatch_async(dispatch_get_main_queue(), updateUI);
+}
+
+static void primeCachedAvatarOnLaunch(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *disk = SGCacheReadData(kAvatarCacheSpace, kAvatarCacheKey, 0);
+        if (disk.length) {
+            UIImage *decoded = [UIImage imageWithData:disk scale:UIScreen.mainScreen.scale];
+            if (decoded) sg_cachedAvatarImage = decoded;
+        }
+        NSString *savedURL = [NSUserDefaults.standardUserDefaults stringForKey:kCachedAvatarURLKey];
+        if (savedURL.length) {
+            sg_cachedAvatarURL = [savedURL copy];
+            if (!sg_cachedAvatarImage) {
+                NSURL *url = normalizedAvatarURL(savedURL);
+                if (url) {
+                    SGCacheFetchArtwork(url, ^(UIImage *img) {
+                        if (img) applyResolvedAvatarImage(img, YES);
+                    });
+                }
+            }
+        }
+    });
+}
+
+static void noteCurrentUserProfileData(id data) {
+    if (!data) return;
+    id<SGRProfileUserDataLike> profile = (id<SGRProfileUserDataLike>)data;
+    if ([profile respondsToSelector:@selector(displayName)]) {
+        NSString *name = cleanDisplayName([profile displayName]);
+        if (name.length && ![name isEqualToString:sg_liveProfileDisplayName]) {
+            sg_liveProfileDisplayName = [name copy];
+            SGRHomeRefreshGreeting();
+        }
+    }
+    if ([profile respondsToSelector:@selector(imageURL)]) {
+        NSURL *url = normalizedAvatarURL([profile imageURL]);
+        NSString *urlStr = url.absoluteString;
+        if (!urlStr.length) return;
+        if ([urlStr isEqualToString:sg_cachedAvatarURL] && sg_cachedAvatarImage) return;
+        sg_cachedAvatarURL = [urlStr copy];
+        [NSUserDefaults.standardUserDefaults setObject:urlStr forKey:kCachedAvatarURLKey];
+        SGCacheFetchArtwork(url, ^(UIImage *img) {
+            if (img) applyResolvedAvatarImage(img, YES);
+        });
+    }
+}
+
+static void harvestFallbackPhotoFromStockTrigger(UIView *trigger) {
+    if (!trigger || sg_cachedAvatarImage) return;
+    __block UIImage *found = nil;
+    SGForEachView(trigger, ^(UIView *v) {
+        if (found || ![v isKindOfClass:UIImageView.class]) return;
+        UIImage *img = ((UIImageView *)v).image;
+        if (!img || img.isSymbolImage) return;
+        if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) return;
+        if (img.size.width < 20.0 || img.size.height < 20.0) return;
+        // Skip rectangular icons/badges; real profile avatars are roughly square photos.
+        CGFloat ratio = img.size.width / MAX(1.0, img.size.height);
+        if (ratio < 0.7 || ratio > 1.4) return;
+        found = img;
+    });
+    if (found) applyResolvedAvatarImage(found, YES);
+}
+
+#pragma mark - opening Spotify's native Side Drawer
+
+static BOOL fireTapRecognizersIn(UIView *root) {
+    Ivar targetsIvar = class_getInstanceVariable(UIGestureRecognizer.class, "_targets");
+    if (!targetsIvar || !root) return NO;
+    __block BOOL fired = NO;
+    SGForEachView(root, ^(UIView *v) {
+        if (fired) return;
+        for (UIGestureRecognizer *recognizer in v.gestureRecognizers) {
+            if (![recognizer isKindOfClass:UITapGestureRecognizer.class] || !recognizer.enabled) continue;
+            for (id pair in object_getIvar(recognizer, targetsIvar)) {
+                Ivar targetIvar = class_getInstanceVariable([pair class], "_target");
+                Ivar actionIvar = class_getInstanceVariable([pair class], "_action");
+                if (!targetIvar || !actionIvar) continue;
+                id target = object_getIvar(pair, targetIvar);
+                SEL action = *(SEL *)((char *)(__bridge void *)pair + ivar_getOffset(actionIvar));
+                if (!target || !action || ![target respondsToSelector:action]) continue;
+                ((void (*)(id, SEL, id))objc_msgSend)(target, action, recognizer);
+                fired = YES;
+                return;
+            }
+        }
+    });
+    return fired;
+}
+
+static BOOL triggerNativeDrawerView(UIView *trigger) {
+    if (!trigger) return NO;
+    BOOL prevInteract = trigger.userInteractionEnabled;
+    trigger.userInteractionEnabled = YES;
+
+    SEL handleTapSel = NSSelectorFromString(@"handleTap");
+    if ([trigger respondsToSelector:handleTapSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(trigger, handleTapSel);
+        trigger.userInteractionEnabled = prevInteract;
+        SGLog(@"redesign home: opened side drawer via -handleTap on %@", NSStringFromClass(trigger.class));
+        return YES;
+    }
+
+    __block BOOL sent = NO;
+    SGForEachView(trigger, ^(UIView *v) {
+        if (sent) return;
+        if ([v respondsToSelector:handleTapSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(v, handleTapSel);
+            sent = YES;
+            SGLog(@"redesign home: opened side drawer via descendant -handleTap on %@", NSStringFromClass(v.class));
+        }
+    });
+    if (sent) {
+        trigger.userInteractionEnabled = prevInteract;
+        return YES;
+    }
+
+    SGForEachView(trigger, ^(UIView *v) {
+        if (sent || ![v isKindOfClass:UIControl.class]) return;
+        UIControl *ctrl = (UIControl *)v;
+        if (ctrl.allTargets.count > 0) {
+            [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+            sent = YES;
+            SGLog(@"redesign home: opened side drawer via UIControl %@", NSStringFromClass(ctrl.class));
+        }
+    });
+    if (sent) {
+        trigger.userInteractionEnabled = prevInteract;
+        return YES;
+    }
+
+    sent = fireTapRecognizersIn(trigger);
+    trigger.userInteractionEnabled = prevInteract;
+    if (sent) {
+        SGLog(@"redesign home: opened side drawer via tap recognizer on %@", NSStringFromClass(trigger.class));
+    }
+    return sent;
+}
+
+static UIView *findStockDrawerTrigger(UIView *header, UIStackView *stack, UIViewController *page) {
+    // 1) Direct accessibilityIdentifier match (Spotify 9.2.4: Components.UI.SideDrawerButton).
+    __block UIView *found = nil;
+    UIView *searchRoot = header ?: page.viewIfLoaded;
+    if (searchRoot) {
+        SGForEachView(searchRoot, ^(UIView *v) {
+            if (found || [v isKindOfClass:SGRHomeAvatarButton.class]) return;
+            if ([v.accessibilityIdentifier isEqualToString:@"Components.UI.SideDrawerButton"]) found = v;
+        });
+    }
+    if (found) return found;
+
+    // 2) AdaptiveFaceContainer anywhere inside header / stack.
+    Class faceClass = NSClassFromString(@"_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer");
+    if (faceClass && searchRoot) {
+        SGForEachView(searchRoot, ^(UIView *v) {
+            if (!found && [v isKindOfClass:faceClass]) found = v;
+        });
+    }
+    if (found) return found;
+
+    // 3) First non-pill control/gesture view in stack.arrangedSubviews.
+    for (UIView *part in stack.arrangedSubviews) {
+        NSString *cls = NSStringFromClass(part.class);
+        if ([cls containsString:@"Pill"] || [cls containsString:@"FadeMask"]) continue;
+        __block BOOL tappable = [part isKindOfClass:UIControl.class] || part.gestureRecognizers.count > 0;
+        if (!tappable) {
+            SGForEachView(part, ^(UIView *v) {
+                if ([v isKindOfClass:UIControl.class] || v.gestureRecognizers.count > 0) tappable = YES;
+            });
+        }
+        if (tappable) return part;
+    }
+    return nil;
+}
+
+static void openSpotifySideDrawer(UIView *origin) {
+    UIView *trigger = sg_stockDrawerTrigger;
+    if (!trigger || !trigger.window) {
+        trigger = findStockDrawerTrigger(sg_header, sg_stack, sg_funkisVC);
+        if (trigger) sg_stockDrawerTrigger = trigger;
+    }
+    if (trigger && triggerNativeDrawerView(trigger)) return;
+
+    // Cross-tab fallback: find any mounted Components.UI.SideDrawerButton or AdaptiveFaceContainer in the window.
+    UIWindow *win = origin.window ?: sg_header.window;
+    if (win) {
+        Class faceClass = NSClassFromString(@"_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer");
+        __block UIView *anyTrigger = nil;
+        SGForEachView(win, ^(UIView *v) {
+            if (anyTrigger || [v isKindOfClass:SGRHomeAvatarButton.class]) return;
+            if ([v.accessibilityIdentifier isEqualToString:@"Components.UI.SideDrawerButton"] ||
+                (faceClass && [v isKindOfClass:faceClass])) {
+                anyTrigger = v;
+            }
+        });
+        if (anyTrigger && triggerNativeDrawerView(anyTrigger)) return;
+    }
+
+    // Final fallback if no drawer trigger view is mounted yet: open Spotify Settings directly.
+    SGLog(@"redesign home: no native side drawer trigger found, falling back to spotify:settings");
+    SGOpenSpotifyURI([NSURL URLWithString:@"spotify:settings"]);
+}
+
+#pragma mark - header discovery & layout
 
 static void vanish(UIView *view) {
     if (!view) return;
@@ -151,6 +506,20 @@ static UILabel *titleIn(UIView *header) {
     return title;
 }
 
+static SGRHomeAvatarButton *avatarButtonIn(UIView *header) {
+    SGRHomeAvatarButton *btn = objc_getAssociatedObject(header, &kAvatarBtnKey);
+    if (!btn) {
+        btn = [[SGRHomeAvatarButton alloc] initWithFrame:CGRectMake(0, 0, kAvatarBlobSide, kAvatarBlobSide)];
+        btn.layer.zPosition = 20;
+        objc_setAssociatedObject(header, &kAvatarBtnKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (btn.superview != header) [header addSubview:btn];
+    else if (header.subviews.lastObject != btn) [header bringSubviewToFront:btn];
+    sg_liveAvatarButton = btn;
+    if (sg_cachedAvatarImage) [btn setAvatarImage:sg_cachedAvatarImage];
+    return btn;
+}
+
 static void syncGreetingScroll(UIScrollView *feed) {
     UIView *header = sg_header;
     if (!header || !feed) return;
@@ -164,40 +533,75 @@ static void syncGreetingScroll(UIScrollView *feed) {
 }
 
 static BOOL findHeader(UIView *view) {
-    if (sg_stack && [sg_stack isDescendantOfView:view]) return YES;
+    if (sg_header && [sg_header isDescendantOfView:view]) return YES;
     for (UIView *wrapper in view.subviews) {
         UIView *scrim = childNamed(wrapper, @"GradientView");
         if (scrim) sg_scrim = scrim;
     }
     UIView *header = childNamed(childNamed(view, @"HomeHeaderElement"), @"HomeHeaderView");
+    if (!header) {
+        __block UIView *foundHeader = nil;
+        SGForEachView(view, ^(UIView *v) {
+            if (!foundHeader && [NSStringFromClass(v.class) containsString:@"HomeHeaderView"]) {
+                foundHeader = v;
+            }
+        });
+        header = foundHeader;
+    }
+    sg_stack = nil;
     for (UIView *sub in header.subviews) {
-        if ([sub isKindOfClass:UIStackView.class]) sg_stack = (UIStackView *)sub;
+        if ([sub isKindOfClass:UIStackView.class]) {
+            sg_stack = (UIStackView *)sub;
+            break;
+        }
     }
     sg_header = header;
-    if (sg_stack) return YES;
+    if (header) return YES;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ SGLog(@"redesign home: header stack not found, header left as Spotify's"); });
+    dispatch_once(&once, ^{ SGLog(@"redesign home: header not found, header left as Spotify's"); });
     return NO;
 }
 
 static void layoutHeader(UIViewController *page) {
     UIView *view = page.viewIfLoaded;
     if (!view || !findHeader(view)) return;
+    sg_funkisVC = page;
     UIView *header = sg_header;
     UIStackView *stack = sg_stack;
+    header.userInteractionEnabled = YES;
+    header.clipsToBounds = NO;
     vanish(sg_scrim);
 
-    static Class faceClass;
-    if (!faceClass) faceClass = NSClassFromString(@"_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer");
-    UIView *face = nil;
-    for (UIView *part in stack.arrangedSubviews) {
-        if (faceClass && [part isKindOfClass:faceClass]) face = part;
-        else vanish(part);
+    // Capture the stock drawer trigger before hiding stock stack items (keeps its tap handler alive
+    // while removing any 3-line hamburger menu icon, notification dots, or filter pills from view).
+    UIView *stockTrigger = findStockDrawerTrigger(header, stack, page);
+    if (stockTrigger) {
+        sg_stockDrawerTrigger = stockTrigger;
+        harvestFallbackPhotoFromStockTrigger(stockTrigger);
     }
-    if (stack.semanticContentAttribute != UISemanticContentAttributeForceRightToLeft) {
-        stack.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
-        [stack setNeedsLayout];
-        [stack layoutIfNeeded];
+    for (UIView *part in stack.arrangedSubviews) {
+        vanish(part);
+    }
+    // Also hide any stray stock drawer/hamburger siblings directly under header (except our own views).
+    for (UIView *sub in header.subviews) {
+        if (sub == stack || [sub isKindOfClass:SGRHomeAvatarButton.class] || sub == objc_getAssociatedObject(header, &kTitleKey)) continue;
+        vanish(sub);
+    }
+
+    // Place standalone circular Clear Liquid Glass avatar blob at top-trailing edge of Home header.
+    SGRHomeAvatarButton *avatarBtn = avatarButtonIn(header);
+    CGFloat headerW = header.bounds.size.width;
+    CGFloat headerH = header.bounds.size.height;
+    CGFloat rowMidY = (stack && stack.bounds.size.height > 10.0) ? CGRectGetMidY(stack.frame) : (headerH / 2.0);
+    CGFloat avatarX = MAX(SGRSideMargin, headerW - SGRSideMargin - kAvatarBlobSide);
+    CGFloat avatarY = round(rowMidY - kAvatarBlobSide / 2.0);
+    // Respect status bar / top safe area so the glass blob never collides with the Dynamic Island.
+    CGRect safeInHeader = [view convertRect:CGRectMake(0, view.safeAreaInsets.top, view.bounds.size.width, 1.0) toView:header];
+    CGFloat minSafeY = MAX(0.0, safeInHeader.origin.y + 2.0);
+    if (avatarY < minSafeY) avatarY = round(minSafeY);
+    CGRect avatarFrame = CGRectMake(avatarX, avatarY, kAvatarBlobSide, kAvatarBlobSide);
+    if (CGAffineTransformIsIdentity(avatarBtn.transform) && !CGRectEqualToRect(avatarBtn.frame, avatarFrame)) {
+        avatarBtn.frame = avatarFrame;
     }
 
     UILabel *title = titleIn(header);
@@ -211,10 +615,11 @@ static void layoutHeader(UIViewController *page) {
     UIFont *font = headerFont;
     if (![title.font isEqual:font]) title.font = font;
 
-    CGFloat trailing = face ? CGRectGetMinX([stack convertRect:face.frame toView:header]) - 10 : header.bounds.size.width - SGRSideMargin;
-    CGFloat width = MAX(220, trailing - SGRSideMargin);
+    CGFloat trailing = CGRectGetMinX(avatarFrame) - 12.0;
+    CGFloat width = MAX(180.0, trailing - SGRSideMargin);
     CGFloat height = ceil(font.lineHeight);
-    CGRect frame = CGRectMake(SGRSideMargin, round(CGRectGetMidY(stack.frame) - height / 2), width, height);
+    CGFloat titleMidY = CGRectGetMidY(avatarFrame);
+    CGRect frame = CGRectMake(SGRSideMargin, round(titleMidY - height / 2.0), width, height);
     // Measure/set bounds+center so an active scroll transform never corrupts layout.
     if (!CGSizeEqualToSize(title.bounds.size, frame.size)) title.bounds = (CGRect){CGPointZero, frame.size};
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
@@ -234,11 +639,14 @@ static void layoutHeader(UIViewController *page) {
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        SGLog(@"redesign home: header %@, avatar %@ in the stack %@, title %@, scrim %@", NSStringFromCGRect(header.frame),
-              face ? NSStringFromCGRect(face.frame) : @"not found", NSStringFromCGRect(stack.frame), NSStringFromCGRect(frame),
-              sg_scrim ? @"found" : @"not found");
+        SGLog(@"redesign home: header %@, avatarBlob %@, stockTrigger %@, title %@, scrim %@",
+              NSStringFromCGRect(header.frame), NSStringFromCGRect(avatarFrame),
+              stockTrigger ? NSStringFromClass(stockTrigger.class) : @"not found",
+              NSStringFromCGRect(frame), sg_scrim ? @"found" : @"not found");
     });
 }
+
+#pragma mark - hooks
 
 %hook _TtC19Home_FunkisPageImpl20FunkisViewController
 - (void)viewDidLayoutSubviews {
@@ -254,6 +662,23 @@ static void layoutHeader(UIViewController *page) {
 }
 %end
 
+%hook _TtC18Profile_CommonImpl35ProfileUserDataLoaderImplementation
+- (id)currentUserProfileUserData {
+    id data = %orig;
+    if (data) noteCurrentUserProfileData(data);
+    return data;
+}
+
+- (id)observeCurrentUserProfileUserDataWithCompletion:(void (^)(id))completion {
+    if (!completion) return %orig;
+    void (^wrapped)(id) = ^(id data) {
+        if (data) noteCurrentUserProfileData(data);
+        completion(data);
+    };
+    return %orig(wrapped);
+}
+%end
+
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {
     %orig;
@@ -264,9 +689,10 @@ static void layoutHeader(UIViewController *page) {
 %ctor {
     if (!SGRedesignedUI()) return;
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kLegacyCachedDisplayNameKey];
+    primeCachedAvatarOnLaunch();
     %init;
     SGRequireClasses(@[
         @"_TtC19Home_FunkisPageImpl20FunkisViewController",
-        @"_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer",
+        @"_TtC18Profile_CommonImpl35ProfileUserDataLoaderImplementation",
     ]);
 }

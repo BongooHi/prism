@@ -428,8 +428,30 @@ static void receivedResponse(id delegate, NSURLSession *session, NSURLSessionDat
         forward(response, handler);
         return;
     }
-    SGLyricsFetch(state.track, ^(SGLyricsResult *chain) {
+    NSString *playing = SGKaraokePlayingTrack();
+    if (playing.length && ![playing isEqualToString:state.track]) {
+        // Track was already skipped before this response arrived: release Spotify's URLSession task
+        // immediately so LyricsRepositoryImpl frees its AsyncSemaphore permit instead of stalling.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            answerHeld(delegate, session, task, state, nil, response, handler, forward);
+        });
+        return;
+    }
+    __block BOOL answered = NO;
+    void (^finishOnce)(SGLyricsResult *) = ^(SGLyricsResult *chain) {
+        BOOL shouldRun = NO;
+        @synchronized (state) {
+            if (!answered) {
+                answered = YES;
+                shouldRun = YES;
+            }
+        }
+        if (!shouldRun) return;
         answerHeld(delegate, session, task, state, chain, response, handler, forward);
+    };
+    SGLyricsFetch(state.track, finishOnce);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        finishOnce(nil);
     });
 }
 
@@ -458,10 +480,31 @@ static void finishSpotify(id delegate, NSURLSession *session, NSURLSessionDataTa
         forward(nil);
         return;
     }
-    SGLyricsFetch(state.track, ^(SGLyricsResult *chain) {
+    NSString *playing = SGKaraokePlayingTrack();
+    if (playing.length && ![playing isEqualToString:state.track]) {
+        // Track was already skipped: pass Spotify's body straight through so its task completes
+        // immediately and releases LyricsRepositoryImpl's AsyncSemaphore permit.
+        give(delegate, session, task, state, body);
+        forward(nil);
+        return;
+    }
+    __block BOOL completedTask = NO;
+    void (^finishOnce)(SGLyricsResult *) = ^(SGLyricsResult *chain) {
+        BOOL shouldRun = NO;
+        @synchronized (state) {
+            if (!completedTask) {
+                completedTask = YES;
+                shouldRun = YES;
+            }
+        }
+        if (!shouldRun) return;
         NSData *page = decide(state.track, chain, body, NO, coloursIn(body));
         give(delegate, session, task, state, page ?: body);
         forward(nil);
+    };
+    SGLyricsFetch(state.track, finishOnce);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        finishOnce(nil);
     });
 }
 

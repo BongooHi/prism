@@ -118,11 +118,13 @@ static NSDictionary *miniBarNoActions(void) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
 
-    // Native iOS 26 clear interactive Liquid Glass capsule (UIGlassEffectStyleRegular, untinted).
-    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
+    // Native iOS 26 Clear Interactive Liquid Glass capsule (UIGlassEffectStyleClear, untinted).
+    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
     _glassView.frame = self.bounds;
     _glassView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _glassView.backgroundColor = UIColor.clearColor;
+    _glassView.contentView.backgroundColor = UIColor.clearColor;
     _glassView.alpha = 1.0;
     _glassView.userInteractionEnabled = YES;
     _glassView.contentView.clipsToBounds = YES;
@@ -174,12 +176,20 @@ static NSDictionary *miniBarNoActions(void) {
     _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     _titleLabel.textColor = UIColor.whiteColor;
     _titleLabel.lineBreakMode = NSLineBreakByClipping;
+    _titleLabel.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45].CGColor;
+    _titleLabel.layer.shadowOpacity = 1.0f;
+    _titleLabel.layer.shadowRadius = 2.5;
+    _titleLabel.layer.shadowOffset = CGSizeMake(0.0, 0.5);
     [_textInner addSubview:_titleLabel];
 
     _artistLabel = [UILabel new];
     _artistLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
-    _artistLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.68];
+    _artistLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.82];
     _artistLabel.lineBreakMode = NSLineBreakByClipping;
+    _artistLabel.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.42].CGColor;
+    _artistLabel.layer.shadowOpacity = 1.0f;
+    _artistLabel.layer.shadowRadius = 2.0;
+    _artistLabel.layer.shadowOffset = CGSizeMake(0.0, 0.5);
     [_textInner addSubview:_artistLabel];
 
     // Constant 17pt glyph configuration across compact & expanded so buttons never blur/rescale mid-morph.
@@ -188,6 +198,10 @@ static NSDictionary *miniBarNoActions(void) {
     _playButton.tintColor = UIColor.whiteColor;
     _playButton.imageView.contentMode = UIViewContentModeCenter;
     _playButton.accessibilityLabel = @"Play or Pause";
+    _playButton.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45].CGColor;
+    _playButton.layer.shadowOpacity = 1.0f;
+    _playButton.layer.shadowRadius = 2.5;
+    _playButton.layer.shadowOffset = CGSizeMake(0.0, 0.5);
     [_playButton setImage:[UIImage systemImageNamed:@"play.fill" withConfiguration:cfg] forState:UIControlStateNormal];
     [_playButton addTarget:self action:@selector(tapPlayPause) forControlEvents:UIControlEventTouchUpInside];
     [_glassView.contentView addSubview:_playButton];
@@ -196,6 +210,10 @@ static NSDictionary *miniBarNoActions(void) {
     _nextButton.tintColor = UIColor.whiteColor;
     _nextButton.imageView.contentMode = UIViewContentModeCenter;
     _nextButton.accessibilityLabel = @"Next track";
+    _nextButton.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45].CGColor;
+    _nextButton.layer.shadowOpacity = 1.0f;
+    _nextButton.layer.shadowRadius = 2.5;
+    _nextButton.layer.shadowOffset = CGSizeMake(0.0, 0.5);
     [_nextButton setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:cfg] forState:UIControlStateNormal];
     [_nextButton addTarget:self action:@selector(tapNext) forControlEvents:UIControlEventTouchUpInside];
     [_glassView.contentView addSubview:_nextButton];
@@ -788,6 +806,13 @@ static void styleNowPlayingBar(UIViewController *container) {
     }
 
     UIVisualEffectView *glass = SGGlassFor(container.view, &kGlassKey);
+    static char kClearClassicBarKey;
+    if (!objc_getAssociatedObject(glass, &kClearClassicBarKey)) {
+        glass.effect = SGClearGlassEffect();
+        glass.backgroundColor = UIColor.clearColor;
+        glass.contentView.backgroundColor = UIColor.clearColor;
+        objc_setAssociatedObject(glass, &kClearClassicBarKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     glass.hidden = NO;
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     sg_cardGlass = glass;

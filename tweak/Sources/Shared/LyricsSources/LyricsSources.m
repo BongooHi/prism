@@ -793,14 +793,26 @@ static BOOL resultHasSyllableTiming(SGLyricsResult *res) {
     return res.karaokeLines.count > 0 && SGKaraokeLinesTiming(res.karaokeLines) == SGKaraokeTimingWords;
 }
 
+// Always drain pending SGLyricsFetch callbacks with nil when cancelling a walk so callers
+// such as LyricsHook.x never leave a Spotify URLSession task hanging (which leaks Spotify's
+// LyricsRepositoryImpl.AsyncSemaphore permit and pins cooperative threads in Task.yield()).
+static void drainWaitingWithNil(NSString *trackID) {
+    if (!trackID.length) return;
+    NSArray *waiting = sg_waiting[trackID];
+    [sg_waiting removeObjectForKey:trackID];
+    for (void (^done)(SGLyricsResult *) in waiting) {
+        done(nil);
+    }
+}
+
 static void step(SGLyricsWalk *walk) {
     if (walk.cancelled) return;
     if (walk.trackGeneration != 0 && SGTrackGeneration() != walk.trackGeneration) {
         walk.cancelled = YES;
         cancelTasksForTrack(walk.query.trackID);
         [sg_activeWalks removeObjectForKey:walk.query.trackID];
-        [sg_waiting removeObjectForKey:walk.query.trackID];
         @synchronized (sg_inFlight) { [sg_inFlight removeObject:walk.query.trackID]; }
+        drainWaitingWithNil(walk.query.trackID);
         return;
     }
     SGLyricsQuery *query = walk.query;
@@ -902,8 +914,8 @@ static void step(SGLyricsWalk *walk) {
 static void startWalk(NSString *trackID, SGLyricsQuery *query, uint64_t trackGen) {
     if (!sg_waiting[trackID]) return;
     if (trackGen != 0 && SGTrackGeneration() != trackGen) {
-        [sg_waiting removeObjectForKey:trackID];
         @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+        drainWaitingWithNil(trackID);
         return;
     }
     // Strictly max 1 active lyrics fetch pipeline at a time: cancel any lingering walks for skipped tracks.
@@ -924,8 +936,8 @@ static void startWalk(NSString *trackID, SGLyricsQuery *query, uint64_t trackGen
 static void whenNamed(NSString *trackID, NSTimeInterval waited, uint64_t trackGen) {
     if (!sg_waiting[trackID]) return;
     if (trackGen != 0 && SGTrackGeneration() != trackGen) {
-        [sg_waiting removeObjectForKey:trackID];
         @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+        drainWaitingWithNil(trackID);
         return;
     }
     SGLyricsQuery *query = queryFor(trackID);
@@ -948,16 +960,16 @@ void SGLyricsCancelAllFetchesExcept(NSString *keepTrackID) {
             SGLyricsWalk *w = sg_activeWalks[tid];
             w.cancelled = YES;
             [sg_activeWalks removeObjectForKey:tid];
-            [sg_waiting removeObjectForKey:tid];
             @synchronized (sg_inFlight) { [sg_inFlight removeObject:tid]; }
             cancelTasksForTrack(tid);
+            drainWaitingWithNil(tid);
         }
         NSArray<NSString *> *waitingKeys = sg_waiting.allKeys;
         for (NSString *tid in waitingKeys) {
             if (keepTrackID.length && [tid isEqualToString:keepTrackID]) continue;
-            [sg_waiting removeObjectForKey:tid];
             @synchronized (sg_inFlight) { [sg_inFlight removeObject:tid]; }
             cancelTasksForTrack(tid);
+            drainWaitingWithNil(tid);
         }
     };
     if (NSThread.isMainThread) cancelBlock();
@@ -974,8 +986,8 @@ void SGLyricsCancelFetchForTrack(NSString *trackID) {
             walk.cancelled = YES;
             [sg_activeWalks removeObjectForKey:trackID];
         }
-        [sg_waiting removeObjectForKey:trackID];
         @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+        drainWaitingWithNil(trackID);
     };
     if (NSThread.isMainThread) cancelBlock();
     else dispatch_async(dispatch_get_main_queue(), cancelBlock);
