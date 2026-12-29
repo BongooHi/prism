@@ -88,13 +88,14 @@ static void backWithGlass(UIView *snapshot, UIView *source, NSString *what) {
     if (logged++ < 4) SGLog(@"player transition: %@ stand-in got %lu glass panes", what, (unsigned long)panes.count);
 }
 
+%group SGRBarTransitionLegacy
 %hook SPTBarOverlayPresentationTransition
 - (void)setBarSnapshotView:(UIView *)view {
-    backWithGlass(view, [self bottomBarView], @"bar");
+    if ([self respondsToSelector:@selector(bottomBarView)]) backWithGlass(view, [self bottomBarView], @"bar");
     %orig;
 }
 - (void)setTabBarSnapshotView:(UIView *)view {
-    backWithGlass(view, [self tabBarView], @"tab bar");
+    if ([self respondsToSelector:@selector(tabBarView)]) backWithGlass(view, [self tabBarView], @"tab bar");
     %orig;
 }
 - (void)destroyTransitioningContext {
@@ -108,28 +109,39 @@ static void backWithGlass(UIView *snapshot, UIView *source, NSString *what) {
     %orig;
 }
 %end
+%end
 
 static id ivarNamed(id object, const char *name) {
     Ivar ivar = class_getInstanceVariable(object_getClass(object), name);
     return ivar ? object_getIvar(object, ivar) : nil;
 }
 
+static void styleCompactOverlaySnapshots(id transition) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ SGLog(@"player transition: CompactOverlayTransition active, snapshots %@ / %@",
+                                  [ivarNamed(transition, "npbSnapshotView") class], [ivarNamed(transition, "tabBarSnapshotView") class]); });
+    backWithGlass(ivarNamed(transition, "npbSnapshotView"), ivarNamed(transition, "npbView"), @"bar");
+    backWithGlass(ivarNamed(transition, "tabBarSnapshotView"), ivarNamed(transition, "tabBarView"), @"tab bar");
+}
+
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id)context {
     %orig;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ SGLog(@"player transition: CompactOverlayTransition animates, snapshots %@ / %@",
-                                  [ivarNamed(self, "npbSnapshotView") class], [ivarNamed(self, "tabBarSnapshotView") class]); });
-    backWithGlass(ivarNamed(self, "npbSnapshotView"), ivarNamed(self, "npbView"), @"bar");
-    backWithGlass(ivarNamed(self, "tabBarSnapshotView"), ivarNamed(self, "tabBarView"), @"tab bar");
+    styleCompactOverlaySnapshots(self);
+}
+- (void)startInteractiveTransition:(id)context {
+    %orig;
+    styleCompactOverlaySnapshots(self);
 }
 %end
 
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    if (objc_getClass("SPTBarOverlayPresentationTransition")) {
+        %init(SGRBarTransitionLegacy);
+    }
     SGRequireClasses(@[
-        @"SPTBarOverlayPresentationTransition",
         @"_TtC19MainUI_TabBarUIImpl24CompactOverlayTransition",
     ]);
 }

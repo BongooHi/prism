@@ -13,9 +13,19 @@ id SGLinkDispatcher(void) {
 
 BOOL SGOpenSpotifyURI(NSURL *uri) {
     SPTLinkDispatcherImplementation *dispatcher = sg_linkDispatcher;
-    if (!uri || ![dispatcher respondsToSelector:@selector(navigateToURI:options:interactionID:)]) return NO;
-    [dispatcher navigateToURI:uri options:0 interactionID:nil];
-    return YES;
+    if (!uri || !dispatcher) return NO;
+    if ([dispatcher respondsToSelector:@selector(navigateToURI:options:reason:completionHandler:resultHandler:)]) {
+        [dispatcher navigateToURI:uri options:0 reason:nil completionHandler:nil resultHandler:nil];
+        return YES;
+    }
+    if ([dispatcher respondsToSelector:@selector(navigateToURI:options:interactionID:)]) {
+        [dispatcher navigateToURI:uri options:0 interactionID:nil];
+        return YES;
+    }
+    if ([dispatcher respondsToSelector:@selector(navigateToInternalURI:options:reason:resultHandler:)]) {
+        return [dispatcher navigateToInternalURI:uri options:0 reason:nil resultHandler:nil];
+    }
+    return NO;
 }
 
 #pragma mark - asking before opening

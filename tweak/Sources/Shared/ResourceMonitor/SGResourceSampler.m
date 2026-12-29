@@ -564,42 +564,8 @@ static NSString *safeGCDQueueLabel(uint64_t dispatchQAddr) {
     return [NSString stringWithUTF8String:lbl];
 }
 
-// Fast cached-table lookup for continuous polling: ZERO dladdr() calls!
-static NSString *sampleThreadCachedImage(thread_t th, thread_t selfMachThread) {
-#if defined(__arm64__) || defined(__aarch64__)
-    if (th == selfMachThread) return nil;
-    arm_thread_state64_t st;
-    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
-    if (thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &count) != KERN_SUCCESS) return nil;
-
-    static const uintptr_t kAddrMask = 0x0000007FFFFFFFFFULL;
-#ifdef arm_thread_state64_get_pc
-    uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(st) & kAddrMask;
-    uintptr_t lr = (uintptr_t)arm_thread_state64_get_lr(st) & kAddrMask;
-#else
-    uintptr_t pc = (uintptr_t)st.__pc & kAddrMask;
-    uintptr_t lr = (uintptr_t)st.__lr & kAddrMask;
-#endif
-
-    const char *pcName = NULL;
-    BOOL pcGeneric = YES;
-    BOOL hasPC = lookupCachedImage(pc, &pcName, NULL, &pcGeneric);
-    if (hasPC && pcName && !pcGeneric) {
-        return [NSString stringWithUTF8String:pcName];
-    }
-    const char *lrName = NULL;
-    BOOL lrGeneric = YES;
-    if (lookupCachedImage(lr, &lrName, NULL, &lrGeneric) && lrName && !lrGeneric) {
-        return [NSString stringWithUTF8String:lrName];
-    }
-    if (hasPC && pcName) return [NSString stringWithUTF8String:pcName];
-    return nil;
-#else
-    (void)th;
-    (void)selfMachThread;
-    return nil;
-#endif
-}
+// Continuous sampler does ZERO thread_get_state() and ZERO dladdr() calls.
+// Register/stack walks and dyld/dladdr symbolication are strictly reserved for the manual Hot Stacks burst.
 
 static NSString *resolveSubsystem(BOOL isMain, NSString *threadName, NSString *queueLabel, NSString *imageName) {
     if (isMain) return @"Main Thread";
@@ -781,20 +747,24 @@ static NSUInteger captureThreadFramesSafe(thread_t th, uintptr_t *framesOut, NSU
 }
 @end
 
-static pthread_t sg_mainPthread;
+static thread_t sg_mainMachThread = MACH_PORT_NULL;
 
 typedef struct {
     thread_t th;
-    pthread_t pt;
-    uint64_t tid;
-    uint64_t qaddr;
+    uint64_t timeUs;
+} SGThreadTimeSlot;
+
+typedef struct {
+    thread_t th;
     double pct;
     BOOL isMain;
     BOOL isSelf;
+    BOOL portReused;
 } SGRawThreadEntry;
 
 @implementation SGResourceSampler {
     dispatch_queue_t _sampleQueue;
+    dispatch_queue_t _hotStacksQueue;
     dispatch_source_t _timer;
     NSTimeInterval _timerInterval;
     CADisplayLink *_fpsLink;
@@ -812,17 +782,20 @@ typedef struct {
     BOOL _hasPrevSample;
     CFTimeInterval _prevSampleTime;
     uint64_t _prevTaskTotalUs;
-    NSMutableDictionary<NSNumber *, NSNumber *> *_prevThreadTimeUs;
+    SGThreadTimeSlot *_prevTimes;
+    NSUInteger _prevTimesCount;
+    NSUInteger _prevTimesCap;
     double _sustainedNormCPU;
 
-    // Low-overhead attribution & sensor caching (keeps sampler < 1.5% CPU even under 180% spikes).
+    // Lightweight per-thread_t metadata cache (zero thread_get_state, zero dladdr in continuous ticks).
     SGThermalLevel _lastThermalLevel;
     CFTimeInterval _lastTempSampleTime;
     double _cachedBatTemp;
     SGTemperatureSource _cachedTempSrc;
-    NSMutableDictionary<NSNumber *, NSString *> *_cachedQueueByTID;
-    NSMutableDictionary<NSNumber *, NSString *> *_cachedImageByTID;
-    NSMutableDictionary<NSNumber *, NSNumber *> *_cachedAttrTimeByTID;
+    NSMutableDictionary<NSNumber *, NSString *> *_cachedQueueByThread;
+    NSMutableDictionary<NSNumber *, NSString *> *_cachedNameByThread;
+    NSMutableDictionary<NSNumber *, NSNumber *> *_cachedTIDByThread;
+    NSMutableDictionary<NSNumber *, NSString *> *_cachedLabelByQAddr;
 
     SGSubsystemTelemetry _prevTelemetry;
     NSMutableDictionary<NSString *, NSNumber *> *_emaBySubsystem;
@@ -834,10 +807,13 @@ typedef struct {
     static SGResourceSampler *inst;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        void (^captureMain)(void) = ^{
+            sg_mainMachThread = mach_thread_self();
+        };
         if (NSThread.isMainThread) {
-            sg_mainPthread = pthread_self();
+            captureMain();
         } else {
-            dispatch_sync(dispatch_get_main_queue(), ^{ sg_mainPthread = pthread_self(); });
+            dispatch_sync(dispatch_get_main_queue(), captureMain);
         }
         inst = [SGResourceSampler new];
     });
@@ -851,10 +827,10 @@ typedef struct {
     _cachedTempSrc = SGTemperatureSourceNone;
     _emaBySubsystem = [NSMutableDictionary dictionary];
     _detailBySubsystem = [NSMutableDictionary dictionary];
-    _prevThreadTimeUs = [NSMutableDictionary dictionaryWithCapacity:64];
-    _cachedQueueByTID = [NSMutableDictionary dictionaryWithCapacity:32];
-    _cachedImageByTID = [NSMutableDictionary dictionaryWithCapacity:32];
-    _cachedAttrTimeByTID = [NSMutableDictionary dictionaryWithCapacity:32];
+    _cachedQueueByThread = [NSMutableDictionary dictionaryWithCapacity:32];
+    _cachedNameByThread = [NSMutableDictionary dictionaryWithCapacity:32];
+    _cachedTIDByThread = [NSMutableDictionary dictionaryWithCapacity:32];
+    _cachedLabelByQAddr = [NSMutableDictionary dictionaryWithCapacity:32];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(lifecycleChanged) name:UIApplicationDidBecomeActiveNotification object:nil];
     [nc addObserver:self selector:@selector(lifecycleChanged) name:UIApplicationWillResignActiveNotification object:nil];
@@ -867,6 +843,10 @@ typedef struct {
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [self stopAll];
+    free(_prevTimes);
+    _prevTimes = NULL;
+    _prevTimesCount = 0;
+    _prevTimesCap = 0;
 }
 
 - (SGResourceSnapshot *)latestSnapshot { return _latestSnapshot; }
@@ -1012,10 +992,11 @@ typedef struct {
     _hasPrevSample = NO;
     if (_sampleQueue) {
         dispatch_async(_sampleQueue, ^{
-            [self->_prevThreadTimeUs removeAllObjects];
-            [self->_cachedQueueByTID removeAllObjects];
-            [self->_cachedImageByTID removeAllObjects];
-            [self->_cachedAttrTimeByTID removeAllObjects];
+            self->_prevTimesCount = 0;
+            [self->_cachedQueueByThread removeAllObjects];
+            [self->_cachedNameByThread removeAllObjects];
+            [self->_cachedTIDByThread removeAllObjects];
+            [self->_cachedLabelByQAddr removeAllObjects];
         });
     }
 }
@@ -1089,9 +1070,10 @@ typedef struct {
     }
     if (hasTaskTimes) _prevTaskTotalUs = taskTotalUs;
 
-    // 4. True per-thread CPU % from (user_time + system_time) deltas.
-    //    Sleeping _workq_kernreturn GCD threads have delta == 0 -> 0.0% CPU.
-    //    ONLY inspect top 3 threads with real delta > 3.0% using O(log N) cached dyld table (zero dladdr()).
+    // 4. True per-thread CPU % strictly from lightweight THREAD_BASIC_INFO deltas.
+    //    ZERO thread_get_state(), ZERO dladdr(), ZERO per-thread ObjC boxing in Pass 1.
+    //    Dispatch queue names and thread names are cached per thread_t to keep Sampler < 1.5% CPU
+    //    even during heavy multi-core background storms.
     thread_array_t threads = NULL;
     mach_msg_type_number_t threadCount = 0;
     thread_t selfMachThread = mach_thread_self();
@@ -1100,7 +1082,6 @@ typedef struct {
     double samplerSelfPct = 0.0;
     double mainCPU = 0.0, audioCPU = 0.0, hapticsCPU = 0.0, videoCPU = 0.0, metalCPU = 0.0, lyricsCPU = 0.0;
 
-    NSMutableDictionary<NSNumber *, NSNumber *> *nextThreadTimes = [NSMutableDictionary dictionaryWithCapacity:64];
     NSMutableArray<SGThreadSample *> *samples = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSNumber *> *rawBySub = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSNumber *> *countBySub = [NSMutableDictionary dictionary];
@@ -1109,10 +1090,21 @@ typedef struct {
 
     if (task_threads(mach_task_self(), &threads, &threadCount) == KERN_SUCCESS && threads != NULL) {
         snap.threadCount = (NSUInteger)threadCount;
+        if (threadCount > _prevTimesCap) {
+            NSUInteger nextCap = MAX((NSUInteger)64, (NSUInteger)threadCount + 32);
+            SGThreadTimeSlot *grown = (SGThreadTimeSlot *)realloc(_prevTimes, nextCap * sizeof(SGThreadTimeSlot));
+            if (grown) {
+                _prevTimes = grown;
+                _prevTimesCap = nextCap;
+            }
+        }
+        SGThreadTimeSlot *nextTimes = (SGThreadTimeSlot *)calloc(MAX(1U, threadCount), sizeof(SGThreadTimeSlot));
+        NSUInteger nextTimesCount = 0;
         SGRawThreadEntry *entries = (SGRawThreadEntry *)calloc(MAX(1U, threadCount), sizeof(SGRawThreadEntry));
         NSUInteger entryCount = 0;
 
-        // Pass 1: Lightweight Mach time delta only (zero thread_get_state, zero dladdr, zero vm_read).
+        // Pass 1: Pure C loop reading ONLY THREAD_BASIC_INFO deltas (no THREAD_IDENTIFIER_INFO,
+        // no thread_get_state, no dladdr, no vm_read, no ObjC allocations).
         for (mach_msg_type_number_t i = 0; i < threadCount; i++) {
             thread_t th = threads[i];
             thread_basic_info_data_t basic;
@@ -1122,129 +1114,137 @@ typedef struct {
                 continue;
             }
 
-            uint64_t tid = (uint64_t)th;
-            uint64_t qaddr = 0;
-            thread_identifier_info_data_t idInfo;
-            mach_msg_type_number_t idCount = THREAD_IDENTIFIER_INFO_COUNT;
-            if (thread_info(th, THREAD_IDENTIFIER_INFO, (thread_info_t)&idInfo, &idCount) == KERN_SUCCESS) {
-                tid = idInfo.thread_id;
-                qaddr = idInfo.dispatch_qaddr;
-            }
-
             uint64_t curUs = (uint64_t)basic.user_time.seconds * 1000000ULL + (uint64_t)basic.user_time.microseconds
                            + (uint64_t)basic.system_time.seconds * 1000000ULL + (uint64_t)basic.system_time.microseconds;
-            NSNumber *tidKey = @(tid);
-            NSNumber *prevNum = _prevThreadTimeUs[tidKey];
-            nextThreadTimes[tidKey] = @(curUs);
 
+            BOOL foundPrev = NO;
+            uint64_t prevUs = 0;
+            for (NSUInteger p = 0; p < _prevTimesCount; p++) {
+                if (_prevTimes[p].th == th) {
+                    foundPrev = YES;
+                    prevUs = _prevTimes[p].timeUs;
+                    break;
+                }
+            }
+            if (nextTimes) {
+                nextTimes[nextTimesCount].th = th;
+                nextTimes[nextTimesCount].timeUs = curUs;
+                nextTimesCount++;
+            }
+
+            BOOL portReused = (foundPrev && curUs < prevUs);
             double pct = 0.0;
-            if (validDelta && prevNum != nil && curUs >= prevNum.unsignedLongLongValue) {
-                pct = ((double)(curUs - prevNum.unsignedLongLongValue) / dtUs) * 100.0;
+            if (validDelta && foundPrev && !portReused) {
+                pct = ((double)(curUs - prevUs) / dtUs) * 100.0;
                 if (pct > 100.0) pct = 100.0;
             }
 
-            pthread_t pt = pthread_from_mach_thread_np(th);
-            BOOL isMain = (pt != NULL && sg_mainPthread != NULL && pthread_equal(pt, sg_mainPthread) != 0);
+            BOOL isMain = (sg_mainMachThread != MACH_PORT_NULL && th == sg_mainMachThread);
             BOOL isSelf = (th == selfMachThread);
 
             if (isSelf) samplerSelfPct = pct;
             sumThreadPct += pct;
 
-            if (entries && (pct >= 0.25 || isMain)) {
+            if (entries && (pct >= 0.5 || isMain)) {
                 SGRawThreadEntry *e = &entries[entryCount++];
                 e->th = th;
-                e->pt = pt;
-                e->tid = tid;
-                e->qaddr = qaddr;
                 e->pct = pct;
                 e->isMain = isMain;
                 e->isSelf = isSelf;
+                e->portReused = portReused;
             } else {
                 mach_port_deallocate(mach_task_self(), th);
             }
         }
         vm_deallocate(mach_task_self(), (vm_address_t)threads, (vm_size_t)(threadCount * sizeof(thread_t)));
 
-        // Identify at most top 2 hot non-main, non-self threads exceeding > 5.0% real CPU delta
-        // (hard-caps sampler CPU < 1.5% even during 180% background thread storms; ZERO dladdr()).
-        enum { kMaxInspect = 2 };
-        NSInteger topIdx[kMaxInspect] = {-1, -1};
-        double topPct[kMaxInspect] = {5.0, 5.0};
-        for (NSUInteger i = 0; i < entryCount; i++) {
-            const SGRawThreadEntry *e = &entries[i];
-            if (e->isMain || e->isSelf || e->pct <= 5.0) continue;
-            for (int k = 0; k < kMaxInspect; k++) {
-                if (e->pct > topPct[k]) {
-                    for (int s = kMaxInspect - 1; s > k; s--) {
-                        topPct[s] = topPct[s - 1];
-                        topIdx[s] = topIdx[s - 1];
-                    }
-                    topPct[k] = e->pct;
-                    topIdx[k] = (NSInteger)i;
-                    break;
+        if (nextTimes && _prevTimes && nextTimesCount <= _prevTimesCap) {
+            memcpy(_prevTimes, nextTimes, nextTimesCount * sizeof(SGThreadTimeSlot));
+            _prevTimesCount = nextTimesCount;
+        }
+        free(nextTimes);
+
+        // Keep per-thread_t caches bounded without thrashing active threads.
+        if (_cachedNameByThread.count > 128 || _cachedQueueByThread.count > 128) {
+            NSMutableSet<NSNumber *> *livePorts = [NSMutableSet setWithCapacity:_prevTimesCount];
+            for (NSUInteger p = 0; p < _prevTimesCount; p++) {
+                [livePorts addObject:@(_prevTimes[p].th)];
+            }
+            for (NSNumber *k in _cachedNameByThread.allKeys) {
+                if (![livePorts containsObject:k]) {
+                    [_cachedNameByThread removeObjectForKey:k];
+                    [_cachedQueueByThread removeObjectForKey:k];
+                    [_cachedTIDByThread removeObjectForKey:k];
                 }
+            }
+            if (_cachedLabelByQAddr.count > 128) {
+                [_cachedLabelByQAddr removeAllObjects];
             }
         }
 
-        // Prune stale cached per-thread attribution entries periodically.
-        if (_cachedAttrTimeByTID.count > 64) {
-            [_cachedAttrTimeByTID removeAllObjects];
-            [_cachedQueueByTID removeAllObjects];
-            [_cachedImageByTID removeAllObjects];
-        }
-
-        // Pass 2: Attribute active entries (inspect max 2 hot threads using cached dyld table only,
-        // skipping thread_get_state for threads already identified in libsystem/libdispatch/Swift pool).
+        // Pass 2: Attribute active threads using cached dispatch queue names per thread_t.
+        // Strictly ZERO thread_get_state() and ZERO dladdr() calls.
         for (NSUInteger i = 0; i < entryCount; i++) {
             const SGRawThreadEntry *e = &entries[i];
-            BOOL isTopHot = ((NSInteger)i == topIdx[0] || (NSInteger)i == topIdx[1]);
+            NSNumber *thKey = @(e->th);
 
-            char nameBuf[128] = {0};
+            if (e->portReused) {
+                [_cachedNameByThread removeObjectForKey:thKey];
+                [_cachedQueueByThread removeObjectForKey:thKey];
+                [_cachedTIDByThread removeObjectForKey:thKey];
+            }
+
+            NSString *tName = nil;
+            NSString *queueLabel = nil;
+            uint64_t tid = (uint64_t)e->th;
+
             if (e->isMain) {
-                strlcpy(nameBuf, "Main Thread", sizeof(nameBuf));
+                tName = @"Main Thread";
             } else if (e->isSelf) {
-                strlcpy(nameBuf, "com.prism.resourceMonitor.sampler", sizeof(nameBuf));
-            } else if (e->pt != NULL) {
-                pthread_getname_np(e->pt, nameBuf, sizeof(nameBuf));
-            }
+                tName = @"com.prism.resourceMonitor.sampler";
+                queueLabel = @"com.prism.resourceMonitor.sampler";
+            } else {
+                NSString *cachedName = _cachedNameByThread[thKey];
+                NSString *cachedQueue = _cachedQueueByThread[thKey];
+                NSNumber *cachedTID = _cachedTIDByThread[thKey];
 
-            NSString *tName = nameBuf[0] != '\0' ? [NSString stringWithUTF8String:nameBuf] : nil;
-            NSNumber *tidKey = @(e->tid);
-            NSString *queueLabel = _cachedQueueByTID[tidKey];
-            NSString *imageName = _cachedImageByTID[tidKey];
-            CFTimeInterval lastAttr = [_cachedAttrTimeByTID[tidKey] doubleValue];
-            BOOL attrFresh = (lastAttr > 0 && (now - lastAttr) < 4.5);
-
-            if (isTopHot && !attrFresh) {
-                NSString *freshQ = safeGCDQueueLabel(e->qaddr);
-                if (freshQ.length) {
-                    queueLabel = freshQ;
-                    _cachedQueueByTID[tidKey] = freshQ;
-                }
-                // Skip cross-core thread_get_state() if thread/queue already indicates libsystem,
-                // libdispatch, or Swift Concurrency cooperative runtime.
-                NSString *qLo = queueLabel.lowercaseString ?: @"";
-                NSString *tLo = tName.lowercaseString ?: @"";
-                BOOL alreadySystemPool = [qLo containsString:@"cooperative"]
-                                      || [qLo containsString:@"libdispatch"]
-                                      || [qLo hasPrefix:@"com.apple.root."]
-                                      || [tLo containsString:@"libsystem"];
-                if (!alreadySystemPool) {
-                    NSString *freshImg = sampleThreadCachedImage(e->th, selfMachThread);
-                    if (freshImg.length) {
-                        imageName = freshImg;
-                        _cachedImageByTID[tidKey] = freshImg;
-                    }
+                if (cachedTID != nil) {
+                    tid = cachedTID.unsignedLongLongValue;
+                    tName = cachedName.length ? cachedName : nil;
+                    queueLabel = cachedQueue.length ? cachedQueue : nil;
                 } else {
-                    imageName = nil;
-                    [_cachedImageByTID removeObjectForKey:tidKey];
+                    // Cold thread_t miss: resolve thread name + dispatch queue label ONCE and cache per thread_t.
+                    char nameBuf[128] = {0};
+                    pthread_t pt = pthread_from_mach_thread_np(e->th);
+                    if (pt != NULL) pthread_getname_np(pt, nameBuf, sizeof(nameBuf));
+                    tName = nameBuf[0] != '\0' ? [NSString stringWithUTF8String:nameBuf] : nil;
+
+                    uint64_t qaddr = 0;
+                    thread_identifier_info_data_t idInfo;
+                    mach_msg_type_number_t idCount = THREAD_IDENTIFIER_INFO_COUNT;
+                    if (thread_info(e->th, THREAD_IDENTIFIER_INFO, (thread_info_t)&idInfo, &idCount) == KERN_SUCCESS) {
+                        tid = idInfo.thread_id;
+                        qaddr = idInfo.dispatch_qaddr;
+                    }
+                    if (qaddr >= 0x10000ULL) {
+                        NSNumber *qKey = @(qaddr);
+                        NSString *memoQ = _cachedLabelByQAddr[qKey];
+                        if (memoQ != nil) {
+                            queueLabel = memoQ.length ? memoQ : nil;
+                        } else {
+                            queueLabel = safeGCDQueueLabel(qaddr);
+                            _cachedLabelByQAddr[qKey] = queueLabel ?: @"";
+                        }
+                    }
+
+                    _cachedTIDByThread[thKey] = @(tid);
+                    _cachedNameByThread[thKey] = tName ?: @"";
+                    _cachedQueueByThread[thKey] = queueLabel ?: @"";
                 }
-                _cachedAttrTimeByTID[tidKey] = @(now);
             }
 
-            NSString *subsystem = resolveSubsystem(e->isMain, tName, queueLabel, imageName);
-            NSString *detail = queueLabel.length ? queueLabel
-                             : (tName.length ? tName : imageName);
+            NSString *subsystem = resolveSubsystem(e->isMain, tName, queueLabel, nil);
+            NSString *detail = queueLabel.length ? queueLabel : tName;
 
             if (e->isMain) mainCPU += e->pct;
             else if ([subsystem isEqualToString:@"CoreAudio/Haptics"]) audioCPU += e->pct;
@@ -1261,7 +1261,7 @@ typedef struct {
             }
 
             SGThreadSample *ts = [SGThreadSample new];
-            ts.threadID = e->tid;
+            ts.threadID = tid;
             ts.name = tName.length ? tName : (queueLabel.length ? queueLabel : subsystem);
             ts.subsystem = subsystem;
             ts.detail = detail ?: @"";
@@ -1274,7 +1274,6 @@ typedef struct {
         free(entries);
     }
     mach_port_deallocate(mach_task_self(), selfMachThread);
-    _prevThreadTimeUs = nextThreadTimes;
 
     double maxChipPct = (double)activeCores * 100.0;
     double totalCPU = validDelta ? fmin(maxChipPct, fmax(sumThreadPct, taskDeltaPct)) : 0.0;
@@ -1388,11 +1387,11 @@ typedef struct {
 
 - (void)captureHotStacksWithCompletion:(void (^)(NSString *report))completion {
     if (!completion) return;
-    if (!_sampleQueue) {
-        _sampleQueue = dispatch_queue_create("com.prism.resourceMonitor.sampler",
-                                             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    if (!_hotStacksQueue) {
+        _hotStacksQueue = dispatch_queue_create("com.prism.resourceMonitor.hotStacks",
+                                                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     }
-    dispatch_async(_sampleQueue, ^{
+    dispatch_async(_hotStacksQueue, ^{
         enum {
             kBurstSamples = 40,
             kBurstStepUs  = 10000, // 40 * 10ms = 400ms burst

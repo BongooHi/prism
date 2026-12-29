@@ -17,10 +17,19 @@
 @property (nonatomic, readonly) BOOL repeatingTrack;
 @end
 
+@interface SPTPlayerRestrictions : NSObject
+@property (nonatomic, readonly) BOOL disallowPausing;
+@property (nonatomic, readonly) BOOL disallowResuming;
+@property (nonatomic, readonly) BOOL disallowSeeking;
+@property (nonatomic, readonly) BOOL disallowSkippingToNextTrack;
+@property (nonatomic, readonly) BOOL disallowSkippingToPreviousTrack;
+@end
+
 @interface SPTPlayerState : NSObject
 @property (nonatomic, readonly) SPTPlayerTrack *track;
 @property (nonatomic, readonly) id contextURI;
 @property (nonatomic, readonly) SPTPlayerOptions *options;
+@property (nonatomic, readonly) SPTPlayerRestrictions *restrictions;
 @property (nonatomic, readonly) BOOL isPaused;
 @property (nonatomic, readonly) BOOL isPlaying;
 @property (nonatomic, readonly) BOOL isLoading;

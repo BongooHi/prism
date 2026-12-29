@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "Direct link to a decrypted Spotify 9.1.86 IPA"
+        description: "Direct link to a decrypted Spotify 9.2.4 IPA"
         required: false
-        default: "https://www.dropbox.com/scl/fi/ck3f08v4lthhpgf527h3g/com.spotify.client_9.1.86_und3fined.ipa?rlkey=erclw0539ubi6z9t4z1tvebjc&st=q8vxrs73&dl=0"
+        default: "https://www.dropbox.com/scl/fi/x5s5a72kubnzab9r89ykr/com.spotify.client-9.2.4-Decrypted.ipa?rlkey=3dpfmixw4no1l91xnzz3my07e&st=oe5wtr10&dl=1"
         type: string
       upload_method:
         description: "Where to put the result"
@@ -23,9 +23,9 @@ on:
 
 env:
   THEOS: ${{ github.workspace }}/theos
-  TARGET_SPOTIFY_VERSION: "9.1.86"
+  TARGET_SPOTIFY_VERSION: "9.2.4"
   THEOS_PLATFORM_DEB_COMPRESSION_TYPE: gzip
-  BASE_IPA_URL: "https://www.dropbox.com/scl/fi/ck3f08v4lthhpgf527h3g/com.spotify.client_9.1.86_und3fined.ipa?rlkey=erclw0539ubi6z9t4z1tvebjc&st=q8vxrs73&dl=0"
+  BASE_IPA_URL: "https://www.dropbox.com/scl/fi/x5s5a72kubnzab9r89ykr/com.spotify.client-9.2.4-Decrypted.ipa?rlkey=3dpfmixw4no1l91xnzz3my07e&st=oe5wtr10&dl=1"
 
 jobs:
   build:

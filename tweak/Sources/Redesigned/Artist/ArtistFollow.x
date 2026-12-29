@@ -50,6 +50,7 @@ static id currentProvider(void) {
     return provider;
 }
 
+%group SGRArtistFollowLegacyPlatform
 %hook SPTCollectionPlatformImplementation
 - (id)initWithCosmosDataLoader:(id)loader isGatedEntityRelationsEnabled:(BOOL)gated {
     id platform = %orig;
@@ -62,6 +63,7 @@ static id currentProvider(void) {
     return provider;
 }
 %end
+%end
 
 %hook _TtC23Collection_PlatformImpl22CollectionPlatformImpl
 - (id)stateProvider {
@@ -71,8 +73,18 @@ static id currentProvider(void) {
 }
 %end
 
+%group SGRArtistFollowLegacyMigration
 %hook _TtC23Collection_PlatformImpl27CollectionPlatformMigration
 - (id)stateProvider {
+    id provider = %orig;
+    keepProvider(provider);
+    return provider;
+}
+%end
+%end
+
+%hook _TtC23Collection_PlatformImpl29CollectionPlatformServiceImpl
+- (id)provideBaseStateProvider {
     id provider = %orig;
     keepProvider(provider);
     return provider;
@@ -125,13 +137,34 @@ static id currentProvider(void) {
 }
 %end
 
-// The Follow element asks Curation's provider, which wraps the collection one.
+%hook _TtC26AlignedCuration_CommonImpl35ACUConstrainedPlatformStateProvider
+- (id)subscribeCollectionStateForURL:(id)url completion:(id)completion {
+    keepProvider(self);
+    return %orig;
+}
+- (id)subscribeCollectionStateForURLs:(id)urls completion:(id)completion {
+    keepProvider(self);
+    return %orig;
+}
+- (id)subscribeCollectionStateForURL:(id)url inContextURL:(id)context completion:(id)completion {
+    keepProvider(self);
+    return %orig;
+}
+- (id)subscribeCollectionStateForURLs:(id)urls inContextURL:(id)context completion:(id)completion {
+    keepProvider(self);
+    return %orig;
+}
+%end
+
+// Legacy Follow element hook (selector removed in Spotify 9.2.4; guarded at runtime in %ctor).
+%group SGRArtistFollowLegacyCUP
 %hook _TtC21Curation_PlatformImpl30CUPStateProviderImplementation
 - (id)subscribeCollectionStateForURL:(id)url inContext:(id)context completion:(id)completion {
     Ivar ivar = class_getInstanceVariable(object_getClass(self), "collectionPlatformStateProvider");
     if (ivar) keepProvider(object_getIvar(self, ivar));
     return %orig;
 }
+%end
 %end
 
 #pragma mark - one subscription per page
@@ -223,5 +256,15 @@ BOOL SGRArtistFollowing(UIView *page, NSString *moreIdentifier, BOOL *following,
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    if (objc_getClass("SPTCollectionPlatformImplementation")) {
+        %init(SGRArtistFollowLegacyPlatform);
+    }
+    if (objc_getClass("_TtC23Collection_PlatformImpl27CollectionPlatformMigration")) {
+        %init(SGRArtistFollowLegacyMigration);
+    }
+    Class cupCls = objc_getClass("_TtC21Curation_PlatformImpl30CUPStateProviderImplementation");
+    if (cupCls && class_getInstanceMethod(cupCls, sel_registerName("subscribeCollectionStateForURL:inContext:completion:"))) {
+        %init(SGRArtistFollowLegacyCUP);
+    }
     SGRequireClasses(@[@"SPTCollectionPlatformState", @"_TtC23Collection_PlatformImpl35CollectionPlatformStateProviderImpl"]);
 }

@@ -255,6 +255,12 @@ static char kMorphKey;
 static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition, BOOL create) {
     SGRPlayerMorph *morph = objc_getAssociatedObject(transition, &kMorphKey);
     if (morph || !create || SGRReduceMotion()) return morph;
+    if (![transition respondsToSelector:@selector(transitioningContext)]
+        || ![transition respondsToSelector:@selector(overlayView)]
+        || ![transition respondsToSelector:@selector(barSnapshotView)]
+        || ![transition respondsToSelector:@selector(barFrame)]) {
+        return nil;
+    }
     id<UIViewControllerContextTransitioning> context = [transition transitioningContext];
     UIView *container = context.containerView, *overlay = [transition overlayView];
     if (!container || !overlay || overlay.superview != container) return nil;
@@ -264,10 +270,13 @@ static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition,
     return morph;
 }
 
+%group SGRPlayerMorphLegacy
 %hook SPTBarOverlayPresentationTransition
 - (void)setProgress:(double)progress {
     %orig;
-    [morphFor(self, YES) apply:[self progress]];
+    if ([self respondsToSelector:@selector(progress)]) {
+        [morphFor(self, YES) apply:[self progress]];
+    }
 }
 
 - (void)animationEnded:(BOOL)transitionCompleted {
@@ -288,9 +297,14 @@ static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition,
     %orig;
 }
 %end
+%end
 
 %ctor {
     if (!SGRedesignedUI()) return;
-    %init;
-    SGRequireClasses(@[@"SPTBarOverlayPresentationTransition"]);
+    // Spotify 9.2.4 retired SPTBarOverlayPresentationTransition in favor of CompactOverlayTransition.
+    // Guard initialization so 9.2.4 degrades cleanly without touching missing selectors.
+    Class legacyCls = objc_getClass("SPTBarOverlayPresentationTransition");
+    if (legacyCls && class_getInstanceMethod(legacyCls, sel_registerName("setProgress:"))) {
+        %init(SGRPlayerMorphLegacy);
+    }
 }

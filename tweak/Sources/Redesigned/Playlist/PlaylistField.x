@@ -77,12 +77,25 @@ static SGRArtworkField *fieldIn(UIView *page) {
 
 // The list paints itself the base surface from its own pass rather than through a layer that the repaint
 // hook would hear about, so it is cleared where it is laid out.
+// Renamed in Spotify 9.2.4 from FTPTouchCancellingCollectionView -> FTPPlaylistCollectionView.
+%group SGRPlaylistCollection924
+%hook _TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView
+- (void)layoutSubviews {
+    %orig;
+    UIScrollView *list = (UIScrollView *)self;
+    if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
+}
+%end
+%end
+
+%group SGRPlaylistCollectionLegacy
 %hook _TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView
 - (void)layoutSubviews {
     %orig;
     UIScrollView *list = (UIScrollView *)self;
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
 }
+%end
 %end
 
 %ctor {
@@ -104,8 +117,13 @@ static SGRArtworkField *fieldIn(UIView *page) {
     });
     if (!SGRedesignedUI()) return;
     %init;
+    if (objc_getClass("_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView")) {
+        %init(SGRPlaylistCollection924);
+    } else if (objc_getClass("_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView")) {
+        %init(SGRPlaylistCollectionLegacy);
+    }
     SGRequireClasses(@[
         @"_TtC35ListUXPlatform_FreeTierPlaylistImpl17FTPViewController",
-        @"_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView",
+        @"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView",
     ]);
 }

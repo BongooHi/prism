@@ -5,18 +5,20 @@
 // track change is heard from the lock screen's now playing info, which Spotify sets on every track.
 // A track is looked at once, so an update within it does not skip twice.
 #import <MediaPlayer/MediaPlayer.h>
+#import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "ArtistBlock.h"
 #import "Headers/SPTPlayer.h"
 #import "Headers/SPTNowPlayingPlaybackController.h"
+#import "Shared/Player/PlayerState.h"
 
 static __weak id sg_player;
 static __weak SPTNowPlayingPlaybackControllerImplementation *sg_controller;
 static NSString *sg_seenTrack;
 
 static SPTPlayerTrack *playingTrack(BOOL explain) {
-    id player = sg_player;
-    SPTPlayerState *state = [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
+    id player = sg_player ?: SGPlayer();
+    SPTPlayerState *state = [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : SGPlayerState();
     SPTPlayerTrack *track = [state respondsToSelector:@selector(track)] ? state.track : nil;
     if (!track && explain) {
         SGLog(@"artist block: no track, player %@ state %@",
@@ -52,9 +54,14 @@ static NSDictionary *blockedArtistOf(SPTPlayerTrack *track) {
 
 static void skip(SPTPlayerTrack *track, NSDictionary *artist) {
     SPTNowPlayingPlaybackControllerImplementation *controller = sg_controller;
-    id player = sg_player;
-    if (controller.canSkipNext) {
+    id player = sg_player ?: SGPlayer();
+    if (controller
+        && [controller respondsToSelector:@selector(canSkipNext)]
+        && [controller respondsToSelector:@selector(skipToNextWhileDragging:)]
+        && controller.canSkipNext) {
         [controller skipToNextWhileDragging:NO];
+    } else if ([player respondsToSelector:@selector(skipToNextTrackWithOptions:)]) {
+        [(id<SPTPlayer>)player skipToNextTrackWithOptions:nil];
     } else if ([player respondsToSelector:@selector(skipToNextTrack)]) {
         [(id<SPTPlayer>)player skipToNextTrack];
     } else {
@@ -84,12 +91,14 @@ static void trackMayHaveChanged(void) {
 }
 %end
 
+%group SGArtistSkipLegacyController
 %hook SPTNowPlayingPlaybackControllerImplementation
 - (id)initWithPlayer:(id)player testManager:(id)manager inStreamClient:(id)client {
     id controller = %orig;
     sg_controller = controller;
     return controller;
 }
+%end
 %end
 
 %hook MPNowPlayingInfoCenter
@@ -102,5 +111,9 @@ static void trackMayHaveChanged(void) {
 
 %ctor {
     %init;
-    SGRequireClasses(@[@"SPTEsperantoPlayer", @"SPTNowPlayingPlaybackControllerImplementation", @"MPNowPlayingInfoCenter"]);
+    Class legacyCls = objc_getClass("SPTNowPlayingPlaybackControllerImplementation");
+    if (legacyCls && class_getInstanceMethod(legacyCls, sel_registerName("initWithPlayer:testManager:inStreamClient:"))) {
+        %init(SGArtistSkipLegacyController);
+    }
+    SGRequireClasses(@[@"SPTEsperantoPlayer", @"MPNowPlayingInfoCenter"]);
 }

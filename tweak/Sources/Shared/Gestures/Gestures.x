@@ -4,9 +4,12 @@
 //
 // The player already answers a sideways swipe with the next track and a vertical drag with the
 // cards below, which leaves the double tap as the one gesture free to take.
+#import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Gestures.h"
 #import "Headers/SPTNowPlayingPlaybackController.h"
+#import "Headers/SPTPlayer.h"
+#import "Shared/Player/PlayerState.h"
 
 static __weak SPTNowPlayingPlaybackControllerImplementation *sg_player;
 static void (^sg_observer)(SGGestureAction action);
@@ -17,35 +20,141 @@ void SGGestureSetObserver(void (^observer)(SGGestureAction action)) {
 
 #pragma mark - what a cell does
 
-static void perform(SGGestureAction action) {
-    SPTNowPlayingPlaybackControllerImplementation *player = sg_player;
-    if (!player) return;
-    if (action != SGGestureNothing && sg_observer) sg_observer(action);
+static void performViaEsperanto(SGGestureAction action) {
+    id<SPTPlayer> esperanto = SGPlayer();
+    if (!esperanto) return;
+    SPTPlayerState *state = [esperanto respondsToSelector:@selector(state)] ? esperanto.state : SGPlayerState();
+    SPTPlayerRestrictions *restrictions = [state respondsToSelector:@selector(restrictions)] ? state.restrictions : nil;
+    SPTPlayerOptions *options = [state respondsToSelector:@selector(options)] ? state.options : nil;
+
     switch (action) {
         case SGGestureNothing:
             break;
         case SGGestureSeekBack:
-            if (player.seekingAllowed) [player seekBackwardBySeconds:SGGestureStep()];
+        case SGGestureSeekForward: {
+            if (restrictions && [restrictions respondsToSelector:@selector(disallowSeeking)] && restrictions.disallowSeeking) break;
+            if (![esperanto respondsToSelector:@selector(seekTo:)]) break;
+            double cur = [state respondsToSelector:@selector(position)] ? state.position
+                       : ([state respondsToSelector:@selector(positionAsOfTimestamp)] ? state.positionAsOfTimestamp : 0.0);
+            double dur = [state respondsToSelector:@selector(duration)] ? state.duration : 0.0;
+            double delta = (action == SGGestureSeekForward) ? (double)SGGestureStep() : -(double)SGGestureStep();
+            double target = cur + delta;
+            if (target < 0.0) target = 0.0;
+            if (dur > 0.0 && target > dur) target = dur;
+            [esperanto seekTo:target];
+            break;
+        }
+        case SGGesturePlayPause: {
+            BOOL paused = [state respondsToSelector:@selector(isPaused)] ? state.isPaused : NO;
+            if (paused) {
+                if (!(restrictions && [restrictions respondsToSelector:@selector(disallowResuming)] && restrictions.disallowResuming)
+                    && [esperanto respondsToSelector:@selector(resume:)]) {
+                    [esperanto resume:nil];
+                }
+            } else {
+                if (!(restrictions && [restrictions respondsToSelector:@selector(disallowPausing)] && restrictions.disallowPausing)
+                    && [esperanto respondsToSelector:@selector(pause:)]) {
+                    [esperanto pause:nil];
+                }
+            }
+            break;
+        }
+        case SGGestureNextTrack:
+            if (!(restrictions && [restrictions respondsToSelector:@selector(disallowSkippingToNextTrack)] && restrictions.disallowSkippingToNextTrack)
+                && [esperanto respondsToSelector:@selector(skipToNextTrackWithOptions:)]) {
+                [esperanto skipToNextTrackWithOptions:nil];
+            }
+            break;
+        case SGGesturePreviousTrack:
+            if (!(restrictions && [restrictions respondsToSelector:@selector(disallowSkippingToPreviousTrack)] && restrictions.disallowSkippingToPreviousTrack)
+                && [esperanto respondsToSelector:@selector(skipToPreviousTrackWithOptions:)]) {
+                [esperanto skipToPreviousTrackWithOptions:nil];
+            }
+            break;
+        case SGGestureShuffle:
+            if ([esperanto respondsToSelector:@selector(setShufflingContext:)]) {
+                BOOL cur = [options respondsToSelector:@selector(shufflingContext)] && options.shufflingContext;
+                [esperanto setShufflingContext:!cur];
+            }
+            break;
+        case SGGestureRepeat: {
+            BOOL repTrack = [options respondsToSelector:@selector(repeatingTrack)] && options.repeatingTrack;
+            BOOL repCtx = [options respondsToSelector:@selector(repeatingContext)] && options.repeatingContext;
+            if (!repTrack && !repCtx) {
+                if ([esperanto respondsToSelector:@selector(setRepeatingContext:)]) [esperanto setRepeatingContext:YES];
+            } else if (repCtx && !repTrack) {
+                if ([esperanto respondsToSelector:@selector(setRepeatingTrack:)]) [esperanto setRepeatingTrack:YES];
+            } else {
+                if ([esperanto respondsToSelector:@selector(setRepeatingTrack:)]) [esperanto setRepeatingTrack:NO];
+                if ([esperanto respondsToSelector:@selector(setRepeatingContext:)]) [esperanto setRepeatingContext:NO];
+            }
+            break;
+        }
+    }
+}
+
+static void perform(SGGestureAction action) {
+    SPTNowPlayingPlaybackControllerImplementation *player = sg_player;
+    id<SPTPlayer> esperanto = SGPlayer();
+    if (!player && !esperanto) return;
+    if (action != SGGestureNothing && sg_observer) sg_observer(action);
+    if (!player) {
+        performViaEsperanto(action);
+        return;
+    }
+    switch (action) {
+        case SGGestureNothing:
+            break;
+        case SGGestureSeekBack:
+            if ([player respondsToSelector:@selector(seekingAllowed)] && [player respondsToSelector:@selector(seekBackwardBySeconds:)] && player.seekingAllowed) {
+                [player seekBackwardBySeconds:SGGestureStep()];
+            } else {
+                performViaEsperanto(action);
+            }
             break;
         case SGGestureSeekForward:
-            if (player.seekingAllowed) [player seekForwardBySeconds:SGGestureStep()];
+            if ([player respondsToSelector:@selector(seekingAllowed)] && [player respondsToSelector:@selector(seekForwardBySeconds:)] && player.seekingAllowed) {
+                [player seekForwardBySeconds:SGGestureStep()];
+            } else {
+                performViaEsperanto(action);
+            }
             break;
         case SGGesturePlayPause:
-            if (player.isPaused ? !player.disallowResuming : !player.disallowPausing) {
-                [player setPaused:!player.isPaused];
+            if ([player respondsToSelector:@selector(isPaused)] && [player respondsToSelector:@selector(setPaused:)]) {
+                if (player.isPaused ? !player.disallowResuming : !player.disallowPausing) {
+                    [player setPaused:!player.isPaused];
+                }
+            } else {
+                performViaEsperanto(action);
             }
             break;
         case SGGestureNextTrack:
-            if (player.canSkipNext) [player skipToNextWhileDragging:NO];
+            if ([player respondsToSelector:@selector(canSkipNext)] && [player respondsToSelector:@selector(skipToNextWhileDragging:)]) {
+                if (player.canSkipNext) [player skipToNextWhileDragging:NO];
+            } else {
+                performViaEsperanto(action);
+            }
             break;
         case SGGesturePreviousTrack:
-            [player skipToPreviousWhileDragging:NO];
+            if ([player respondsToSelector:@selector(skipToPreviousWhileDragging:)]) {
+                [player skipToPreviousWhileDragging:NO];
+            } else {
+                performViaEsperanto(action);
+            }
             break;
         case SGGestureShuffle:
-            [player setGlobalShuffleMode:!player.isShuffling];
+            if ([player respondsToSelector:@selector(isShuffling)] && [player respondsToSelector:@selector(setGlobalShuffleMode:)]) {
+                [player setGlobalShuffleMode:!player.isShuffling];
+            } else {
+                performViaEsperanto(action);
+            }
             break;
         case SGGestureRepeat:
-            [player toggleRepeatMode];
+            if ([player respondsToSelector:@selector(toggleRepeatMode)]) {
+                [player toggleRepeatMode];
+            } else {
+                performViaEsperanto(action);
+            }
             break;
     }
 }
@@ -123,6 +232,7 @@ void SGGestureAttach(UIView *host) {
 
 #pragma mark - hooks
 
+%group SGGesturesLegacyController
 %hook SPTNowPlayingPlaybackControllerImplementation
 - (id)initWithPlayer:(id)player testManager:(id)manager inStreamClient:(id)client {
     id controller = %orig;
@@ -130,11 +240,15 @@ void SGGestureAttach(UIView *host) {
     return controller;
 }
 %end
+%end
 
 // A single tap on the cover is Spotify's way into the tilt mode, the artwork alone in 3D. That is
 // the half of a double tap that misses, so while the zones are on it would open on the way to every
 // gesture; the tap goes back to Spotify with the switch.
 %ctor {
-    %init;
-    SGRequireClasses(@[@"SPTNowPlayingPlaybackControllerImplementation"]);
+    Class legacyCls = objc_getClass("SPTNowPlayingPlaybackControllerImplementation");
+    if (legacyCls && class_getInstanceMethod(legacyCls, sel_registerName("initWithPlayer:testManager:inStreamClient:"))) {
+        %init(SGGesturesLegacyController);
+    }
+    SGRequireClasses(@[@"SPTEsperantoPlayer"]);
 }
