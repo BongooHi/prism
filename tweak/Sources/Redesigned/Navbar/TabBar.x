@@ -40,6 +40,8 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 - (void)updateBottomBackdropForCollapsed:(BOOL)collapsed;
 - (BOOL)isMorphAnimating;
 - (CGRect)compactCenterSlot;
+- (CGFloat)compactY;
+- (CGRect)expandedLeftPillRect;
 - (CGFloat)expandedHorizontalInset;
 @end
 
@@ -318,7 +320,194 @@ static BOOL isLibraryTab(UIView *source) {
     return name.length && ([name containsString:@"collection"] || [name containsString:@"library"]);
 }
 
-static char kClearPlatterKey;
+static char kClearPlatterKey, kBottomBlurViewKey;
+static const NSInteger kSGRTabBarProgressiveBlurTag = 0x50525442; // 'PRTB'
+static const CGFloat kTabBarProgressiveBlurMaxRadius = 18.0;
+static const double kTabBarProgressiveBlurRampFraction = 0.44;
+
+// Cached once per process (1x512 RGBA8 = 2 KB): smooth quintic smootherstep ramp from 0.0 (top)
+// to 1.0 (bottom) so underlying album art & headers melt seamlessly into a creamy progressive blur
+// behind the floating Mini Player & Tab Bar pills with ZERO black alpha curtain.
+static CGImageRef cachedTabBarBlurMaskImage(void) {
+    static CGImageRef maskImg = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const size_t h = 512;
+        uint8_t *buf = (uint8_t *)calloc(h, 4);
+        if (!buf) return;
+        for (size_t y = 0; y < h; y++) {
+            double t = (double)y / (double)(h - 1);
+            double u = t / kTabBarProgressiveBlurRampFraction;
+            if (u < 0.0) u = 0.0;
+            if (u > 1.0) u = 1.0;
+            double eased = u * u * u * (u * (6.0 * u - 15.0) + 10.0);
+            uint8_t a = (uint8_t)lrint(eased * 255.0);
+            buf[y * 4 + 0] = a;
+            buf[y * 4 + 1] = a;
+            buf[y * 4 + 2] = a;
+            buf[y * 4 + 3] = a;
+        }
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(buf, 1, h, 8, 4, cs,
+                                                 (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            maskImg = CGBitmapContextCreateImage(ctx);
+            CGContextRelease(ctx);
+        }
+        free(buf);
+    });
+    return maskImg;
+}
+
+@interface SGRTabBarProgressiveBlurView : UIView
+@property (nonatomic, getter=isBlurActive) BOOL blurActive;
+@end
+
+@implementation SGRTabBarProgressiveBlurView {
+    BOOL _blurActive;
+    BOOL _supported;
+    id _varBlurFilter;
+}
+
++ (Class)layerClass {
+    Class cls = NSClassFromString(@"CABackdropLayer");
+    return cls ?: CALayer.class;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.tag = kSGRTabBarProgressiveBlurTag;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.layer.backgroundColor = NULL;
+    self.hidden = YES;
+
+    Class backdropCls = NSClassFromString(@"CABackdropLayer");
+    Class filterCls = NSClassFromString(@"CAFilter");
+    SEL filterSel = NSSelectorFromString(@"filterWithType:");
+    CGImageRef mask = cachedTabBarBlurMaskImage();
+    if (backdropCls && [self.layer isKindOfClass:backdropCls] && [filterCls respondsToSelector:filterSel] && mask) {
+        id vblur = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, filterSel, @"variableBlur");
+        if (vblur) {
+            [vblur setValue:@(kTabBarProgressiveBlurMaxRadius) forKey:@"inputRadius"];
+            [vblur setValue:(__bridge id)mask forKey:@"inputMaskImage"];
+            [vblur setValue:@YES forKey:@"inputNormalizeEdges"];
+            _varBlurFilter = vblur;
+            SEL scaleSel = NSSelectorFromString(@"setScale:");
+            if ([self.layer respondsToSelector:scaleSel]) {
+                ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.layer, scaleSel, 0.5);
+            }
+            self.layer.filters = nil;
+            _supported = YES;
+        }
+    }
+    return self;
+}
+
+- (void)dealloc {
+    self.layer.filters = nil;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) {
+        _blurActive = NO;
+        self.layer.filters = nil;
+        self.hidden = YES;
+    }
+}
+
+- (BOOL)isBlurActive { return _blurActive; }
+
+- (void)setBlurActive:(BOOL)active {
+    BOOL want = active && _supported && _varBlurFilter != nil && !SGAppIsBackgrounded() && (self.window != nil || self.superview != nil);
+    if (_blurActive == want && self.hidden == !want) {
+        if (want && (self.layer.filters.count != 1 || self.layer.filters.firstObject != _varBlurFilter)) {
+            self.layer.filters = @[_varBlurFilter];
+        } else if (!want && self.layer.filters.count > 0) {
+            self.layer.filters = nil;
+        }
+        return;
+    }
+    _blurActive = want;
+    self.layer.filters = want ? @[_varBlurFilter] : nil;
+    self.hidden = !want;
+}
+
+@end
+
+static UIViewController *containerOf(UIView *stockBar);
+
+static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapsed) {
+    if (!container || !container.isViewLoaded) return;
+    UIView *root = container.view;
+    if (root.bounds.size.width < 120.0 || root.bounds.size.height < 200.0) return;
+
+    SGRTabBarProgressiveBlurView *blur = objc_getAssociatedObject(root, &kBottomBlurViewKey);
+    if (!blur) {
+        for (UIView *sub in [root.subviews copy]) {
+            if (sub.tag == kSGRTabBarProgressiveBlurTag) [sub removeFromSuperview];
+        }
+        blur = [[SGRTabBarProgressiveBlurView alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(root, &kBottomBlurViewKey, blur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    UIView *stockBar = sg_stockBar;
+    BOOL barVisible = stockBar != nil && stockBar.window != nil && !stockBar.hidden && stockBar.alpha > 0.05 && [stockBar isDescendantOfView:root];
+    if (!barVisible || !SGRUsesAppleMusicBars() || SGAppIsBackgrounded()) {
+        blur.blurActive = NO;
+        return;
+    }
+
+    // Place strictly behind stockBar (and therefore behind both the floating Tab Bar & Mini Player)
+    // and above contentViewController.view so scrolling covers & headers blur smoothly behind the pills.
+    UIView *barAncestor = stockBar;
+    while (barAncestor.superview && barAncestor.superview != root) {
+        barAncestor = barAncestor.superview;
+    }
+    if (barAncestor.superview == root) {
+        NSUInteger barIdx = [root.subviews indexOfObject:barAncestor];
+        if (blur.superview != root || [root.subviews indexOfObject:blur] != (barIdx > 0 ? barIdx - 1 : 0)) {
+            [root insertSubview:blur belowSubview:barAncestor];
+        }
+    } else if (blur.superview != root) {
+        [root addSubview:blur];
+    }
+
+    CGRect stockFrame = [root convertRect:stockBar.bounds fromView:stockBar];
+    CGFloat rootH = root.bounds.size.height;
+    if (CGRectGetMinY(stockFrame) >= rootH - 4.0) {
+        blur.blurActive = NO;
+        return;
+    }
+
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    CGFloat safeBottom = root.safeAreaInsets.bottom;
+    CGFloat topOfBars;
+    if (collapsed) {
+        CGFloat compactY = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
+                                 : (rootH - safeBottom - kAppleCompactH - 9.0);
+        topOfBars = compactY;
+    } else {
+        CGFloat expandedTabY = apple
+            ? [root convertPoint:CGPointMake(0, [apple expandedLeftPillRect].origin.y) fromView:apple].y
+            : (rootH - safeBottom - kAppleFallbackSide - 2.0);
+        CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
+        BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
+        // When stacked, Mini Player sits 6pt above the tab bar (~58pt above expandedTabY).
+        topOfBars = hasMini ? MIN(expandedTabY - 58.0, miniCard.origin.y) : expandedTabY;
+    }
+
+    CGFloat leadIn = collapsed ? 28.0 : 34.0;
+    CGFloat blurTop = MAX(0.0, round(topOfBars - leadIn));
+    CGFloat blurH = MAX(0.0, rootH - blurTop);
+    CGRect targetFrame = CGRectMake(0.0, blurTop, root.bounds.size.width, blurH);
+    if (!CGRectEqualToRect(blur.frame, targetFrame)) {
+        blur.frame = targetFrame;
+    }
+    blur.blurActive = (blurH >= 40.0);
+}
 
 // Upgrades SGRSystemTabBar's internal iOS 26 glass platter (Spotify bar style) to unified UIGlassEffectStyleRegular.
 static void upgradeTabBarPlatterToRegularGlass(UITabBar *tabBar) {
@@ -805,9 +994,9 @@ static void applyClearIconShadow(UIView *view) {
     return _inMorphAnim || (_morphAnim && _morphAnim.state == UIViewAnimatingStateActive);
 }
 
-- (void)updateBottomBackdropForCollapsed:(__unused BOOL)collapsed {
-    // Clear Liquid Glass (UIGlassEffectStyleClear) refracts underlying content directly;
-    // zero stacked backdrop blur or dark scrim underneath the floating pills.
+- (void)updateBottomBackdropForCollapsed:(BOOL)collapsed {
+    UIViewController *container = containerOf(self.stockBar ?: sg_stockBar);
+    if (container) syncBottomProgressiveBlur(container, collapsed);
 }
 
 - (void)applyGeometryForCollapsed:(BOOL)collapsed {
@@ -917,6 +1106,7 @@ static void applyClearIconShadow(UIView *view) {
         _animTargetContracted = collapsed;
         _inMorphAnim = NO;
         [self applyGeometryForCollapsed:collapsed];
+        [self updateBottomBackdropForCollapsed:collapsed];
         SGRNowPlayingBarFinishCoordinatedState(collapsed);
         return;
     }
@@ -952,6 +1142,7 @@ static void applyClearIconShadow(UIView *view) {
         __strong typeof(weakSelf) strong = weakSelf;
         if (!strong) return;
         [strong applyGeometryForCollapsed:collapsed];
+        [strong updateBottomBackdropForCollapsed:collapsed];
         SGRNowPlayingBarApplyCoordinatedState(collapsed);
     }];
     [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
@@ -1207,6 +1398,7 @@ static void syncBar(UIView *stockBar) {
     logBarOnce(bar);
     UIViewController *container = containerOf(stockBar);
     suppressTabBarContainerCurtains(container);
+    if (container) syncBottomProgressiveBlur(container, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
     makeRoom(container);
 }
 
@@ -1281,6 +1473,7 @@ static void itemDidLayOut(UIView *item) {
 - (void)viewDidLayoutSubviews {
     %orig;
     suppressTabBarContainerCurtains((UIViewController *)self);
+    syncBottomProgressiveBlur((UIViewController *)self, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
 }
 - (void)setSelectedViewController:(UIViewController *)controller {
     %orig;
@@ -1294,6 +1487,7 @@ static void itemDidLayOut(UIView *item) {
 - (void)viewSafeAreaInsetsDidChange {
     %orig;
     suppressTabBarContainerCurtains((UIViewController *)self);
+    syncBottomProgressiveBlur((UIViewController *)self, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
     makeRoom((UIViewController *)self);
 }
 %end
@@ -1347,6 +1541,7 @@ static void itemDidLayOut(UIView *item) {
 - (void)viewDidLayoutSubviews {
     %orig;
     suppressTabBarContainerCurtains((UIViewController *)self);
+    syncBottomProgressiveBlur((UIViewController *)self, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
 }
 %end
 %end
@@ -1446,6 +1641,13 @@ static CFTimeInterval sg_lastTabBarFlipTime;
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationDidBecomeActiveNotification]) {
+        [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            UIViewController *container = sg_stockBar ? containerOf(sg_stockBar) : nil;
+            if (container) syncBottomProgressiveBlur(container, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
+        }];
+    }
     if (objc_getClass("_TtC23NavigationUI_TabBarImpl18TabBarGradientView")) {
         %init(SGRTabBarGradientCurtainHook);
     }

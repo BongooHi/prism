@@ -108,6 +108,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
 @implementation SGRAppleMiniBar {
     UIVisualEffectView *_glassView;
+    UIView *_trackClipHost;
+    UIView *_outgoingSnapshot;
     UIImageView *_artworkView;
     AVPlayerLayer *_miniCanvasLayer;
     UIView *_textWrap;
@@ -121,6 +123,11 @@ static void triggerSpotifyBarOpen(UIView *root) {
     UIPanGestureRecognizer *_swipePan;
     NSString *_lastTrackURI;
     NSInteger _lastPausedState;
+    NSInteger _pendingSlideDir;
+    CFTimeInterval _pendingSlideAt;
+    BOOL _swipeCommitted;
+    NSUInteger _trackTransitionGen;
+    UIViewPropertyAnimator *_trackTransitionAnim;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -155,6 +162,14 @@ static void triggerSpotifyBarOpen(UIView *root) {
     [_glassView addGestureRecognizer:_swipePan];
     [_openTap requireGestureRecognizerToFail:_swipePan];
 
+    // Clipped track content host (artwork + title + artist) anchored left of Play/Pause & Next
+    // so directional slide + crossfade track transitions stay neatly clipped inside the pill.
+    _trackClipHost = [UIView new];
+    _trackClipHost.backgroundColor = UIColor.clearColor;
+    _trackClipHost.clipsToBounds = YES;
+    _trackClipHost.userInteractionEnabled = NO;
+    [_glassView.contentView addSubview:_trackClipHost];
+
     _artworkView = [UIImageView new];
     _artworkView.contentMode = UIViewContentModeScaleAspectFill;
     _artworkView.clipsToBounds = YES;
@@ -164,14 +179,14 @@ static void triggerSpotifyBarOpen(UIView *root) {
     _miniCanvasLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
     _miniCanvasLayer.opacity = 0.0f;
     [_artworkView.layer addSublayer:_miniCanvasLayer];
-    [_glassView.contentView addSubview:_artworkView];
+    [_trackClipHost addSubview:_artworkView];
 
     _textWrap = [UIView new];
     _textWrap.userInteractionEnabled = NO;
     _textWrap.clipsToBounds = YES;
     _textFadeMaskView = [[SGRMiniBarFadeMaskView alloc] initWithFrame:CGRectZero];
     _textWrap.maskView = _textFadeMaskView;
-    [_glassView.contentView addSubview:_textWrap];
+    [_trackClipHost addSubview:_textWrap];
 
     _textInner = [UIView new];
     _textInner.userInteractionEnabled = NO;
@@ -268,6 +283,7 @@ static void triggerSpotifyBarOpen(UIView *root) {
 }
 
 - (void)dealloc {
+    [self cancelTrackTransitionCleanup];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [[SGCanvasManager shared] unregisterSurfaceForRole:SGCanvasSurfaceMiniBar];
 }
@@ -313,9 +329,133 @@ static void triggerSpotifyBarOpen(UIView *root) {
     else dispatch_async(dispatch_get_main_queue(), ^{ [self syncFromState:state]; });
 }
 
+- (UIView *)buildOutgoingTrackSnapshot {
+    CGRect clipBounds = _trackClipHost.bounds;
+    if (clipBounds.size.width < 20.0 || clipBounds.size.height < 20.0) return nil;
+    UIView *snap = [[UIView alloc] initWithFrame:clipBounds];
+    snap.backgroundColor = UIColor.clearColor;
+    snap.userInteractionEnabled = NO;
+    snap.clipsToBounds = YES;
+
+    if (_artworkView.image) {
+        UIImageView *artCopy = [[UIImageView alloc] initWithFrame:_artworkView.frame];
+        artCopy.image = _artworkView.image;
+        artCopy.contentMode = UIViewContentModeScaleAspectFill;
+        artCopy.clipsToBounds = YES;
+        artCopy.layer.cornerRadius = _artworkView.layer.cornerRadius;
+        artCopy.alpha = _artworkView.alpha;
+        [snap addSubview:artCopy];
+    }
+
+    UIView *textWrapCopy = [[UIView alloc] initWithFrame:_textWrap.frame];
+    textWrapCopy.backgroundColor = UIColor.clearColor;
+    textWrapCopy.clipsToBounds = YES;
+    SGRMiniBarFadeMaskView *maskCopy = [[SGRMiniBarFadeMaskView alloc] initWithFrame:textWrapCopy.bounds];
+    textWrapCopy.maskView = maskCopy;
+
+    UILabel *tCopy = [[UILabel alloc] initWithFrame:_titleLabel.frame];
+    tCopy.text = _titleLabel.text;
+    tCopy.font = _titleLabel.font;
+    tCopy.textColor = _titleLabel.textColor;
+    tCopy.lineBreakMode = NSLineBreakByClipping;
+    tCopy.alpha = _textInner.alpha;
+    [textWrapCopy addSubview:tCopy];
+
+    if (!_compact && _artistLabel.text.length) {
+        UILabel *aCopy = [[UILabel alloc] initWithFrame:_artistLabel.frame];
+        aCopy.text = _artistLabel.text;
+        aCopy.font = _artistLabel.font;
+        aCopy.textColor = _artistLabel.textColor;
+        aCopy.lineBreakMode = NSLineBreakByClipping;
+        aCopy.alpha = _artistLabel.alpha * _textInner.alpha;
+        [textWrapCopy addSubview:aCopy];
+    }
+    [snap addSubview:textWrapCopy];
+    return snap;
+}
+
+- (void)cancelTrackTransitionCleanup {
+    if (_trackTransitionAnim) {
+        [_trackTransitionAnim stopAnimation:YES];
+        _trackTransitionAnim = nil;
+    }
+    if (_outgoingSnapshot) {
+        [_outgoingSnapshot removeFromSuperview];
+        _outgoingSnapshot = nil;
+    }
+}
+
+- (void)runIncomingTrackSlideWithDirection:(NSInteger)dir outgoingSnapshot:(UIView *)outgoing {
+    [self cancelTrackTransitionCleanup];
+    NSUInteger gen = ++_trackTransitionGen;
+    _swipeCommitted = NO;
+
+    CGFloat slide = _compact ? 22.0 : 28.0;
+    if (outgoing) {
+        _outgoingSnapshot = outgoing;
+        [_trackClipHost insertSubview:outgoing belowSubview:_artworkView];
+    }
+
+    CGAffineTransform inStart = CGAffineTransformMakeTranslation(-dir * slide, 0);
+    _artworkView.transform = inStart;
+    _textInner.transform = inStart;
+    _artworkView.alpha = 0.0;
+    _textInner.alpha = 0.0;
+
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86 initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.32 timingParameters:timing];
+    __weak typeof(self) weakSelf = self;
+    [anim addAnimations:^{
+        __strong typeof(weakSelf) strong = weakSelf;
+        if (!strong) return;
+        if (strong->_outgoingSnapshot) {
+            strong->_outgoingSnapshot.transform = CGAffineTransformMakeTranslation(dir * slide, 0);
+            strong->_outgoingSnapshot.alpha = 0.0;
+        }
+        strong->_artworkView.transform = CGAffineTransformIdentity;
+        strong->_textInner.transform = CGAffineTransformIdentity;
+        strong->_artworkView.alpha = 1.0;
+        strong->_textInner.alpha = 1.0;
+    }];
+    [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        __strong typeof(weakSelf) strong = weakSelf;
+        if (!strong || strong->_trackTransitionGen != gen) return;
+        strong->_trackTransitionAnim = nil;
+        if (strong->_outgoingSnapshot) {
+            [strong->_outgoingSnapshot removeFromSuperview];
+            strong->_outgoingSnapshot = nil;
+        }
+        strong->_artworkView.transform = CGAffineTransformIdentity;
+        strong->_textInner.transform = CGAffineTransformIdentity;
+        strong->_artworkView.alpha = 1.0;
+        strong->_textInner.alpha = 1.0;
+    }];
+    _trackTransitionAnim = anim;
+    [anim startAnimation];
+}
+
 - (void)syncFromState:(SPTPlayerState *)state {
     if (SGAppIsBackgrounded()) return;
     SPTPlayerTrack *track = state.track;
+    NSString *uri = SGURIString(track.URI);
+    BOOL trackChanged = (uri.length > 0 && _lastTrackURI.length > 0 && ![uri isEqualToString:_lastTrackURI]);
+
+    // Capture outgoing visual snapshot BEFORE mutating labels/artwork so non-swipe skips & clicks
+    // animate cleanly with a directional slide + crossfade (rapid skips coalesce cleanly).
+    BOOL shouldAnimateSwap = trackChanged && self.window != nil && !self.hidden && self.alpha > 0.01 && !SGRReduceMotion();
+    NSInteger slideDir = -1;
+    UIView *outgoingSnap = nil;
+    if (shouldAnimateSwap) {
+        CFTimeInterval now = CACurrentMediaTime();
+        if (_pendingSlideDir != 0 && (now - _pendingSlideAt) < 1.2) {
+            slideDir = _pendingSlideDir;
+        }
+        _pendingSlideDir = 0;
+        if (!_swipeCommitted) {
+            outgoingSnap = [self buildOutgoingTrackSnapshot];
+        }
+    }
+
     NSString *title = track.trackTitle;
     if (title.length) {
         if (![_titleLabel.text isEqualToString:title]) _titleLabel.text = title;
@@ -345,10 +485,9 @@ static void triggerSpotifyBarOpen(UIView *root) {
     // Reuse SGRNowPlayingArtwork (already fetched by SGRBridges) to avoid duplicate full-res downloads.
     NSString *artURI = nil;
     UIImage *hd = SGRNowPlayingArtwork(&artURI, NULL);
-    if (hd && _artworkView.image != hd) {
+    if (hd && (!uri.length || [artURI isEqualToString:uri]) && _artworkView.image != hd) {
         _artworkView.image = hd;
     }
-    NSString *uri = SGURIString(track.URI);
     if (uri.length && ![uri isEqualToString:_lastTrackURI]) {
         _lastTrackURI = [uri copy];
         if (!(hd && [artURI isEqualToString:uri])) {
@@ -365,6 +504,10 @@ static void triggerSpotifyBarOpen(UIView *root) {
             }
         }
     }
+
+    if (shouldAnimateSwap) {
+        [self runIncomingTrackSlideWithDirection:slideDir outgoingSnapshot:outgoingSnap];
+    }
 }
 
 - (void)tapPlayPause {
@@ -379,6 +522,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
 }
 
 - (void)tapNext {
+    _pendingSlideDir = -1;
+    _pendingSlideAt = CACurrentMediaTime();
     id<SPTPlayer> player = SGPlayer();
     if ([player respondsToSelector:@selector(skipToNextTrackWithOptions:)]) [player skipToNextTrackWithOptions:nil];
     else if ([player respondsToSelector:@selector(skipToNextTrack)]) [player skipToNextTrack];
@@ -386,6 +531,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
 }
 
 - (void)tapPrevious {
+    _pendingSlideDir = 1;
+    _pendingSlideAt = CACurrentMediaTime();
     id<SPTPlayer> player = SGPlayer();
     if ([player respondsToSelector:@selector(skipToPreviousTrackWithOptions:)]) [player skipToPreviousTrackWithOptions:nil];
     SGPlayFeedback(SGFeedbackSkip);
@@ -394,8 +541,11 @@ static void triggerSpotifyBarOpen(UIView *root) {
 - (void)animateTrackContentResetWithDirection:(NSInteger)dir {
     __weak typeof(self) weakSelf = self;
     if (dir != 0) {
-        CGFloat slide = _compact ? 14.0 : 20.0;
-        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+        [self cancelTrackTransitionCleanup];
+        NSUInteger gen = ++_trackTransitionGen;
+        _swipeCommitted = YES;
+        CGFloat slide = _compact ? 22.0 : 28.0;
+        [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
             __strong typeof(weakSelf) strong = weakSelf;
             if (!strong) return;
             CGAffineTransform outTx = CGAffineTransformMakeTranslation(dir * slide, 0);
@@ -403,23 +553,20 @@ static void triggerSpotifyBarOpen(UIView *root) {
             strong->_textInner.transform = outTx;
             strong->_artworkView.alpha = 0.0;
             strong->_textInner.alpha = 0.0;
-        } completion:^(__unused BOOL finished) {
+        } completion:nil];
+        // Safety fallback if Spotify rejects the skip (e.g. end of queue or restart-track on Prev):
+        // smoothly spring the current track back into place so the capsule can never stay blank.
+        NSString *uriBefore = [_lastTrackURI copy];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strong = weakSelf;
-            if (!strong) return;
-            CGAffineTransform inTx = CGAffineTransformMakeTranslation(-dir * slide, 0);
-            strong->_artworkView.transform = inTx;
-            strong->_textInner.transform = inTx;
-            [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-                __strong typeof(weakSelf) inner = weakSelf;
-                if (!inner) return;
-                inner->_artworkView.transform = CGAffineTransformIdentity;
-                inner->_textInner.transform = CGAffineTransformIdentity;
-                inner->_artworkView.alpha = 1.0;
-                inner->_textInner.alpha = 1.0;
-            } completion:nil];
-        }];
+            if (!strong || strong->_trackTransitionGen != gen) return;
+            if ([strong->_lastTrackURI isEqualToString:uriBefore]) {
+                [strong runIncomingTrackSlideWithDirection:dir outgoingSnapshot:nil];
+            }
+        });
         return;
     }
+    _swipeCommitted = NO;
     [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
         __strong typeof(weakSelf) strong = weakSelf;
         if (!strong) return;
@@ -507,6 +654,8 @@ static void triggerSpotifyBarOpen(UIView *root) {
 
     CGFloat tx = artX + artSide + (_compact ? 8.0 : 11.0);
     CGFloat playLeft = b.size.width - rightPad - kBtnW * 2.0 - btnGap;
+    CGRect clipFrame = CGRectMake(0.0, 0.0, MAX(40.0, playLeft - 2.0), b.size.height);
+    if (!CGRectEqualToRect(_trackClipHost.frame, clipFrame)) _trackClipHost.frame = clipFrame;
     CGFloat tw = MAX(20.0, playLeft - tx - 6.0);
     _textWrap.bounds = CGRectMake(0, 0, tw, b.size.height);
     _textWrap.center = CGPointMake(tx + tw / 2.0, midY);

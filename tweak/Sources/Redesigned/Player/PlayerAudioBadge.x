@@ -293,6 +293,8 @@ void SGRPlayerPresentAudioRoutePopover(void) {
 
 #pragma mark - Flat Matte Audio Quality Badge (NO Liquid Glass, below scrub bar)
 
+static void placeQualityPill(UIView *host, BOOL relayoutStack);
+
 @interface SGRAudioQualityPill : UIControl <SGPlayerStateObserver>
 @end
 
@@ -308,6 +310,8 @@ void SGRPlayerPresentAudioRoutePopover(void) {
     if (!(self = [super initWithFrame:frame])) return nil;
     // Pure bare text + tiny waveform glyph (no background pill, no Liquid Glass).
     self.backgroundColor = UIColor.clearColor;
+    [self setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
     _glyph = [UIImageView new];
     _glyph.contentMode = UIViewContentModeScaleAspectFit;
@@ -318,7 +322,13 @@ void SGRPlayerPresentAudioRoutePopover(void) {
     _label = [UILabel new];
     _label.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
     _label.textColor = [UIColor colorWithWhite:1 alpha:0.66];
+    _label.numberOfLines = 1;
+    _label.lineBreakMode = NSLineBreakByClipping;
+    _label.adjustsFontSizeToFitWidth = YES;
+    _label.minimumScaleFactor = 0.85;
+    _label.allowsDefaultTighteningForTruncation = NO;
     _label.userInteractionEnabled = NO;
+    [_label setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [self addSubview:_label];
 
     [self addTarget:self action:@selector(openPopover) forControlEvents:UIControlEventTouchUpInside];
@@ -342,6 +352,14 @@ void SGRPlayerPresentAudioRoutePopover(void) {
     if (self.window && !self.hidden && !SGAppIsBackgrounded()) [self refresh];
 }
 
+- (CGSize)measurePillSize {
+    CGSize textSize = [_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, 24.0)];
+    // Generous horizontal slack (+6pt) so swizzled/custom fonts like Nunito never clip or truncate.
+    CGFloat w = 8.0 + 10.0 + 4.0 + ceil(textSize.width) + 6.0 + 8.0;
+    CGFloat h = MAX(19.0, ceil(_label.font.lineHeight) + 4.0);
+    return CGSizeMake(w, h);
+}
+
 - (void)refresh {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self refresh]; });
@@ -361,19 +379,27 @@ void SGRPlayerPresentAudioRoutePopover(void) {
     if (![_lastText isEqualToString:text]) {
         _lastText = [text copy];
         _label.text = text;
-        CGSize textSize = [_label sizeThatFits:CGSizeMake(240, 19)];
-        _cachedSize = CGSizeMake(8 + 10 + 4 + ceil(textSize.width) + 8, 19);
+        _cachedSize = [self measurePillSize];
         self.accessibilityLabel = [NSString stringWithFormat:@"Audio quality: %@. Tap for output route.", text];
         changed = YES;
     }
-    if (changed) [self setNeedsLayout];
+    if (changed) {
+        [self invalidateIntrinsicContentSize];
+        [self setNeedsLayout];
+        // Immediately re-measure & resize pill.frame in the player host so switching from a short
+        // placeholder ("Active Stream") to "Very High · 320 kbps OGG" never leaves a stale narrow frame.
+        if (self.superview) {
+            placeQualityPill(self.superview, NO);
+        }
+    }
+}
+
+- (CGSize)intrinsicContentSize {
+    return [self intrinsicPillSize];
 }
 
 - (CGSize)intrinsicPillSize {
-    if (_cachedSize.width < 1) {
-        CGSize textSize = [_label sizeThatFits:CGSizeMake(240, 19)];
-        _cachedSize = CGSizeMake(8 + 10 + 4 + ceil(textSize.width) + 8, 19);
-    }
+    _cachedSize = [self measurePillSize];
     return _cachedSize;
 }
 
@@ -384,7 +410,7 @@ void SGRPlayerPresentAudioRoutePopover(void) {
     if (!CGRectEqualToRect(_glyph.frame, glyphFrame)) _glyph.frame = glyphFrame;
     CGFloat lh = ceil(_label.font.lineHeight);
     CGRect labelFrame = CGRectMake(22, round(labelMidY - lh * 0.5),
-                                   MAX(0, self.bounds.size.width - 30), lh);
+                                   MAX(0, self.bounds.size.width - 28), lh);
     if (!CGRectEqualToRect(_label.frame, labelFrame)) _label.frame = labelFrame;
 }
 
@@ -450,9 +476,11 @@ static void placeQualityPill(UIView *host, BOOL relayoutStack) {
     }
 
     CGSize sz = [pill intrinsicPillSize];
-    CGFloat x = round((host.bounds.size.width - sz.width) / 2.0);
+    CGFloat maxW = MAX(120.0, host.bounds.size.width - 36.0);
+    CGFloat pillW = MIN(sz.width, maxW);
+    CGFloat x = round((host.bounds.size.width - pillW) / 2.0);
     CGFloat y = round(CGRectGetMaxY(scrubRect) + 6.0);
-    CGRect frame = CGRectMake(x, y, sz.width, sz.height);
+    CGRect frame = CGRectMake(x, y, pillW, sz.height);
     if (!CGRectEqualToRect(pill.frame, frame)) pill.frame = frame;
 }
 

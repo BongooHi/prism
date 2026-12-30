@@ -1359,7 +1359,7 @@ static SGMixedHaptic mixBandsLive(const SGMusicBandFrame *b) {
 }
 
 static CHHapticEngine *sg_engine;
-static BOOL sg_engineRunning;
+static atomic_bool sg_engineRunning;
 static BOOL sg_engineIsStandalone;
 static atomic_bool sg_engineStopped;
 static atomic_bool sg_engineResetNeeded;
@@ -1377,6 +1377,19 @@ static double sg_backoffSec = kInitialRetryBackoff;
 static uint32_t sg_consecutiveFailures;
 static id<CHHapticPatternPlayer> sg_transientPool[kTransientPoolSize];
 static NSUInteger sg_transientSlot;
+
+// Thread-safe foreground + running gate checked immediately before any CoreHaptics call so the
+// worker thread never invokes CHHapticEngine / pattern players after iOS stops the engine on
+// resign-active, backgrounding, lock, or audio session interruption.
+static inline BOOL canUseHapticEngineNow(void) {
+    return atomic_load_explicit(&sg_listening, memory_order_acquire)
+        && atomic_load_explicit(&sg_active, memory_order_acquire)
+        && !SGAppIsBackgrounded()
+        && !atomic_load_explicit(&sg_interrupted, memory_order_acquire)
+        && atomic_load_explicit(&sg_engineRunning, memory_order_acquire)
+        && !atomic_load_explicit(&sg_engineStopped, memory_order_acquire)
+        && !atomic_load_explicit(&sg_engineResetNeeded, memory_order_acquire);
+}
 
 static void clearTransientPool(void) {
     for (NSUInteger i = 0; i < kTransientPoolSize; i++) sg_transientPool[i] = nil;
@@ -1396,6 +1409,18 @@ static void scheduleBackoff(double now, NSString *context, NSError *error) {
     }
 }
 
+static void markEngineStoppedAfterException(NSString *context, NSException *ex) {
+    atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
+    atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
+    sg_continuousPlaying = NO;
+    sg_continuousPlayer = nil;
+    clearTransientPool();
+    NSError *wrapped = [NSError errorWithDomain:@"SGMusicHapticsException"
+                                           code:-1
+                                       userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@: %@", ex.name ?: @"NSException", ex.reason ?: @""]}];
+    scheduleBackoff(hostSeconds(mach_absolute_time()), context, wrapped);
+}
+
 static void resetBackoffState(void) {
     sg_retryAt = 0.0;
     sg_backoffSec = kInitialRetryBackoff;
@@ -1404,8 +1429,17 @@ static void resetBackoffState(void) {
 }
 
 static void stopEngine(BOOL tearDownEngine) {
-    if (sg_continuousPlayer && sg_continuousPlaying) {
-        [sg_continuousPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+    BOOL wasRunning = atomic_exchange_explicit(&sg_engineRunning, false, memory_order_acq_rel);
+    BOOL sysStopped = atomic_load_explicit(&sg_engineStopped, memory_order_acquire)
+                   || atomic_load_explicit(&sg_engineResetNeeded, memory_order_acquire);
+    BOOL safeToCallEngine = wasRunning && !sysStopped && atomic_load_explicit(&sg_active, memory_order_acquire) && !SGAppIsBackgrounded();
+
+    if (sg_continuousPlayer && sg_continuousPlaying && safeToCallEngine) {
+        @try {
+            [sg_continuousPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+        } @catch (NSException *ex) {
+            recordEngineError(@"stopEngine.stopAtTime", [NSError errorWithDomain:@"SGMusicHapticsException" code:-1 userInfo:@{NSLocalizedDescriptionKey: ex.reason ?: @"exception"}]);
+        }
     }
     sg_continuousPlaying = NO;
     sg_lastSentIntensity = -1.0f;
@@ -1414,15 +1448,20 @@ static void stopEngine(BOOL tearDownEngine) {
     sg_smoothSharpness = 0.12f;
     sg_lastTransientAt = 0.0;
     clearTransientPool();
-    if (sg_engine && sg_engineRunning) {
-        [sg_engine stopWithCompletionHandler:^(__unused NSError *error) {}];
+    if (sg_engine && wasRunning && !sysStopped) {
+        @try {
+            [sg_engine stopWithCompletionHandler:^(__unused NSError *error) {}];
+        } @catch (NSException *ex) {
+            recordEngineError(@"stopEngine.stop", [NSError errorWithDomain:@"SGMusicHapticsException" code:-1 userInfo:@{NSLocalizedDescriptionKey: ex.reason ?: @"exception"}]);
+        }
     }
-    sg_engineRunning = NO;
-    if (tearDownEngine) {
+    if (tearDownEngine || sysStopped) {
         sg_continuousPlayer = nil;
-        sg_engine = nil;
-        sg_engineIsStandalone = NO;
-        atomic_store_explicit(&sg_diagStandaloneMode, false, memory_order_relaxed);
+        if (tearDownEngine) {
+            sg_engine = nil;
+            sg_engineIsStandalone = NO;
+            atomic_store_explicit(&sg_diagStandaloneMode, false, memory_order_relaxed);
+        }
     }
     if (atomic_load_explicit(&sg_diagEngineState, memory_order_relaxed) != SGEngineStateUnsupported) {
         SGEngineState idleState = atomic_load_explicit(&sg_appleYielding, memory_order_acquire)
@@ -1435,16 +1474,21 @@ static CHHapticEngine *createConfiguredEngine(BOOL preferStandalone, NSError **o
     NSError *error = nil;
     CHHapticEngine *engine = nil;
     BOOL usedStandalone = preferStandalone;
-    if (!preferStandalone) {
-        engine = [[CHHapticEngine alloc] initWithAudioSession:AVAudioSession.sharedInstance error:&error];
-        if (!engine) {
-            error = nil;
+    @try {
+        if (!preferStandalone) {
+            engine = [[CHHapticEngine alloc] initWithAudioSession:AVAudioSession.sharedInstance error:&error];
+            if (!engine) {
+                error = nil;
+                engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+                usedStandalone = YES;
+            }
+        } else {
             engine = [[CHHapticEngine alloc] initAndReturnError:&error];
             usedStandalone = YES;
         }
-    } else {
-        engine = [[CHHapticEngine alloc] initAndReturnError:&error];
-        usedStandalone = YES;
+    } @catch (NSException *ex) {
+        error = [NSError errorWithDomain:@"SGMusicHapticsException" code:-1 userInfo:@{NSLocalizedDescriptionKey: ex.reason ?: @"init exception"}];
+        engine = nil;
     }
     if (!engine || error) {
         if (outError) *outError = error;
@@ -1453,12 +1497,14 @@ static CHHapticEngine *createConfiguredEngine(BOOL preferStandalone, NSError **o
     engine.playsHapticsOnly = YES;
     engine.autoShutdownEnabled = NO;
     engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+        atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
         atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
         atomic_store_explicit(&sg_diagEngineState, SGEngineStateStopped, memory_order_relaxed);
         recordEngineError([NSString stringWithFormat:@"stoppedHandler(reason=%ld)", (long)reason], nil);
         SGLog(@"music haptics: engine stopped (reason %ld)", (long)reason);
     };
     engine.resetHandler = ^{
+        atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
         atomic_store_explicit(&sg_engineResetNeeded, true, memory_order_release);
         atomic_store_explicit(&sg_diagEngineState, SGEngineStateResetting, memory_order_relaxed);
         recordEngineError(@"resetHandler fired", nil);
@@ -1470,6 +1516,10 @@ static CHHapticEngine *createConfiguredEngine(BOOL preferStandalone, NSError **o
 }
 
 static BOOL ensureEngineAndContinuousPlayer(void) {
+    if (!atomic_load_explicit(&sg_active, memory_order_acquire) || SGAppIsBackgrounded() ||
+        atomic_load_explicit(&sg_interrupted, memory_order_acquire)) {
+        return NO;
+    }
     static BOOL supported, checked;
     if (!checked) {
         checked = YES;
@@ -1489,7 +1539,7 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
     if (atomic_exchange_explicit(&sg_engineResetNeeded, false, memory_order_acq_rel)) {
         stopEngine(YES);
     } else if (atomic_exchange_explicit(&sg_engineStopped, false, memory_order_acq_rel)) {
-        sg_engineRunning = NO;
+        atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
         sg_continuousPlaying = NO;
         sg_continuousPlayer = nil;
         sg_lastSentIntensity = -1.0f;
@@ -1497,102 +1547,119 @@ static BOOL ensureEngineAndContinuousPlayer(void) {
     }
 
     double now = hostSeconds(mach_absolute_time());
-    if (!sg_engineRunning && now < sg_retryAt) return NO;
+    if (!atomic_load_explicit(&sg_engineRunning, memory_order_acquire) && now < sg_retryAt) return NO;
 
-    NSError *error = nil;
-    if (!sg_engine) {
-        BOOL preferStandalone = (sg_consecutiveFailures > 0);
-        sg_engine = createConfiguredEngine(preferStandalone, &error);
+    @try {
+        NSError *error = nil;
         if (!sg_engine) {
-            scheduleBackoff(now, @"engine init", error);
-            return NO;
+            BOOL preferStandalone = (sg_consecutiveFailures > 0);
+            sg_engine = createConfiguredEngine(preferStandalone, &error);
+            if (!sg_engine) {
+                scheduleBackoff(now, @"engine init", error);
+                return NO;
+            }
         }
-    }
 
-    if (!sg_engineRunning) {
-        error = nil;
-        if (![sg_engine startAndReturnError:&error]) {
-            if (!sg_engineIsStandalone) {
-                sg_engine = nil;
-                sg_continuousPlayer = nil;
-                NSError *fallbackErr = nil;
-                CHHapticEngine *standalone = createConfiguredEngine(YES, &fallbackErr);
-                if (standalone && [standalone startAndReturnError:&fallbackErr]) {
-                    sg_engine = standalone;
-                    sg_engineRunning = YES;
-                    resetBackoffState();
-                    clearEngineError();
+        if (!atomic_load_explicit(&sg_engineRunning, memory_order_acquire)) {
+            if (!atomic_load_explicit(&sg_active, memory_order_acquire) || SGAppIsBackgrounded()) return NO;
+            error = nil;
+            if (![sg_engine startAndReturnError:&error]) {
+                if (!sg_engineIsStandalone) {
+                    sg_engine = nil;
+                    sg_continuousPlayer = nil;
+                    NSError *fallbackErr = nil;
+                    CHHapticEngine *standalone = createConfiguredEngine(YES, &fallbackErr);
+                    if (standalone && [standalone startAndReturnError:&fallbackErr]) {
+                        sg_engine = standalone;
+                        atomic_store_explicit(&sg_engineRunning, true, memory_order_release);
+                        resetBackoffState();
+                        clearEngineError();
+                    } else {
+                        scheduleBackoff(now, @"engine start (shared+standalone)", fallbackErr ?: error);
+                        return NO;
+                    }
                 } else {
-                    scheduleBackoff(now, @"engine start (shared+standalone)", fallbackErr ?: error);
+                    scheduleBackoff(now, @"engine start", error);
                     return NO;
                 }
             } else {
-                scheduleBackoff(now, @"engine start", error);
+                atomic_store_explicit(&sg_engineRunning, true, memory_order_release);
+                resetBackoffState();
+                clearEngineError();
+            }
+        }
+
+        if (!canUseHapticEngineNow()) return NO;
+
+        if (!sg_continuousPlayer) {
+            // Base continuous event starts warm (low sharpness 0.12) and loops seamlessly over its full
+            // 28s duration (loopEnd = 0 avoids premature loop-point clicks/seams).
+            CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
+            CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.12f];
+            CHHapticEvent *hum = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+                                                               parameters:@[pInt, pSharp]
+                                                             relativeTime:0.0
+                                                                 duration:kContinuousDuration];
+            error = nil;
+            CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[hum] parameters:@[] error:&error];
+            if (!pattern || error) {
+                scheduleBackoff(now, @"continuous pattern", error);
                 return NO;
             }
-        } else {
-            sg_engineRunning = YES;
-            resetBackoffState();
-            clearEngineError();
-        }
-    }
-
-    if (!sg_continuousPlayer) {
-        // Base continuous event starts warm (low sharpness 0.12) and loops seamlessly over its full
-        // 28s duration (loopEnd = 0 avoids premature loop-point clicks/seams).
-        CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
-        CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.12f];
-        CHHapticEvent *hum = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
-                                                           parameters:@[pInt, pSharp]
-                                                         relativeTime:0.0
-                                                             duration:kContinuousDuration];
-        error = nil;
-        CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[hum] parameters:@[] error:&error];
-        if (!pattern || error) {
-            scheduleBackoff(now, @"continuous pattern", error);
-            return NO;
-        }
-        error = nil;
-        id<CHHapticAdvancedPatternPlayer> player = [sg_engine createAdvancedPlayerWithPattern:pattern error:&error];
-        if (!player || error) {
-            scheduleBackoff(now, @"createAdvancedPlayer", error);
-            return NO;
-        }
-        player.loopEnabled = YES;
-        player.loopEnd = 0.0;
-        sg_continuousPlayer = player;
-        sg_continuousPlaying = NO;
-    }
-
-    if (!sg_continuousPlaying) {
-        error = nil;
-        if (![sg_continuousPlayer startAtTime:CHHapticTimeImmediate error:&error]) {
+            error = nil;
+            id<CHHapticAdvancedPatternPlayer> player = [sg_engine createAdvancedPlayerWithPattern:pattern error:&error];
+            if (!player || error) {
+                scheduleBackoff(now, @"createAdvancedPlayer", error);
+                return NO;
+            }
+            player.loopEnabled = YES;
+            player.loopEnd = 0.0;
+            sg_continuousPlayer = player;
             sg_continuousPlaying = NO;
-            sg_engineRunning = NO;
-            scheduleBackoff(now, @"continuous start", error);
-            return NO;
         }
-        sg_continuousPlaying = YES;
-        sg_lastSentIntensity = -1.0f;
-        sg_lastSentSharpness = -1.0f;
+
+        if (!sg_continuousPlaying) {
+            if (!canUseHapticEngineNow()) return NO;
+            error = nil;
+            if (![sg_continuousPlayer startAtTime:CHHapticTimeImmediate error:&error]) {
+                sg_continuousPlaying = NO;
+                atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
+                scheduleBackoff(now, @"continuous start", error);
+                return NO;
+            }
+            sg_continuousPlaying = YES;
+            sg_lastSentIntensity = -1.0f;
+            sg_lastSentSharpness = -1.0f;
+        }
+    } @catch (NSException *ex) {
+        markEngineStoppedAfterException(@"ensureEngine", ex);
+        return NO;
     }
+
+    if (!canUseHapticEngineNow()) return NO;
     atomic_store_explicit(&sg_diagEngineState, SGEngineStateRunning, memory_order_relaxed);
     SGTelemetryHapticsSetMode(SGTelemetryHapticsCustom5Band);
     return YES;
 }
 
 static NSTimeInterval scheduledTimeFor(uint64_t hostTime) {
+    if (!sg_engine || !canUseHapticEngineNow()) return CHHapticTimeImmediate;
     double now = hostSeconds(mach_absolute_time());
     double latency = loadDouble(&sg_latencyBits);
     double heard = hostSeconds(hostTime) + latency - kHapticLead;
     double lead = heard - now;
     if (lead <= 0.002) return CHHapticTimeImmediate;
     if (lead > kMaxScheduleLead) lead = kMaxScheduleLead;
-    return sg_engine.currentTime + lead;
+    @try {
+        return sg_engine.currentTime + lead;
+    } @catch (NSException *ex) {
+        markEngineStoppedAfterException(@"currentTime", ex);
+        return CHHapticTimeImmediate;
+    }
 }
 
 static void sendContinuous(float intensity, float sharpness, NSTimeInterval atTime) {
-    if (!sg_continuousPlayer || !sg_continuousPlaying) return;
+    if (!sg_continuousPlayer || !sg_continuousPlaying || !canUseHapticEngineNow()) return;
     intensity = clampFloat(intensity, 0.0f, 1.0f);
     sharpness = clampFloat(sharpness, 0.0f, 1.0f);
 
@@ -1609,52 +1676,65 @@ static void sendContinuous(float intensity, float sharpness, NSTimeInterval atTi
         return;
     }
 
-    CHHapticDynamicParameter *pInt = [[CHHapticDynamicParameter alloc]
-        initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:intensity relativeTime:0.0];
-    CHHapticDynamicParameter *pSharp = [[CHHapticDynamicParameter alloc]
-        initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:sharpness relativeTime:0.0];
-    NSError *error = nil;
-    if ([sg_continuousPlayer sendParameters:@[pInt, pSharp] atTime:atTime error:&error]) {
-        sg_lastSentIntensity = intensity;
-        sg_lastSentSharpness = sharpness;
-        sg_lastParamSentAt = now;
-        atomic_fetch_add_explicit(&sg_diagParamSends, 1, memory_order_relaxed);
-        SGTelemetryHapticsNoteParamSend();
-    } else {
-        sg_continuousPlaying = NO;
-        sg_engineRunning = NO;
-        scheduleBackoff(now, @"sendParameters", error);
+    @try {
+        if (!canUseHapticEngineNow()) return;
+        CHHapticDynamicParameter *pInt = [[CHHapticDynamicParameter alloc]
+            initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:intensity relativeTime:0.0];
+        CHHapticDynamicParameter *pSharp = [[CHHapticDynamicParameter alloc]
+            initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:sharpness relativeTime:0.0];
+        NSError *error = nil;
+        if ([sg_continuousPlayer sendParameters:@[pInt, pSharp] atTime:atTime error:&error]) {
+            sg_lastSentIntensity = intensity;
+            sg_lastSentSharpness = sharpness;
+            sg_lastParamSentAt = now;
+            atomic_fetch_add_explicit(&sg_diagParamSends, 1, memory_order_relaxed);
+            SGTelemetryHapticsNoteParamSend();
+        } else {
+            sg_continuousPlaying = NO;
+            atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
+            scheduleBackoff(now, @"sendParameters", error);
+        }
+    } @catch (NSException *ex) {
+        markEngineStoppedAfterException(@"sendParameters", ex);
     }
 }
 
 static void playTransient(float intensity, float sharpness, NSTimeInterval atTime) {
-    if (!sg_engine || !sg_engineRunning) return;
+    if (!sg_engine || !canUseHapticEngineNow()) return;
     double now = hostSeconds(mach_absolute_time());
     if (sg_lastTransientAt > 0.0 && (now - sg_lastTransientAt) < kMinWorkerTransientGap) return;
     intensity = clampFloat(intensity, 0.06f, 0.90f);
     sharpness = clampFloat(sharpness, 0.12f, 0.85f);
 
-    CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc]
-        initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
-    CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc]
-        initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness];
-    CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
-                                                      parameters:@[pInt, pSharp]
-                                                    relativeTime:0.0];
-    NSError *error = nil;
-    CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&error];
-    if (!pattern || error) return;
-    id<CHHapticPatternPlayer> player = [sg_engine createPlayerWithPattern:pattern error:&error];
-    if (!player || error) return;
-    if ([player startAtTime:atTime error:&error]) {
-        sg_lastTransientAt = now;
-        sg_transientPool[sg_transientSlot] = player;
-        sg_transientSlot = (sg_transientSlot + 1) % kTransientPoolSize;
-    } else if (error) {
-        recordEngineError(@"playTransient", error);
-        if (error.code == CHHapticErrorCodeEngineNotRunning || error.code == CHHapticErrorCodeServerInterrupted) {
-            atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
+    @try {
+        if (!canUseHapticEngineNow()) return;
+        CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc]
+            initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
+        CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc]
+            initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness];
+        CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
+                                                          parameters:@[pInt, pSharp]
+                                                        relativeTime:0.0];
+        NSError *error = nil;
+        CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&error];
+        if (!pattern || error) return;
+        if (!canUseHapticEngineNow()) return;
+        id<CHHapticPatternPlayer> player = [sg_engine createPlayerWithPattern:pattern error:&error];
+        if (!player || error) return;
+        if (!canUseHapticEngineNow()) return;
+        if ([player startAtTime:atTime error:&error]) {
+            sg_lastTransientAt = now;
+            sg_transientPool[sg_transientSlot] = player;
+            sg_transientSlot = (sg_transientSlot + 1) % kTransientPoolSize;
+        } else if (error) {
+            recordEngineError(@"playTransient", error);
+            if (error.code == CHHapticErrorCodeEngineNotRunning || error.code == CHHapticErrorCodeServerInterrupted) {
+                atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
+                atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
+            }
         }
+    } @catch (NSException *ex) {
+        markEngineStoppedAfterException(@"playTransient", ex);
     }
 }
 
@@ -1674,7 +1754,9 @@ static void *playerLoop(void *unused) {
 
         @autoreleasepool {
             double now = hostSeconds(mach_absolute_time());
-            if (!atomic_load_explicit(&sg_listening, memory_order_acquire)) {
+            if (!atomic_load_explicit(&sg_listening, memory_order_acquire) ||
+                !atomic_load_explicit(&sg_active, memory_order_acquire) ||
+                SGAppIsBackgrounded()) {
                 unsigned h = atomic_load_explicit(&sg_head, memory_order_acquire);
                 atomic_store_explicit(&sg_tail, h, memory_order_release);
                 stopEngine(NO);
@@ -1712,7 +1794,7 @@ static void *playerLoop(void *unused) {
                 sg_smoothSharpness += 0.22f * (mixed.sharpness - sg_smoothSharpness);
                 sg_smoothSharpness = clampFloat(sg_smoothSharpness, 0.05f, 0.32f);
 
-                if (!sg_engineRunning && now < sg_retryAt && !atomic_load_explicit(&sg_resetBackoff, memory_order_relaxed)) {
+                if (!atomic_load_explicit(&sg_engineRunning, memory_order_acquire) && now < sg_retryAt && !atomic_load_explicit(&sg_resetBackoff, memory_order_relaxed)) {
                     idle = YES;
                     continue;
                 }
@@ -1720,10 +1802,10 @@ static void *playerLoop(void *unused) {
                 if (sg_smoothIntensity <= 0.008f && mixed.transientIntensity <= 0.0f) {
                     // Keep the single continuous player alive at 0.0 intensity during short quiet dips
                     // so we never click/restart mid-track.
-                    if (sg_continuousPlaying && sg_lastSentIntensity > 0.0f) {
+                    if (sg_continuousPlaying && sg_lastSentIntensity > 0.0f && canUseHapticEngineNow()) {
                         sendContinuous(0.0f, sg_smoothSharpness, CHHapticTimeImmediate);
                     }
-                    idle = !sg_engineRunning;
+                    idle = !atomic_load_explicit(&sg_engineRunning, memory_order_acquire);
                 } else if (ensureEngineAndContinuousPlayer()) {
                     idle = NO;
                     NSTimeInterval at = scheduledTimeFor(merged.hostTime);
@@ -1742,7 +1824,7 @@ static void *playerLoop(void *unused) {
                 continue;
             }
             double elapsed = now - lastAudioAt;
-            if (elapsed >= kSilenceRampAfter && sg_continuousPlaying && sg_lastSentIntensity > 0.0f) {
+            if (elapsed >= kSilenceRampAfter && sg_continuousPlaying && sg_lastSentIntensity > 0.0f && canUseHapticEngineNow()) {
                 // Smoothly decay intensity to 0.0 without hard-resetting biquads mid-song.
                 sg_smoothIntensity *= 0.45f;
                 if (sg_smoothIntensity < 0.015f) sg_smoothIntensity = 0.0f;
@@ -2055,50 +2137,61 @@ BOOL SGMusicHapticsFireTestPulse(NSString * __autoreleasing *errorOut) {
         if (errorOut) *errorOut = @"Hardware reports supportsHaptics = NO";
         return NO;
     }
+    if (SGAppIsBackgrounded() || !atomic_load_explicit(&sg_active, memory_order_acquire)) {
+        if (errorOut) *errorOut = @"App is not active in foreground";
+        return NO;
+    }
     atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
     if (sg_wake) dispatch_semaphore_signal(sg_wake);
 
     static CHHapticEngine *testEngine;
     static id<CHHapticPatternPlayer> testPlayer;
-    NSError *error = nil;
-    if (!testEngine) {
-        testEngine = [[CHHapticEngine alloc] initAndReturnError:&error];
-        if (!testEngine || error) {
-            if (errorOut) *errorOut = [NSString stringWithFormat:@"init failed: %@ (%ld) %@",
+    @try {
+        NSError *error = nil;
+        if (!testEngine) {
+            testEngine = [[CHHapticEngine alloc] initAndReturnError:&error];
+            if (!testEngine || error) {
+                if (errorOut) *errorOut = [NSString stringWithFormat:@"init failed: %@ (%ld) %@",
+                                           error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
+                testEngine = nil;
+                return NO;
+            }
+            testEngine.playsHapticsOnly = YES;
+            testEngine.autoShutdownEnabled = YES;
+        }
+        if (![testEngine startAndReturnError:&error]) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"start failed: %@ (%ld) %@",
                                        error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
             testEngine = nil;
             return NO;
         }
-        testEngine.playsHapticsOnly = YES;
-        testEngine.autoShutdownEnabled = YES;
-    }
-    if (![testEngine startAndReturnError:&error]) {
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"start failed: %@ (%ld) %@",
-                                   error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
+        CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:0.75f];
+        CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.55f];
+        CHHapticEvent *tap = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
+                                                           parameters:@[pInt, pSharp]
+                                                         relativeTime:0.0];
+        CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[tap] parameters:@[] error:&error];
+        if (!pattern || error) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"pattern failed: %@", error.localizedDescription ?: @"?"];
+            return NO;
+        }
+        testPlayer = [testEngine createPlayerWithPattern:pattern error:&error];
+        if (!testPlayer || error) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"createPlayer failed: %@", error.localizedDescription ?: @"?"];
+            return NO;
+        }
+        if (![testPlayer startAtTime:CHHapticTimeImmediate error:&error]) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"startAtTime failed: %@ (%ld) %@",
+                                       error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
+            return NO;
+        }
+        return YES;
+    } @catch (NSException *ex) {
+        testPlayer = nil;
         testEngine = nil;
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"CoreHaptics exception: %@", ex.reason ?: ex.name ?: @"unknown"];
         return NO;
     }
-    CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:0.75f];
-    CHHapticEventParameter *pSharp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.55f];
-    CHHapticEvent *tap = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
-                                                       parameters:@[pInt, pSharp]
-                                                     relativeTime:0.0];
-    CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[tap] parameters:@[] error:&error];
-    if (!pattern || error) {
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"pattern failed: %@", error.localizedDescription ?: @"?"];
-        return NO;
-    }
-    testPlayer = [testEngine createPlayerWithPattern:pattern error:&error];
-    if (!testPlayer || error) {
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"createPlayer failed: %@", error.localizedDescription ?: @"?"];
-        return NO;
-    }
-    if (![testPlayer startAtTime:CHHapticTimeImmediate error:&error]) {
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"startAtTime failed: %@ (%ld) %@",
-                                   error.domain ?: @"?", (long)error.code, error.localizedDescription ?: @""];
-        return NO;
-    }
-    return YES;
 }
 
 %ctor {
@@ -2153,18 +2246,17 @@ BOOL SGMusicHapticsFireTestPulse(NSString * __autoreleasing *errorOut) {
         atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
         updateListening();
     }];
-    [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-        atomic_store_explicit(&sg_active, true, memory_order_release);
-        atomic_store_explicit(&sg_interrupted, false, memory_order_release);
-        atomic_store_explicit(&sg_resetBackoff, true, memory_order_release);
-        updateListening();
-    }];
+    // Do NOT mark sg_active = true on WillEnterForeground (app is still inactive/background until DidBecomeActive).
     [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         atomic_store_explicit(&sg_active, false, memory_order_release);
+        atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
+        atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
         updateListening();
     }];
     [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         atomic_store_explicit(&sg_active, false, memory_order_release);
+        atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
+        atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
         updateListening();
     }];
     [center addObserverForName:SGPowerThrottleDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
@@ -2176,6 +2268,8 @@ BOOL SGMusicHapticsFireTestPulse(NSString * __autoreleasing *errorOut) {
         AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)typeNum.unsignedIntegerValue;
         if (type == AVAudioSessionInterruptionTypeBegan) {
             atomic_store_explicit(&sg_interrupted, true, memory_order_release);
+            atomic_store_explicit(&sg_engineRunning, false, memory_order_release);
+            atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
         } else if (type == AVAudioSessionInterruptionTypeEnded) {
             atomic_store_explicit(&sg_interrupted, false, memory_order_release);
             atomic_store_explicit(&sg_engineStopped, true, memory_order_release);
