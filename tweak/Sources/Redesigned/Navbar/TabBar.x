@@ -323,11 +323,14 @@ static BOOL isLibraryTab(UIView *source) {
 static char kClearPlatterKey, kBottomBlurViewKey;
 static const NSInteger kSGRTabBarProgressiveBlurTag = 0x50525442; // 'PRTB'
 static const CGFloat kTabBarProgressiveBlurMaxRadius = 18.0;
-static const double kTabBarProgressiveBlurRampFraction = 0.44;
+// Top 62% of the tall feathered backdrop ramps gently via a nonlinear ease-in power curve (pow(u, 2.2))
+// from 0.0 -> 1.0 so sharp covers melt imperceptibly into blur with zero horizontal cutoff shelf;
+// bottom 38% holds full peak blur directly behind the Mini Player and Tab Bar pills.
+static const double kTabBarProgressiveBlurRampFraction = 0.62;
 
-// Cached once per process (1x512 RGBA8 = 2 KB): smooth quintic smootherstep ramp from 0.0 (top)
-// to 1.0 (bottom) so underlying album art & headers melt seamlessly into a creamy progressive blur
-// behind the floating Mini Player & Tab Bar pills with ZERO black alpha curtain.
+// Cached once per process (1x512 RGBA8 = 2 KB): nonlinear ease-in pow(u, 2.2) ramp
+// (0%: 0.00, 15%: 0.02, 30%: 0.07, 45%: 0.17, 60%: 0.33, 75%: 0.53, 88%: 0.76, 100%: 1.00)
+// with ZERO black alpha curtain or per-frame bitmap work.
 static CGImageRef cachedTabBarBlurMaskImage(void) {
     static CGImageRef maskImg = NULL;
     static dispatch_once_t once;
@@ -340,7 +343,7 @@ static CGImageRef cachedTabBarBlurMaskImage(void) {
             double u = t / kTabBarProgressiveBlurRampFraction;
             if (u < 0.0) u = 0.0;
             if (u > 1.0) u = 1.0;
-            double eased = u * u * u * (u * (6.0 * u - 15.0) + 10.0);
+            double eased = pow(u, 2.2);
             uint8_t a = (uint8_t)lrint(eased * 255.0);
             buf[y * 4 + 0] = a;
             buf[y * 4 + 1] = a;
@@ -499,7 +502,9 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
         topOfBars = hasMini ? MIN(expandedTabY - 58.0, miniCard.origin.y) : expandedTabY;
     }
 
-    CGFloat leadIn = collapsed ? 28.0 : 34.0;
+    // Generous feather runway above the floating pills (+40-44pt higher than before) so the
+    // pow(u, 2.2) ease-in curve begins gently with near-zero blur and eliminates any visible shelf.
+    CGFloat leadIn = collapsed ? 68.0 : 78.0;
     CGFloat blurTop = MAX(0.0, round(topOfBars - leadIn));
     CGFloat blurH = MAX(0.0, rootH - blurTop);
     CGRect targetFrame = CGRectMake(0.0, blurTop, root.bounds.size.width, blurH);
