@@ -8,12 +8,20 @@
 UIVisualEffect *SGGlassEffect(void) {
     static Class glassClass;
     static BOOL hasStyle;
+    static SEL setTintColor;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         glassClass = NSClassFromString(@"UIGlassEffect");
         hasStyle = [glassClass respondsToSelector:@selector(effectWithStyle:)];
+        setTintColor = NSSelectorFromString(@"setTintColor:");
     });
-    if (hasStyle) return [glassClass effectWithStyle:0];
+    if (hasStyle) {
+        UIVisualEffect *effect = [glassClass effectWithStyle:0];
+        if (effect && [effect respondsToSelector:setTintColor]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(effect, setTintColor, nil);
+        }
+        if (effect) return effect;
+    }
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
 }
 

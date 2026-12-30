@@ -320,15 +320,15 @@ static BOOL isLibraryTab(UIView *source) {
 
 static char kClearPlatterKey;
 
-// Upgrades SGRSystemTabBar's internal iOS 26 glass platter (Spotify bar style) to UIGlassEffectStyleClear.
-static void upgradeTabBarPlatterToClearGlass(UITabBar *tabBar) {
+// Upgrades SGRSystemTabBar's internal iOS 26 glass platter (Spotify bar style) to unified UIGlassEffectStyleRegular.
+static void upgradeTabBarPlatterToRegularGlass(UITabBar *tabBar) {
     if (!tabBar) return;
     SGForEachView(tabBar, ^(UIView *v) {
         if ([v isKindOfClass:UIVisualEffectView.class]) {
             UIVisualEffectView *vev = (UIVisualEffectView *)v;
             NSString *effCls = vev.effect ? NSStringFromClass(vev.effect.class) : @"";
             if ([effCls containsString:@"Glass"] && !objc_getAssociatedObject(vev, &kClearPlatterKey)) {
-                vev.effect = SGInteractiveClearGlassEffect();
+                vev.effect = SGInteractiveGlassEffect();
                 vev.backgroundColor = UIColor.clearColor;
                 vev.contentView.backgroundColor = UIColor.clearColor;
                 objc_setAssociatedObject(vev, &kClearPlatterKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -430,7 +430,7 @@ static void applyClearIconShadow(UIView *view) {
     _selectedSourceIndex = 0;
     _scrubSlot = -1;
 
-    // 1) Single persistent left interactive Clear Liquid Glass pill (ALWAYS alpha = 1.0, hidden = NO).
+    // 1) Single persistent left interactive Regular Liquid Glass pill (UIGlassEffectStyleRegular, ALWAYS alpha = 1.0).
     CGRect initLeftBounds = CGRectMake(0, 0, 200.0, kAppleFallbackSide);
     _leftCircle = [[UIView alloc] initWithFrame:initLeftBounds];
     _leftCircle.backgroundColor = UIColor.clearColor;
@@ -440,7 +440,7 @@ static void applyClearIconShadow(UIView *view) {
     _leftCircle.userInteractionEnabled = YES;
     [self addSubview:_leftCircle];
 
-    _leftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
+    _leftGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
     _leftGlass.frame = initLeftBounds;
     _leftGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _leftGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -488,7 +488,7 @@ static void applyClearIconShadow(UIView *view) {
     _homeHold.delegate = self;
     [_leftGlass addGestureRecognizer:_homeHold];
 
-    // 2) Single persistent right interactive Clear Liquid Glass circle (Your Library, ALWAYS alpha = 1.0).
+    // 2) Single persistent right interactive Regular Liquid Glass circle (Your Library, identical style/brightness).
     CGRect initRightBounds = CGRectMake(0, 0, kAppleFallbackSide, kAppleFallbackSide);
     _rightCircle = [[UIView alloc] initWithFrame:initRightBounds];
     _rightCircle.backgroundColor = UIColor.clearColor;
@@ -496,7 +496,7 @@ static void applyClearIconShadow(UIView *view) {
     _rightCircle.alpha = 1.0;
     [self addSubview:_rightCircle];
 
-    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
+    _rightGlass = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
     _rightGlass.frame = initRightBounds;
     _rightGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _rightGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -1182,7 +1182,7 @@ static void syncBar(UIView *stockBar) {
     BOOL appleStyle = SGRUsesAppleMusicBars();
     bar.hidden = appleStyle;
     bar.userInteractionEnabled = !appleStyle;
-    if (!appleStyle) upgradeTabBarPlatterToClearGlass(bar);
+    if (!appleStyle) upgradeTabBarPlatterToRegularGlass(bar);
 
     SGRAppleTabBar *apple = objc_getAssociatedObject(stockBar, &kAppleTabKey);
     if (appleStyle) {

@@ -94,6 +94,7 @@ static const CGFloat SGRPlayerEdgeMargin = 18.0;
 
 void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen);
 void SGRPlayerUpdateHeaderRowConstraints(UIView *host, BOOL inlineOpen);
+void SGRPlayerPrepareHeaderTransition(UIView *host);
 void SGRPlayerSetHeaderTransitioning(BOOL moving);
 void SGRPlayerRefreshHeaderLayout(void);
 void SGRPlayerRefreshControlsLayout(void);

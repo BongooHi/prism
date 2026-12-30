@@ -9,7 +9,7 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey, kStarLockTrailingKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey, kStarLockTrailingKey, kFadeMaskViewKey;
 static const CGFloat kHeaderEdgeMargin = SGRPlayerEdgeMargin;
 static const CGFloat kHeaderInlineThumbSide = 66.0;
 static const CGFloat kHeaderInlineThumbGap = 12.0;
@@ -334,6 +334,53 @@ void SGRPlayerResetMarquee(UIView *element, BOOL paused) {
     });
 }
 
+// UIView-backed gradient mask so UIKit animates its frame/bounds with the exact same
+// UIViewPropertyAnimator spring as titleElement during compact <-> full Now Playing transitions
+// (eliminates the ~600ms narrow-width title clip and post-animation word jump on close).
+@interface SGRHeaderFadeMaskView : UIView
+@end
+
+@implementation SGRHeaderFadeMaskView
++ (Class)layerClass { return CAGradientLayer.class; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    CAGradientLayer *g = (CAGradientLayer *)self.layer;
+    g.startPoint = CGPointMake(0.0, 0.5);
+    g.endPoint = CGPointMake(1.0, 0.5);
+    return self;
+}
+@end
+
+static void syncInternalMarqueeMaskBounds(UIView *marquee) {
+    if (!marquee) return;
+    CGRect mb = marquee.bounds;
+    if (mb.size.width < 1.0 || mb.size.height < 1.0) return;
+    if ([marquee.layer.mask isKindOfClass:CAGradientLayer.class]) {
+        CAGradientLayer *g = (CAGradientLayer *)marquee.layer.mask;
+        if (!CGRectEqualToRect(g.frame, mb)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            g.frame = mb;
+            [CATransaction commit];
+        }
+    }
+    SGForEachView(marquee, ^(UIView *v) {
+        CGRect vb = v.bounds;
+        if (vb.size.width < 1.0 || vb.size.height < 1.0) return;
+        if ([v.layer.mask isKindOfClass:CAGradientLayer.class]) {
+            CAGradientLayer *g = (CAGradientLayer *)v.layer.mask;
+            if (!CGRectEqualToRect(g.frame, vb)) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                g.frame = vb;
+                [CATransaction commit];
+            }
+        }
+    });
+}
+
 void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPaused) {
     if (!element) return;
     sg_titleElementRef = element;
@@ -345,46 +392,63 @@ void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPau
         BOOL scrolling = !isPaused && marqueeIsScrolling(v);
         if (scrolling) anyScrolling = YES;
         syncInternalMarqueeMasks(v, scrolling, isPaused);
+        syncInternalMarqueeMaskBounds(v);
     });
 
     CGRect bounds = element.bounds;
-    if (allowedWidth >= bounds.size.width - 0.5 || bounds.size.height < 1) {
+    BOOL inAnim = UIView.inheritedAnimationDuration > 0.0;
+    if (bounds.size.height < 1.0 || (!inAnim && allowedWidth >= bounds.size.width - 0.5)) {
+        if (element.maskView) element.maskView = nil;
         if (element.layer.mask) element.layer.mask = nil;
         return;
     }
 
-    CAGradientLayer *mask = [element.layer.mask isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)element.layer.mask : nil;
-    if (!mask) {
-        mask = [CAGradientLayer layer];
-        mask.actions = marqueeMaskNoActions();
-        mask.startPoint = CGPointMake(0, 0.5);
-        mask.endPoint = CGPointMake(1, 0.5);
-        element.layer.mask = mask;
-    } else if (!mask.actions) {
-        mask.actions = marqueeMaskNoActions();
+    SGRHeaderFadeMaskView *maskView = objc_getAssociatedObject(element, &kFadeMaskViewKey);
+    if (!maskView) {
+        maskView = [[SGRHeaderFadeMaskView alloc] initWithFrame:CGRectMake(0, 0, MAX(0, allowedWidth), bounds.size.height)];
+        objc_setAssociatedObject(element, &kFadeMaskViewKey, maskView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (element.maskView != maskView) {
+        if (element.layer.mask && element.layer.mask != maskView.layer) element.layer.mask = nil;
+        element.maskView = maskView;
     }
 
+    CGFloat targetW = MAX(0.0, MIN(allowedWidth, bounds.size.width));
+    BOOL needsRightFade = (allowedWidth < bounds.size.width - 0.5);
     BOOL wantLeftFade = anyScrolling && !isPaused;
-    CGFloat rightFade = MIN(16.0, allowedWidth);
-    CGFloat rightStop = allowedWidth > 0 ? MAX(0.0, (allowedWidth - rightFade) / allowedWidth) : 0.0;
-    CGFloat leftFade = MIN(14.0, allowedWidth * 0.15);
-    CGFloat leftStop = (wantLeftFade && allowedWidth > 0) ? MIN(rightStop, leftFade / allowedWidth) : 0.0;
+    CGFloat rightFade = needsRightFade ? MIN(16.0, targetW) : 0.0;
+    CGFloat rightStop = (targetW > 0 && needsRightFade) ? MAX(0.0, (targetW - rightFade) / targetW) : 1.0;
+    CGFloat leftFade = MIN(14.0, targetW * 0.15);
+    CGFloat leftStop = (wantLeftFade && targetW > 0) ? MIN(rightStop, leftFade / targetW) : 0.0;
 
-    CGRect frame = CGRectMake(0, 0, MAX(0, allowedWidth), bounds.size.height);
-    NSNumber *prevLeft = objc_getAssociatedObject(mask, &kLastMaskScrollingKey);
-    if (CGRectEqualToRect(frame, mask.frame) && prevLeft && prevLeft.boolValue == wantLeftFade) return;
-    objc_setAssociatedObject(mask, &kLastMaskScrollingKey, @(wantLeftFade), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGRect frame = CGRectMake(0, 0, targetW, bounds.size.height);
+    if (!CGRectEqualToRect(maskView.frame, frame)) {
+        if (inAnim) {
+            // Animate maskView frame with the active UIViewPropertyAnimator spring (zero late pop).
+            maskView.frame = frame;
+        } else {
+            [UIView performWithoutAnimation:^{
+                maskView.frame = frame;
+            }];
+        }
+    }
+
+    CAGradientLayer *mask = (CAGradientLayer *)maskView.layer;
+    NSInteger colorState = (wantLeftFade ? 2 : 0) | (needsRightFade ? 1 : 0);
+    NSNumber *prevState = objc_getAssociatedObject(mask, &kLastMaskScrollingKey);
+    if (prevState && prevState.integerValue == colorState) return;
+    objc_setAssociatedObject(mask, &kLastMaskScrollingKey, @(colorState), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     id white = (id)UIColor.whiteColor.CGColor;
     id clear = (id)UIColor.clearColor.CGColor;
+    id rightColor = needsRightFade ? clear : white;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    mask.frame = frame;
     if (wantLeftFade) {
-        mask.colors = @[clear, white, white, clear];
+        mask.colors = @[clear, white, white, rightColor];
         mask.locations = @[@0.0, @(leftStop), @(rightStop), @1.0];
     } else {
-        mask.colors = @[white, white, white, clear];
+        mask.colors = @[white, white, white, rightColor];
         mask.locations = @[@0.0, @0.0, @(rightStop), @1.0];
     }
     [CATransaction commit];
@@ -968,16 +1032,31 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
         }
         if (fabs(maxW.constant - allowed) > 0.5) maxW.constant = allowed;
         if (!maxW.active) maxW.active = YES;
-        if (layoutNow) {
-            [host layoutIfNeeded];
-            if (row) [row layoutIfNeeded];
 
-            BOOL paused = SGPlayerState().isPaused;
+        // Always flush layout & sync the title fade mask + inner MarqueeLabel bounds synchronously
+        // inside the active layout/animation pass (both layoutNow==YES and during animated transitions)
+        // so closing Lyrics/Queue immediately expands the title width without a 600ms delayed clip/jump.
+        [host layoutIfNeeded];
+        if (row) [row layoutIfNeeded];
+        [titleElement layoutIfNeeded];
+        SGForEachView(titleElement, ^(UIView *v) {
+            if ([NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) {
+                [v setNeedsLayout];
+                [v layoutIfNeeded];
+            }
+        });
+
+        BOOL paused = SGPlayerState().isPaused;
+        if (layoutNow) {
             resetMarqueeIfNeeded(titleElement, allowed, inlineOpen);
             if (paused) SGRPlayerResetMarquee(titleElement, YES);
-            SGRPlayerApplyMarqueeMask(titleElement, allowed, paused);
-            updateMarqueeTimer();
+        } else {
+            // Record the new target room/mode synchronously so completion doesn't trigger a late reset jump.
+            objc_setAssociatedObject(titleElement, &kLastRoomKey, @(allowed), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(titleElement, &kLastOpenKey, @(inlineOpen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        SGRPlayerApplyMarqueeMask(titleElement, allowed, paused);
+        if (layoutNow) updateMarqueeTimer();
     }
 
     sg_inHeaderLayout = NO;
@@ -1004,6 +1083,23 @@ void SGRPlayerLayoutHeaderRow(UIView *host, BOOL inlineOpen) {
 
 void SGRPlayerUpdateHeaderRowConstraints(UIView *host, BOOL inlineOpen) {
     layoutHeaderRow(host, inlineOpen, NO);
+}
+
+void SGRPlayerPrepareHeaderTransition(UIView *host) {
+    UIView *elem = sg_titleElementRef;
+    if (!elem && host) {
+        UIView *label = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleLabelKey);
+        for (UIView *v = label; v && v != host; v = v.superview) {
+            if ([v.superview isKindOfClass:UIStackView.class] &&
+                ((UIStackView *)v.superview).axis == UILayoutConstraintAxisHorizontal) {
+                elem = v;
+                break;
+            }
+        }
+    }
+    if (elem) {
+        SGRPlayerResetMarquee(elem, SGPlayerState().isPaused);
+    }
 }
 
 NSString *SGRPlayerNativeContextTitle(void) {

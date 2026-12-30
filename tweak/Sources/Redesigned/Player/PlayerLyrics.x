@@ -45,10 +45,15 @@ static const CGFloat kLyricsBottom = 8;        // above the progress bar
 // room for them opens, and go at once when it closes. An exit the eye waits through reads as a stall.
 static const CGFloat kLyricsEnterScale = 0.965;
 static const NSTimeInterval kLyricsIn = 0.42, kLyricsInDelay = 0.16;
-static const NSTimeInterval kLyricsOut = 0.28;
-static const NSTimeInterval kOverlaySwapDuration = 0.38;
-static const NSTimeInterval kOverlaySpringDuration = 0.62;
-static const CGFloat kOverlaySpringDamping = 0.92;
+static const NSTimeInterval kLyricsOut = 0.24;
+static const NSTimeInterval kOverlaySwapDuration = 0.36;
+static const NSTimeInterval kThumbShrinkDuration = 0.38;
+static const NSTimeInterval kInfoLiftDuration = 0.44;
+static const NSTimeInterval kInfoLiftDelay = 0.06;
+static const NSTimeInterval kInfoDropDuration = 0.40;
+static const NSTimeInterval kThumbExpandDuration = 0.46;
+static const NSTimeInterval kThumbExpandDelay = 0.05;
+static const CGFloat kOverlaySpringDamping = 0.90;
 // A track that changes while the lines are up has this long to bring its own before they are put away.
 static const NSTimeInterval kLyricsGrace = 3;
 // Below this the player has not laid out yet and nothing can be measured from it.
@@ -63,7 +68,7 @@ typedef NS_ENUM(NSInteger, SGRPlayerOverlayMode) {
 static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey;
 static SGRPlayerOverlayMode sg_mode;
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
-static UIViewPropertyAnimator *sg_transitionAnimator;
+static NSMutableArray<UIViewPropertyAnimator *> *sg_transitionAnimators;
 static NSUInteger sg_transitionGen;
 static CGRect sg_snapshotCover;             // locked artwork target frame from the last open/close snapshot
 static CGSize sg_snapshotHostSize;
@@ -359,11 +364,12 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         return;
     }
 
-    // Cancel any in-flight open/close animator cleanly before starting a new transition.
-    if (sg_transitionAnimator) {
-        [sg_transitionAnimator stopAnimation:YES];
-        sg_transitionAnimator = nil;
+    // Cancel any in-flight open/close animators cleanly before starting a new transition.
+    for (UIViewPropertyAnimator *a in sg_transitionAnimators) {
+        [a stopAnimation:YES];
     }
+    [sg_transitionAnimators removeAllObjects];
+    if (!sg_transitionAnimators) sg_transitionAnimators = [NSMutableArray array];
     NSUInteger transitionGen = ++sg_transitionGen;
 
     BOOL canvasActive = SGRPlayerCanvasSuppressesStaticCover();
@@ -465,7 +471,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     };
     void (^settled)(BOOL) = ^(BOOL finished) {
         if (transitionGen != sg_transitionGen) return;
-        sg_transitionAnimator = nil;
+        [sg_transitionAnimators removeAllObjects];
         sg_moving = NO;
         SGRPlayerSetHeaderTransitioning(NO);
         UIView *info = sg_info.viewIfLoaded;
@@ -492,8 +498,10 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         show();
         settled(YES);
     } else if (willOpen) {
-        // Coordinated open spring: lock starting frame, then animate thumbnail (in-place fade when
-        // Canvas is active, or full-cover shrink when static cover is shown) and header row lift together.
+        // Coordinated open springs:
+        // 1) Shrink cover + shift title leading edge to thumb.maxX + 12pt immediately (0.38s spring).
+        // 2) Lift title row vertically with a 0.06s lead-in (0.44s spring) so the shrinking cover has
+        //    already cleared x = 96pt before the title arrives beside it — zero overlap on any frame.
         sg_moving = YES;
         SGRPlayerSetHeaderTransitioning(YES);
         UIView *info = sg_info.viewIfLoaded;
@@ -501,6 +509,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             if (info) {
+                SGRPlayerPrepareHeaderTransition(info);
                 SGRPlayerLayoutHeaderRow(info, NO);
                 info.transform = CGAffineTransformMakeTranslation(0, -8.0);
             }
@@ -518,22 +527,24 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             [host layoutIfNeeded];
             [CATransaction commit];
         }];
-        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
-        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:kOverlaySpringDuration timingParameters:timing];
-        sg_transitionAnimator = anim;
-        [anim addAnimations:^{
+
+        UISpringTimingParameters *primaryTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *primaryAnim = [[UIViewPropertyAnimator alloc] initWithDuration:(canvasActive ? kInfoLiftDuration : kThumbShrinkDuration) timingParameters:primaryTiming];
+        [sg_transitionAnimators addObject:primaryAnim];
+        [primaryAnim addAnimations:^{
             overlay.thumb.transform = away;
             overlay.thumb.alpha = 1.0;
             overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
             syncThumbPlate(overlay, l, YES);
             if (info) {
-                info.transform = CGAffineTransformMakeTranslation(0, round(l.lift));
+                if (canvasActive) info.transform = CGAffineTransformMakeTranslation(0, round(l.lift));
                 SGRPlayerUpdateHeaderRowConstraints(info, YES);
             }
             sg_floating.viewIfLoaded.alpha = 0;
             [host layoutIfNeeded];
         }];
-        [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+
+        void (^finishOpen)(UIViewAnimatingPosition) = ^(__unused UIViewAnimatingPosition pos) {
             if (transitionGen != sg_transitionGen) return;
             [UIView performWithoutAnimation:^{
                 [CATransaction begin];
@@ -548,14 +559,31 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                 [CATransaction commit];
                 settled(YES);
             }];
-        }];
-        [anim startAnimation];
+        };
+
+        if (canvasActive) {
+            [primaryAnim addCompletion:finishOpen];
+            [primaryAnim startAnimation];
+        } else {
+            UISpringTimingParameters *liftTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:0.92 initialVelocity:CGVectorMake(0, 0)];
+            UIViewPropertyAnimator *liftAnim = [[UIViewPropertyAnimator alloc] initWithDuration:kInfoLiftDuration timingParameters:liftTiming];
+            [sg_transitionAnimators addObject:liftAnim];
+            [liftAnim addAnimations:^{
+                if (info) info.transform = CGAffineTransformMakeTranslation(0, round(l.lift));
+            }];
+            [liftAnim addCompletion:finishOpen];
+            [primaryAnim startAnimation];
+            [liftAnim startAnimationAfterDelay:kInfoLiftDelay];
+        }
+
         [UIView animateWithDuration:kLyricsIn delay:kLyricsInDelay
                             options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
                          animations:show completion:nil];
     } else {
-        // Coordinated close spring: when Canvas is active, fade the 66x66 thumbnail out in place
-        // instead of expanding a static cover card over Canvas; otherwise spring back to full cover.
+        // Coordinated close springs:
+        // 1) Immediately drop title row & expand title width + fade mask to full width on frame 0
+        //    (eliminating the 600ms narrow clip and post-animation word jump).
+        // 2) Expand cover right behind the dropping title (0.05s delay) so artwork never overlaps text.
         sg_moving = YES;
         SGRPlayerSetHeaderTransitioning(YES);
         UIView *info = sg_info.viewIfLoaded;
@@ -563,6 +591,7 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             if (info) {
+                SGRPlayerPrepareHeaderTransition(info);
                 SGRPlayerLayoutHeaderRow(info, YES);
                 info.transform = CGAffineTransformMakeTranslation(0, round(l.lift));
             }
@@ -581,15 +610,11 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                 overlay.thumb.transform = awayCompact;
             }
         } completion:nil];
-        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
-        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:kOverlaySpringDuration timingParameters:timing];
-        sg_transitionAnimator = anim;
-        [anim addAnimations:^{
-            if (!canvasActive) {
-                overlay.thumb.transform = CGAffineTransformIdentity;
-                overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
-                syncThumbPlate(overlay, l, NO);
-            }
+
+        UISpringTimingParameters *dropTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *dropAnim = [[UIViewPropertyAnimator alloc] initWithDuration:kInfoDropDuration timingParameters:dropTiming];
+        [sg_transitionAnimators addObject:dropAnim];
+        [dropAnim addAnimations:^{
             if (info) {
                 info.transform = CGAffineTransformMakeTranslation(0, -8.0);
                 SGRPlayerUpdateHeaderRowConstraints(info, NO);
@@ -597,7 +622,8 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             sg_floating.viewIfLoaded.alpha = 0;
             [host layoutIfNeeded];
         }];
-        [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+
+        void (^finishClose)(UIViewAnimatingPosition) = ^(__unused UIViewAnimatingPosition pos) {
             if (transitionGen != sg_transitionGen) return;
             [UIView performWithoutAnimation:^{
                 [CATransaction begin];
@@ -614,8 +640,24 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
                 settled(YES);
                 if (info) [info layoutIfNeeded];
             }];
-        }];
-        [anim startAnimation];
+        };
+
+        if (canvasActive) {
+            [dropAnim addCompletion:finishClose];
+            [dropAnim startAnimation];
+        } else {
+            UISpringTimingParameters *expandTiming = [[UISpringTimingParameters alloc] initWithDampingRatio:kOverlaySpringDamping initialVelocity:CGVectorMake(0, 0)];
+            UIViewPropertyAnimator *expandAnim = [[UIViewPropertyAnimator alloc] initWithDuration:kThumbExpandDuration timingParameters:expandTiming];
+            [sg_transitionAnimators addObject:expandAnim];
+            [expandAnim addAnimations:^{
+                overlay.thumb.transform = CGAffineTransformIdentity;
+                overlay.cover.layer.cornerRadius = thumbRadius(l, NO);
+                syncThumbPlate(overlay, l, NO);
+            }];
+            [expandAnim addCompletion:finishClose];
+            [dropAnim startAnimation];
+            [expandAnim startAnimationAfterDelay:kThumbExpandDelay];
+        }
     }
 }
 

@@ -14,14 +14,16 @@ static void soften(UIScrollView *scrollView) {
         UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
         UIScrollEdgeEffect *bottom = scrollView.bottomEdgeEffect;
         id applied = objc_getAssociatedObject(scrollView, &setKey);
-        if (applied && top.style == applied && bottom.hidden) return;
+        if (applied && top.style == applied && bottom.style == applied && !top.hidden && !bottom.hidden) return;
+        if (top.hidden) top.hidden = NO;
         if (top.style != soft && ![top.style isEqual:soft]) {
             top.style = soft;
         }
-        // Keep bottomEdgeEffect hidden so scrolling rows and artwork pass cleanly behind
-        // Clear Liquid Glass floating Tab Bar & Mini Player pills instead of fading to #000000.
-        if (!bottom.hidden) {
-            bottom.hidden = YES;
+        // Subtle iOS 26+ soft scroll-edge blur at the bottom (Spotify's solid-black TabBarGradientView
+        // remains suppressed, so covers soften gently without a black curtain).
+        if (bottom.hidden) bottom.hidden = NO;
+        if (bottom.style != soft && ![bottom.style isEqual:soft]) {
+            bottom.style = soft;
         }
         objc_setAssociatedObject(scrollView, &setKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         static dispatch_once_t once;

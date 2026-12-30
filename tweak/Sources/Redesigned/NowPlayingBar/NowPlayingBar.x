@@ -128,8 +128,9 @@ static void triggerSpotifyBarOpen(UIView *root) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.clipsToBounds = NO;
 
-    // Native iOS 26 Clear Interactive Liquid Glass capsule (UIGlassEffectStyleClear, untinted).
-    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveClearGlassEffect()];
+    // Unified iOS 26 Regular Interactive Liquid Glass capsule (UIGlassEffectStyleRegular, untinted)
+    // matching the Home/Search pill and Library circle with adaptive frosted blur over bright covers.
+    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGInteractiveGlassEffect()];
     _glassView.frame = self.bounds;
     _glassView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -813,12 +814,12 @@ static void styleNowPlayingBar(UIViewController *container) {
     }
 
     UIVisualEffectView *glass = SGGlassFor(container.view, &kGlassKey);
-    static char kClearClassicBarKey;
-    if (!objc_getAssociatedObject(glass, &kClearClassicBarKey)) {
-        glass.effect = SGClearGlassEffect();
+    static char kRegularClassicBarKey;
+    if (!objc_getAssociatedObject(glass, &kRegularClassicBarKey)) {
+        glass.effect = SGGlassEffect();
         glass.backgroundColor = UIColor.clearColor;
         glass.contentView.backgroundColor = UIColor.clearColor;
-        objc_setAssociatedObject(glass, &kClearClassicBarKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(glass, &kRegularClassicBarKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     glass.hidden = NO;
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;

@@ -98,16 +98,20 @@ void SGApplyTopScrollEdgeEffect(UIScrollView *scrollView) {
         static char kTopEdgeAppliedKey;
         UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
         UIScrollEdgeEffect *bottom = scrollView.bottomEdgeEffect;
-        BOOL hideBottom = SGRedesignedUI();
-        id applied = objc_getAssociatedObject(scrollView, &kTopEdgeAppliedKey);
-        if (applied && top.style == applied && !top.hidden && (!hideBottom || bottom.hidden)) return;
-        if (top.hidden) top.hidden = NO;
+        BOOL softBottom = SGRedesignedUI();
         UIScrollEdgeEffectStyle *soft = UIScrollEdgeEffectStyle.softStyle;
+        id applied = objc_getAssociatedObject(scrollView, &kTopEdgeAppliedKey);
+        if (applied && top.style == applied && !top.hidden &&
+            (!softBottom || (!bottom.hidden && (bottom.style == soft || [bottom.style isEqual:soft])))) return;
+        if (top.hidden) top.hidden = NO;
         if (top.style != soft && ![top.style isEqual:soft]) {
             top.style = soft;
         }
-        if (hideBottom && !bottom.hidden) {
-            bottom.hidden = YES;
+        if (softBottom) {
+            if (bottom.hidden) bottom.hidden = NO;
+            if (bottom.style != soft && ![bottom.style isEqual:soft]) {
+                bottom.style = soft;
+            }
         }
         objc_setAssociatedObject(scrollView, &kTopEdgeAppliedKey, top.style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
