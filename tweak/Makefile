@@ -6,6 +6,8 @@ FINALPACKAGE := 1
 # stamps PACKAGE_VERSION into the .deb (control has no Version line) and reads it while common.mk
 # loads, so it is set above the include.
 SG_VERSION := $(or $(shell cat ../version.txt 2>/dev/null),0.0.0)
+PRISM_BUILD_NUMBER ?= $(or $(GITHUB_RUN_NUMBER),local)
+PRISM_GIT_SHA ?= $(or $(shell git rev-parse --short=7 HEAD 2>/dev/null),$(shell printf '%s' "$(GITHUB_SHA)" | cut -c1-7),unknown)
 PACKAGE_VERSION := $(SG_VERSION)
 
 include $(THEOS)/makefiles/common.mk
@@ -20,7 +22,7 @@ SG_METAL_FILES := $(shell find Sources -name '*.metal' | sort)
 SG_METAL_SRC := Sources/Redesigned/Kit/SGRFluidArtwork.metal
 
 spotifyglass_FILES := $(shell find Sources -name '*.m' -o -name '*.x' -o -name '*.swift' | sort)
-spotifyglass_CFLAGS := -fobjc-arc -ISources -I$(SG_METAL_GEN) -DSG_VERSION=\"$(SG_VERSION)\"
+spotifyglass_CFLAGS := -fobjc-arc -ISources -I$(SG_METAL_GEN) -DSG_VERSION=\"$(SG_VERSION)\" -DPRISM_BUILD_NUMBER=\"$(PRISM_BUILD_NUMBER)\" -DPRISM_GIT_SHA=\"$(PRISM_GIT_SHA)\"
 spotifyglass_SWIFTFLAGS := -DSG_SWIFT
 spotifyglass_FRAMEWORKS := UIKit QuartzCore CoreText UniformTypeIdentifiers MediaPlayer CoreImage CoreMedia CoreVideo AudioToolbox AVFoundation CoreHaptics Accelerate Metal MetalKit NaturalLanguage
 spotifyglass_WEAK_FRAMEWORKS := MediaAccessibility

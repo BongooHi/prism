@@ -91,11 +91,13 @@ static UIViewController *lyricsExperiencePage(void) {
         nil];
     if (redesigned) {
         [generalRows addObject:SGWithSymbol(SGSwitchRow(@"Show Source Credit", @"Display lyrics provider attribution at the bottom", SGKeyLyricsCredit), @"text.badge.checkmark")];
-        [generalRows addObject:SGLyricsShowLoadingSourceRow()];
     } else {
         [generalRows addObject:SGWithSymbol(SGGlassLyricsRow(), @"sparkles")];
     }
     [generalRows addObject:SGWithSymbol(SGLockScreenLyricsRow(), @"lock.display")];
+    if (redesigned) {
+        [generalRows addObject:SGLyricsShowLoadingSourceRow()];
+    }
     [sections addObject:SGSection(@"General", generalRows)];
 
     if (redesigned) {

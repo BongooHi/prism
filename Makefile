@@ -1,7 +1,9 @@
 # Entry points; the real work is in scripts/. IPA defaults to the first file in ipa/.
 # Target Spotify version: 9.2.4 (override with TARGET_SPOTIFY_VERSION=... if needed).
 TARGET_SPOTIFY_VERSION ?= 9.2.4
-export TARGET_SPOTIFY_VERSION
+PRISM_BUILD_NUMBER ?= $(or $(GITHUB_RUN_NUMBER),local)
+PRISM_GIT_SHA ?= $(or $(shell git rev-parse --short=7 HEAD 2>/dev/null),$(shell printf '%s' "$(GITHUB_SHA)" | cut -c1-7),unknown)
+export TARGET_SPOTIFY_VERSION PRISM_BUILD_NUMBER PRISM_GIT_SHA
 IPA ?= $(firstword $(wildcard ipa/*.ipa))
 
 # What goes on the phone is the mod alone. FLEX is the inspector `make trees` reads the screens

@@ -27,6 +27,22 @@
 #import "Pages.h"
 #import "PrismHeroHeader.h"
 
+#ifndef PRISM_BUILD_NUMBER
+#define PRISM_BUILD_NUMBER "local"
+#endif
+#ifndef PRISM_GIT_SHA
+#define PRISM_GIT_SHA "unknown"
+#endif
+
+static NSString *prismShortBuildStamp(void) {
+    NSString *num = @(PRISM_BUILD_NUMBER);
+    NSString *sha = @(PRISM_GIT_SHA);
+    BOOL isNumeric = num.length > 0 && [num rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+    return isNumeric
+        ? [NSString stringWithFormat:@"#%@ · %@", num, sha]
+        : [NSString stringWithFormat:@"%@ · %@", num.length ? num : @"local", sha];
+}
+
 static const CGFloat kRowHeight = 56;
 static char kRowKey, kInsetKey;
 static __weak UICollectionView *sg_settingsList;
@@ -124,8 +140,8 @@ static NSArray<NSURL *> *discoverCrashLogFiles(void) {
     _files = discoverCrashLogFiles();
     NSString *spotifyVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown";
     NSMutableString *out = [NSMutableString stringWithFormat:
-        @"Prism %s · Spotify %@ · iOS %@\n\n",
-        SG_VERSION, spotifyVer, UIDevice.currentDevice.systemVersion];
+        @"Prism %s (%@) · Spotify %@ · iOS %@\n\n",
+        SG_VERSION, prismShortBuildStamp(), spotifyVer, UIDevice.currentDevice.systemVersion];
 
     if (_files.count == 0) {
         [out appendString:@"No local crash logs found in the app container.\n\nIf Spotify crashes, iOS also records system analytics reports under Settings > Privacy & Security > Analytics & Improvements > Analytics Data."];
@@ -180,7 +196,7 @@ static UIViewController *diagnosticsPage(void) {
 
     NSString *spotifyVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown";
     SGModRow *buildInfo = SGStatRow(@"Prism & Spotify", ^NSString *{
-        return [NSString stringWithFormat:@"%s · %@", SG_VERSION, spotifyVer];
+        return [NSString stringWithFormat:@"%s (%@) · %@", SG_VERSION, prismShortBuildStamp(), spotifyVer];
     });
     SGModRow *audioStatus = SGStatRow(@"Audio Pipeline", ^NSString *{
         return SGRebindImageSummary("AudioOutputUnitStart");

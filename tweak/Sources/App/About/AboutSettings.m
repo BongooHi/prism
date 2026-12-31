@@ -3,6 +3,23 @@
 #import "About.h"
 #import "App/Onboarding/Onboarding.h"
 
+#ifndef PRISM_BUILD_NUMBER
+#define PRISM_BUILD_NUMBER "local"
+#endif
+#ifndef PRISM_GIT_SHA
+#define PRISM_GIT_SHA "unknown"
+#endif
+
+static NSString *prismBuildLabel(void) {
+    NSString *num = @(PRISM_BUILD_NUMBER);
+    NSString *sha = @(PRISM_GIT_SHA);
+    BOOL isNumeric = num.length > 0 && [num rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+    if (isNumeric) {
+        return [NSString stringWithFormat:@"#%@ · %@", num, sha];
+    }
+    return [NSString stringWithFormat:@"%@ · %@", num.length ? num : @"local", sha];
+}
+
 // Every key of the mod's is under one prefix, so a reset is a sweep of the defaults with the stock
 // marker of SGPrefs.h left behind; the hooks read them at launch, so it ends in a restart.
 static void resetAll(void) {
@@ -42,6 +59,7 @@ UIViewController *SGAboutPage(void) {
         SGSection(@"Build Information", @[
             updates,
             SGStatRow(@"Prism Version", ^NSString *{ return @(SG_VERSION); }),
+            SGStatRow(@"Build", ^NSString *{ return prismBuildLabel(); }),
             SGStatRow(@"Spotify Version", ^NSString *{ return spotify; }),
         ]),
         SGSection(@"Resources", @[
