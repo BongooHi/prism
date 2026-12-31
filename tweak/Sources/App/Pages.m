@@ -91,17 +91,12 @@ static UIViewController *lyricsExperiencePage(void) {
         nil];
     if (redesigned) {
         [generalRows addObject:SGWithSymbol(SGSwitchRow(@"Show Source Credit", @"Display lyrics provider attribution at the bottom", SGKeyLyricsCredit), @"text.badge.checkmark")];
+        [generalRows addObject:SGLyricsShowLoadingSourceRow()];
     } else {
         [generalRows addObject:SGWithSymbol(SGGlassLyricsRow(), @"sparkles")];
     }
     [generalRows addObject:SGWithSymbol(SGLockScreenLyricsRow(), @"lock.display")];
     [sections addObject:SGSection(@"General", generalRows)];
-
-    [sections addObject:SGNotedSection(@"Fetching & Detection", @[
-        SGLyricsTier1TimeoutRow(),
-        SGLyricsFastInstrumentalRow(),
-        SGLyricsPreferSyllableOverLineRow(),
-    ], @"Top 4 enabled sources race simultaneously in your priority order. Fast Instrumental Detection skips secondary sources only when top 4 miss and both LRCLIB and Spotify confirm an instrumental.")];
 
     if (redesigned) {
         [sections addObject:SGLyricsChoreographySection()];

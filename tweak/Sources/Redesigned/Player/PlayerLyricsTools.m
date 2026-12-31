@@ -91,7 +91,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"Search All Sources clears any cached instrumental verdict for this track and sweeps every enabled provider.";
+        return @"Search All Sources clears cached misses for this track and sweeps every enabled provider in priority order.";
     }
     return @"Manual provider picks are remembered for this track across restarts.";
 }
@@ -131,9 +131,8 @@
         NSString *key = _enabledKeys[(NSUInteger)indexPath.row];
         SGLyricsProvider *prov = SGLyricsProviderFor(key);
         cell.textLabel.text = prov.name ?: key;
-        NSString *tierNote = (indexPath.row < 4) ? @"Tier 1" : @"Tier 2";
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"#%ld · %@ · %@",
-                                     (long)(indexPath.row + 1), prov.tierBadge ?: @"LRC", tierNote];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"#%ld · %@",
+                                     (long)(indexPath.row + 1), prov.tierBadge ?: @"LRC"];
         cell.imageView.image = [UIImage systemImageNamed:@"text.quote"];
         cell.imageView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.82];
         if ([_activeSourceKey isEqualToString:key] ||

@@ -24,21 +24,8 @@ static void notifyLyricsTimingOffsetChanged(void) {
     else dispatch_async(dispatch_get_main_queue(), post);
 }
 
-double SGLyricsTier1TimeoutSeconds(void) {
-    double v = SGDouble(SGKeyLyricsTier1Timeout, 2.5);
-    v = round(v * 2.0) / 2.0; // snap to 0.5s increments
-    if (v < 1.5) return 1.5;
-    if (v > 6.0) return 6.0;
-    return v;
-}
-
-BOOL SGLyricsFastInstrumentalEnabled(void) {
-    return SGFlag(SGKeyLyricsFastInstrumental, YES);
-}
-
-BOOL SGLyricsPreferSyllableOverLineEnabled(void) {
-    BOOL defaultOn = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
-    return SGFlag(SGKeyLyricsPreferSyllableOverLine, defaultOn);
+BOOL SGLyricsShowLoadingSourceEnabled(void) {
+    return SGFlag(SGKeyLyricsShowLoadingSource, YES);
 }
 
 NSInteger SGLyricsGlobalTimingOffsetMs(void) {
@@ -467,36 +454,14 @@ SGModRow *SGLyricsClearMediaCacheRow(void) {
     );
 }
 
-SGModRow *SGLyricsTier1TimeoutRow(void) {
-    SGModRow *row = SGSliderRow(@"Tier-1 Timeout",
-                                @"How long Prism waits for your top 4 sources before moving on",
-                                1.5, 6.0, 0.5,
-                                ^double { return SGLyricsTier1TimeoutSeconds(); },
-                                ^(double v) {
-                                    double snapped = round(v * 2.0) / 2.0;
-                                    SGSetDouble(SGKeyLyricsTier1Timeout, snapped);
-                                },
-                                ^NSString *(double v) {
-                                    return [NSString stringWithFormat:@"%.1fs", v];
-                                });
-    return SGWithSymbol(row, @"timer");
-}
-
-SGModRow *SGLyricsFastInstrumentalRow(void) {
-    SGModRow *row = SGSwitchRow(@"Fast Instrumental Detection",
-                                @"Skip secondary sources when top 4 miss and LRCLIB + Spotify confirm instrumental",
-                                SGKeyLyricsFastInstrumental);
-    return SGWithSymbol(row, @"pianokeys");
-}
-
-SGModRow *SGLyricsPreferSyllableOverLineRow(void) {
-    SGModRow *row = SGSwitchRow(@"Prefer Syllable Over Line-by-Line",
-                                @"Continue checking secondary sources if top 4 only find line-by-line lyrics.",
-                                SGKeyLyricsPreferSyllableOverLine);
-    row.defaultOn = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
-    row.changed = ^(BOOL on) {
-        if (on) SGLyricsInvalidateNonSyllableTrackCache();
+SGModRow *SGLyricsShowLoadingSourceRow(void) {
+    SGModRow *row = SGSwitchRow(@"Show Loading Source",
+                                @"Show which lyrics provider is currently loading.",
+                                SGKeyLyricsShowLoadingSource);
+    row.defaultOn = YES;
+    row.changed = ^(__unused BOOL on) {
         notifyLyricsChoreographyChanged();
+        SGLyricsNotifyStatusChange();
     };
-    return SGWithSymbol(row, @"waveform");
+    return SGWithSymbol(row, @"text.magnifyingglass");
 }

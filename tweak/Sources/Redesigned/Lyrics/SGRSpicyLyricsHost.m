@@ -19,7 +19,8 @@
 - (NSString *)spicyLyricsAttributionForTrackID:(NSString *)trackID;
 - (BOOL)spicyLyricsIsFetchingForTrackID:(NSString *)trackID;
 - (BOOL)spicyLyricsDidExhaustForTrackID:(NSString *)trackID;
-- (BOOL)spicyLyricsIsInstrumentalForTrackID:(NSString *)trackID;
+- (NSString *)spicyLyricsActiveLoadingProviderForTrackID:(NSString *)trackID;
+- (BOOL)spicyLyricsShouldShowLoadingSource;
 - (void)spicyLyricsRequestRefresh;
 - (void)spicyLyricsForceSearchAllSourcesForTrackID:(NSString *)trackID;
 - (void)spicyLyricsCancelFetchForTrackID:(NSString *)trackID;
@@ -142,8 +143,12 @@
     return SGLyricsDidExhaustForTrack(trackID);
 }
 
-- (BOOL)spicyLyricsIsInstrumentalForTrackID:(NSString *)trackID {
-    return SGLyricsIsInstrumentalForTrack(trackID);
+- (NSString *)spicyLyricsActiveLoadingProviderForTrackID:(NSString *)trackID {
+    return SGLyricsActiveLoadingProviderForTrack(trackID);
+}
+
+- (BOOL)spicyLyricsShouldShowLoadingSource {
+    return SGLyricsShowLoadingSourceEnabled();
 }
 
 - (void)spicyLyricsRequestRefresh {

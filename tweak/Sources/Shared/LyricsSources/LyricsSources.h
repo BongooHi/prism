@@ -168,7 +168,7 @@ extern NSString *const SGLyricsISRCDidLearnNotification;
 NSString *SGLyricsISRCForTrack(NSString *trackID);
 BOOL SGLyricsIsFetchingForTrack(NSString *trackID);
 BOOL SGLyricsDidExhaustForTrack(NSString *trackID);
-BOOL SGLyricsIsInstrumentalForTrack(NSString *trackID);
+NSString *SGLyricsActiveLoadingProviderForTrack(NSString *trackID);
 NSString *SGLyricsProviderOverrideForTrack(NSString *trackID);
 NSString *SGLyricsCurrentSourceSummary(NSString *trackID);
 void SGLyricsForceSearchAllSourcesForTrack(NSString *trackID);
@@ -178,11 +178,31 @@ void SGLyricsCancelAllFetchesExcept(NSString *keepTrackID);
 void SGLyricsNotifyStatusChange(void);
 NSString *SGLyricsCacheFormattedSize(void);
 void SGLyricsCacheClearAll(void);
-// Lightweight LRCLIB /api/get instrumental signal probe (never /api/search, honors Retry-After).
-void SGLrcLibProbeInstrumental(SGLyricsQuery *query, void (^done)(BOOL isExplicitInstrumental));
 // Invalidates in-memory kept non-syllable results when Sync Style Priority switches to
 // Syllable > Word > Line and re-walks the active track if a richer source may exist.
 void SGLyricsInvalidateNonSyllableTrackCache(void);
+
+// Per-provider latency baseline + rolling EMA & live waterfall lookup speed estimator.
+typedef NS_ENUM(NSInteger, SGLyricsLookupSpeedTier) {
+    SGLyricsLookupSpeedInstant = 0,
+    SGLyricsLookupSpeedFast = 1,
+    SGLyricsLookupSpeedModerate = 2,
+    SGLyricsLookupSpeedSlow = 3,
+    SGLyricsLookupSpeedVerySlow = 4,
+};
+
+typedef struct {
+    SGLyricsLookupSpeedTier tier;
+    NSUInteger activeCount;
+    double typicalSeconds;
+    double maxFallbackSeconds;
+    double scoreMs;
+} SGLyricsLookupSpeedEstimate;
+
+double SGLyricsEstimatedProviderLatencyMs(NSString *providerKey);
+SGLyricsLookupSpeedEstimate SGLyricsEstimateLookupSpeed(NSArray<NSString *> *orderedKeys);
+NSString *SGLyricsLookupSpeedTierLabel(SGLyricsLookupSpeedTier tier);
+UIColor *SGLyricsLookupSpeedTierColor(SGLyricsLookupSpeedTier tier);
 
 // SGTTML.m: parses TTML via the unified Swift SGSpicyLyricsParser.
 NSArray<SGKaraokeLine *> *SGTTMLLines(NSString *xml);

@@ -185,8 +185,11 @@ static void applyRouteTextShadow(UILabel *label) {
 @end
 
 @implementation SGRAudioRoutePopover {
+    UIControl *_dimBackdrop;
+    UIView *_cardContainer;
     UIVisualEffectView *_backdrop;
     UIView *_contrastScrim;
+    UIView *_grabber;
     UIView *_iconBadge;
     UIView *_divider;
     UIImageView *_iconView;
@@ -196,36 +199,71 @@ static void applyRouteTextShadow(UILabel *label) {
     UILabel *_sampleRateValue;
     UILabel *_channelsValue;
     UILabel *_latencyValue;
+    BOOL _hasPresented;
+    BOOL _isDismissing;
 }
+
+static const CGFloat kAudioRouteCardHeight = 258.0;
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    // Clear root background so iOS 26+ UIGlassEffectStyleRegular refracts Now Playing / Fluid artwork cleanly.
+    // Fully transparent root over Now Playing (UIModalPresentationOverFullScreen avoids
+    // UISheetPresentationController's opaque UIDropShadowView backing behind Liquid Glass).
     self.view.backgroundColor = UIColor.clearColor;
+    self.view.opaque = NO;
+
+    _dimBackdrop = [[UIControl alloc] initWithFrame:self.view.bounds];
+    _dimBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _dimBackdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.16];
+    _dimBackdrop.alpha = 0.0;
+    [_dimBackdrop addTarget:self action:@selector(dismissAnimated) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_dimBackdrop];
+
+    _cardContainer = [UIView new];
+    _cardContainer.backgroundColor = UIColor.clearColor;
+    _cardContainer.opaque = NO;
+    _cardContainer.clipsToBounds = NO;
+    _cardContainer.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.36].CGColor;
+    _cardContainer.layer.shadowOpacity = 1.0f;
+    _cardContainer.layer.shadowRadius = 22.0;
+    _cardContainer.layer.shadowOffset = CGSizeMake(0.0, 10.0);
+    [self.view addSubview:_cardContainer];
 
     _backdrop = [[UIVisualEffectView alloc] initWithEffect:audioRouteSheetEffect()];
     _backdrop.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _backdrop.backgroundColor = UIColor.clearColor;
+    _backdrop.opaque = NO;
     _backdrop.contentView.backgroundColor = UIColor.clearColor;
-    _backdrop.frame = self.view.bounds;
-    _backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:_backdrop];
+    _backdrop.contentView.opaque = NO;
+    _backdrop.layer.cornerRadius = 32.0;
+    _backdrop.layer.cornerCurve = kCACornerCurveContinuous;
+    _backdrop.layer.borderWidth = 0.5;
+    _backdrop.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    _backdrop.clipsToBounds = YES;
+    _backdrop.alpha = 1.0;
+    [_cardContainer addSubview:_backdrop];
 
-    // Subtle luminance-balanced contrast veil so white labels stay razor-sharp over bright covers
-    // without smothering Liquid Glass refraction.
-    _contrastScrim = [[UIView alloc] initWithFrame:self.view.bounds];
-    _contrastScrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _contrastScrim.backgroundColor = [UIColor colorWithWhite:0.02 alpha:0.20];
+    // Whisper-light luminance veil (alpha 0.06) so colorful Fluid Artwork / Canvas refracts clearly
+    // right through the Liquid Glass card while text shadows keep every label razor-sharp.
+    _contrastScrim = [[UIView alloc] initWithFrame:CGRectZero];
+    _contrastScrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.06];
     _contrastScrim.userInteractionEnabled = NO;
     [_backdrop.contentView addSubview:_contrastScrim];
+
+    _grabber = [UIView new];
+    _grabber.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.34];
+    _grabber.layer.cornerRadius = 2.25;
+    _grabber.layer.cornerCurve = kCACornerCurveContinuous;
+    _grabber.userInteractionEnabled = NO;
+    [_backdrop.contentView addSubview:_grabber];
 
     _iconBadge = [UIView new];
     _iconBadge.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
     _iconBadge.layer.cornerRadius = 21.0;
     _iconBadge.layer.cornerCurve = kCACornerCurveContinuous;
     _iconBadge.layer.borderWidth = 0.5;
-    _iconBadge.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    _iconBadge.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
     _iconBadge.userInteractionEnabled = NO;
     [_backdrop.contentView addSubview:_iconBadge];
 
@@ -242,19 +280,22 @@ static void applyRouteTextShadow(UILabel *label) {
 
     _transportLabel = [UILabel new];
     _transportLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    _transportLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
+    _transportLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
     applyRouteTextShadow(_transportLabel);
     [_backdrop.contentView addSubview:_transportLabel];
 
     _divider = [UIView new];
-    _divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
     _divider.userInteractionEnabled = NO;
     [_backdrop.contentView addSubview:_divider];
 
-    _qualityValue = [self addSpecRow:@"Stream Tier" atY:96];
-    _sampleRateValue = [self addSpecRow:@"Sample Rate" atY:130];
-    _channelsValue = [self addSpecRow:@"Channels" atY:164];
-    _latencyValue = [self addSpecRow:@"I/O Buffer" atY:198];
+    _qualityValue = [self addSpecRow:@"Stream Tier" atY:102];
+    _sampleRateValue = [self addSpecRow:@"Sample Rate" atY:136];
+    _channelsValue = [self addSpecRow:@"Channels" atY:170];
+    _latencyValue = [self addSpecRow:@"I/O Buffer" atY:204];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleCardPan:)];
+    [_cardContainer addGestureRecognizer:pan];
 
     SGAddPlayerStateObserver(self);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshRoute)
@@ -262,6 +303,88 @@ static void applyRouteTextShadow(UILabel *label) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshRoute)
                                                name:AVAudioSessionMediaServicesWereResetNotification object:nil];
     [self refreshRoute];
+}
+
+- (CGRect)settledCardFrame {
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat inset = 12.0;
+    CGFloat safeBottom = MAX(self.view.safeAreaInsets.bottom, 12.0);
+    CGFloat cardW = MAX(240.0, w - inset * 2.0);
+    CGFloat cardY = MAX(safeBottom, h - safeBottom - kAudioRouteCardHeight);
+    return CGRectMake(round((w - cardW) * 0.5), round(cardY), round(cardW), kAudioRouteCardHeight);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_hasPresented) return;
+    _hasPresented = YES;
+
+    CGRect settled = [self settledCardFrame];
+    CGFloat slideDist = self.view.bounds.size.height - settled.origin.y + 32.0;
+    _cardContainer.frame = settled;
+    [self layoutCardContentsForWidth:settled.size.width];
+    _cardContainer.transform = CGAffineTransformMakeTranslation(0.0, slideDist);
+
+    [UIView animateWithDuration:0.40
+                          delay:0.0
+         usingSpringWithDamping:0.86
+          initialSpringVelocity:0.25
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self->_dimBackdrop.alpha = 1.0;
+        self->_cardContainer.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)dismissAnimated {
+    if (_isDismissing) return;
+    _isDismissing = YES;
+    CGRect settled = [self settledCardFrame];
+    CGFloat slideDist = self.view.bounds.size.height - settled.origin.y + 36.0;
+    [UIView animateWithDuration:0.24
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self->_dimBackdrop.alpha = 0.0;
+        self->_cardContainer.transform = CGAffineTransformMakeTranslation(0.0, slideDist);
+    } completion:^(__unused BOOL finished) {
+        [self dismissViewControllerAnimated:NO completion:nil];
+    }];
+}
+
+- (void)handleCardPan:(UIPanGestureRecognizer *)gr {
+    if (_isDismissing) return;
+    CGPoint trans = [gr translationInView:self.view];
+    CGPoint vel = [gr velocityInView:self.view];
+    switch (gr.state) {
+        case UIGestureRecognizerStateChanged: {
+            CGFloat dy = trans.y >= 0 ? trans.y : -(sqrt(fabs(trans.y)) * 3.0);
+            _cardContainer.transform = CGAffineTransformMakeTranslation(0.0, dy);
+            CGFloat fade = MAX(0.0, MIN(1.0, 1.0 - (MAX(0.0, dy) / 220.0)));
+            _dimBackdrop.alpha = fade;
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            if (trans.y > 60.0 || vel.y > 450.0) {
+                [self dismissAnimated];
+            } else {
+                [UIView animateWithDuration:0.32
+                                      delay:0.0
+                     usingSpringWithDamping:0.86
+                      initialSpringVelocity:0.2
+                                    options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                                 animations:^{
+                    self->_cardContainer.transform = CGAffineTransformIdentity;
+                    self->_dimBackdrop.alpha = 1.0;
+                } completion:nil];
+            }
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
@@ -276,7 +399,7 @@ static void applyRouteTextShadow(UILabel *label) {
     UILabel *left = [[UILabel alloc] initWithFrame:CGRectMake(20, y, 130, 22)];
     left.text = title;
     left.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
-    left.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
+    left.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
     applyRouteTextShadow(left);
     [_backdrop.contentView addSubview:left];
 
@@ -314,15 +437,15 @@ static void applyRouteTextShadow(UILabel *label) {
     _latencyValue.text = bufMs > 0 ? [NSString stringWithFormat:@"%.1f ms", bufMs] : @"Unavailable";
 }
 
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGFloat w = self.view.bounds.size.width;
-    _backdrop.frame = self.view.bounds;
-    _iconBadge.frame = CGRectMake(20, 26, 42, 42);
+- (void)layoutCardContentsForWidth:(CGFloat)w {
+    _backdrop.frame = _cardContainer.bounds;
+    _contrastScrim.frame = _backdrop.contentView.bounds;
+    _grabber.frame = CGRectMake(round((w - 36.0) * 0.5), 10.0, 36.0, 4.5);
+    _iconBadge.frame = CGRectMake(20, 30, 42, 42);
     _iconView.frame = CGRectInset(_iconBadge.bounds, 8, 8);
-    _deviceLabel.frame = CGRectMake(74, 26, MAX(80, w - 94), 22);
-    _transportLabel.frame = CGRectMake(74, 48, MAX(80, w - 94), 18);
-    _divider.frame = CGRectMake(20, 81, MAX(0, w - 40), 1.0 / UIScreen.mainScreen.scale);
+    _deviceLabel.frame = CGRectMake(74, 30, MAX(80, w - 94), 22);
+    _transportLabel.frame = CGRectMake(74, 52, MAX(80, w - 94), 18);
+    _divider.frame = CGRectMake(20, 86, MAX(0, w - 40), 1.0 / UIScreen.mainScreen.scale);
     for (UILabel *val in @[_qualityValue, _sampleRateValue, _channelsValue, _latencyValue]) {
         CGRect f = val.frame;
         f.origin.x = 140;
@@ -331,27 +454,29 @@ static void applyRouteTextShadow(UILabel *label) {
     }
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (_isDismissing) return;
+    CGAffineTransform saved = _cardContainer.transform;
+    BOOL hasT = !CGAffineTransformIsIdentity(saved);
+    if (hasT) _cardContainer.transform = CGAffineTransformIdentity;
+    CGRect settled = [self settledCardFrame];
+    if (!CGRectEqualToRect(_cardContainer.frame, settled)) {
+        _cardContainer.frame = settled;
+    }
+    [self layoutCardContentsForWidth:settled.size.width];
+    if (hasT) _cardContainer.transform = saved;
+}
+
 @end
 
 void SGRPlayerPresentAudioRoutePopover(void) {
     UIViewController *top = SGTopController();
     if (!top) return;
     SGRAudioRoutePopover *pop = [SGRAudioRoutePopover new];
-    pop.modalPresentationStyle = UIModalPresentationPageSheet;
-    UISheetPresentationController *sheet = pop.sheetPresentationController;
-    if (sheet) {
-        if (@available(iOS 16.0, *)) {
-            UISheetPresentationControllerDetent *compact = [UISheetPresentationControllerDetent customDetentWithIdentifier:@"prism.route" resolver:^CGFloat(__unused id<UISheetPresentationControllerDetentResolutionContext> ctx) {
-                return 250.0;
-            }];
-            sheet.detents = @[compact];
-        } else {
-            sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent];
-        }
-        sheet.prefersGrabberVisible = YES;
-        sheet.preferredCornerRadius = 30;
-    }
-    [top presentViewController:pop animated:YES completion:nil];
+    pop.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    pop.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [top presentViewController:pop animated:NO completion:nil];
 }
 
 #pragma mark - Flat Matte Audio Quality Badge (NO Liquid Glass, below scrub bar)

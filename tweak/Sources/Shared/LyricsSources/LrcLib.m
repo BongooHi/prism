@@ -19,8 +19,7 @@ static NSDictionary<NSString *, NSString *> *headers(void) {
     return @{@"User-Agent": @"Prism/" @SG_VERSION @" (https://github.com/BongooHi/prism)"};
 }
 
-// Shared rate-limit backoff for LRCLIB (honors HTTP 429 / 503 Retry-After across both provider
-// lookups and the lightweight /api/get instrumental signal probe).
+// Shared rate-limit backoff for LRCLIB (honors HTTP 429 / 503 Retry-After).
 static CFAbsoluteTime sg_lrclibCooldownUntil = 0;
 
 static BOOL lrclibIsCoolingDown(void) {
@@ -103,28 +102,9 @@ static NSArray<SGKaraokeLine *> *linesFromLRC(NSString *lrc) {
     return SGKaraokeEstimatedLines(starts, texts);
 }
 
-static BOOL isStrictJSONTrue(id value) {
-    if (![value isKindOfClass:NSNumber.class]) return NO;
-    return CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() && [(NSNumber *)value boolValue];
-}
-
-static BOOL recordIsStrictInstrumental(NSDictionary *record) {
-    if (![record isKindOfClass:NSDictionary.class]) return NO;
-    if (!isStrictJSONTrue(record[@"instrumental"])) return NO;
-    id synced = record[@"syncedLyrics"], plain = record[@"plainLyrics"];
-    if ([synced isKindOfClass:NSString.class] && [[(NSString *)synced stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length] > 0) return NO;
-    if ([plain isKindOfClass:NSString.class] && [[(NSString *)plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length] > 0) return NO;
-    return YES;
-}
-
-static SGLyricsResult *resultFrom(NSDictionary *record, NSString *trackID, BOOL allowInstrumental) {
+static SGLyricsResult *resultFrom(NSDictionary *record, NSString *trackID) {
     if (![record isKindOfClass:NSDictionary.class]) return nil;
     SGLyricsResult *result = [SGLyricsResult new];
-    if (recordIsStrictInstrumental(record)) {
-        if (!allowInstrumental) return nil;
-        result.instrumental = YES;
-        return result;
-    }
     id synced = record[@"syncedLyrics"], plain = record[@"plainLyrics"];
     NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
     if ([synced isKindOfClass:NSString.class] && [synced length]) {
@@ -186,36 +166,6 @@ static NSDictionary *bestOf(id found, NSInteger seconds) {
     return best;
 }
 
-void SGLrcLibProbeInstrumental(SGLyricsQuery *query, void (^done)(BOOL isExplicitInstrumental)) {
-    if (!done) return;
-    if (!query.title.length || !query.artist.length || query.seconds <= 0 || lrclibIsCoolingDown()) {
-        dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
-        return;
-    }
-    NSMutableDictionary<NSString *, NSString *> *exact = [NSMutableDictionary dictionaryWithDictionary:@{
-        @"track_name": query.title,
-        @"artist_name": query.artist,
-        @"duration": @(query.seconds).stringValue,
-    }];
-    if (query.album.length) exact[@"album_name"] = query.album;
-
-    SGLyricsGetJSONWithResponseForTrack(query.trackID, SGLyricsURL(kGet, exact), headers(), YES,
-                                        ^(id record, NSInteger statusCode, NSHTTPURLResponse *httpResponse) {
-        if (statusCode == 429 || statusCode == 503) {
-            lrclibNoteRateLimit(statusCode, httpResponse);
-            done(NO);
-            return;
-        }
-        // NEVER treat HTTP 404, missing record, or non-boolean value as instrumental;
-        // require HTTP 200 with strict JSON boolean instrumental == true and empty lyrics.
-        BOOL isInst = (statusCode == 200 && recordIsStrictInstrumental(record));
-        if (isInst) {
-            SGLog(@"lrclib: instrumental signal confirmed for \"%@\" by \"%@\"", query.title, query.artist);
-        }
-        done(isInst);
-    });
-}
-
 SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
     if (!query.title.length || !query.artist.length || lrclibIsCoolingDown()) {
         if (!query.title.length || !query.artist.length) {
@@ -247,10 +197,9 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
                 return;
             }
             NSDictionary *record = bestOf(found, query.seconds);
-            // Never allow fuzzy /api/search results to mark a vocal song as instrumental.
-            SGLyricsResult *result = resultFrom(record, query.trackID, NO);
+            SGLyricsResult *result = resultFrom(record, query.trackID);
             SGLog(@"lrclib: search for %@ by %@ gave %@", query.title, query.artist,
-                  !result ? @"nothing" : result.instrumental ? @"an instrumental"
+                  !result ? @"nothing"
                   : result.synced ? [NSString stringWithFormat:@"%lu timed lines", (unsigned long)result.karaokeLines.count]
                   : [NSString stringWithFormat:@"%lu untimed lines", (unsigned long)result.texts.count]);
             done(result);
@@ -276,13 +225,13 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
             done(nil);
             return;
         }
-        SGLyricsResult *result = (statusCode == 200) ? resultFrom(record, query.trackID, YES) : nil;
+        SGLyricsResult *result = (statusCode == 200) ? resultFrom(record, query.trackID) : nil;
         if (!result) {
             bySearch();
             return;
         }
         SGLog(@"lrclib: %@ by %@ matched exactly, %@", query.title, query.artist,
-              result.instrumental ? @"instrumental" : result.synced ? @"timed" : @"untimed");
+              result.synced ? @"timed" : @"untimed");
         done(result);
     });
 };

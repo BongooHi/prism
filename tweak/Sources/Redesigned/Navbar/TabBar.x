@@ -320,8 +320,9 @@ static BOOL isLibraryTab(UIView *source) {
     return name.length && ([name containsString:@"collection"] || [name containsString:@"library"]);
 }
 
-static char kClearPlatterKey, kBottomBlurViewKey;
+static char kClearPlatterKey, kBottomBlurViewKey, kConnBannerPillKey;
 static const NSInteger kSGRTabBarProgressiveBlurTag = 0x50525442; // 'PRTB'
+static const NSInteger kSGRConnectionBannerPillTag = 0x53474342;  // 'SGCB'
 static const CGFloat kTabBarProgressiveBlurMaxRadius = 18.0;
 // Top 62% of the tall feathered backdrop ramps gently via a nonlinear ease-in power curve (pow(u, 2.2))
 // from 0.0 -> 1.0 so sharp covers melt imperceptibly into blur with zero horizontal cutoff shelf;
@@ -441,6 +442,256 @@ static CGImageRef cachedTabBarBlurMaskImage(void) {
 @end
 
 static UIViewController *containerOf(UIView *stockBar);
+static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapsed);
+
+#pragma mark - Floating Liquid Glass Connection Banner Pill (replaces stock black bottom bar)
+
+@interface SGRConnectionBannerPill : UIView
+@property (nonatomic, copy) NSString *messageText;
+@property (nonatomic, readonly) BOOL shown;
+- (void)setMessageText:(NSString *)text visible:(BOOL)visible animated:(BOOL)animated;
+- (CGSize)preferredPillSizeForMaxWidth:(CGFloat)maxWidth;
+@end
+
+@implementation SGRConnectionBannerPill {
+    UIVisualEffectView *_glass;
+    UIImageView *_iconView;
+    UILabel *_label;
+    BOOL _shown;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.tag = kSGRConnectionBannerPillTag;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.clipsToBounds = NO;
+    self.hidden = YES;
+
+    self.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.32].CGColor;
+    self.layer.shadowOpacity = 1.0f;
+    self.layer.shadowRadius = 10.0;
+    self.layer.shadowOffset = CGSizeMake(0.0, 4.0);
+
+    _glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _glass.backgroundColor = UIColor.clearColor;
+    _glass.opaque = NO;
+    _glass.contentView.backgroundColor = UIColor.clearColor;
+    _glass.contentView.opaque = NO;
+    _glass.clipsToBounds = YES;
+    _glass.layer.cornerCurve = kCACornerCurveContinuous;
+    _glass.layer.borderWidth = 0.5;
+    _glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    _glass.userInteractionEnabled = NO;
+    [self addSubview:_glass];
+
+    _iconView = [UIImageView new];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    _iconView.userInteractionEnabled = NO;
+    [_glass.contentView addSubview:_iconView];
+
+    _label = [UILabel new];
+    _label.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    _label.textColor = [UIColor colorWithWhite:1.0 alpha:0.94];
+    _label.numberOfLines = 1;
+    _label.lineBreakMode = NSLineBreakByTruncatingTail;
+    _label.userInteractionEnabled = NO;
+    _label.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.35].CGColor;
+    _label.layer.shadowOpacity = 1.0f;
+    _label.layer.shadowRadius = 2.0;
+    _label.layer.shadowOffset = CGSizeMake(0.0, 0.5);
+    [_glass.contentView addSubview:_label];
+
+    return self;
+}
+
+- (void)updateIconForMessage:(NSString *)text {
+    NSString *lower = text.lowercaseString ?: @"";
+    NSString *symbol = @"wifi.exclamationmark";
+    UIColor *tint = [UIColor colorWithRed:1.0 green:0.78 blue:0.35 alpha:0.96];
+    if ([lower containsString:@"private"]) {
+        symbol = @"eye.slash.fill";
+        tint = [UIColor colorWithWhite:1.0 alpha:0.90];
+    } else if ([lower containsString:@"data saver"]) {
+        symbol = @"antenna.radiowaves.left.and.right";
+        tint = [UIColor colorWithWhite:1.0 alpha:0.90];
+    } else if ([lower containsString:@"offline"] || [lower containsString:@"no internet"] || [lower containsString:@"no connection"]) {
+        symbol = @"wifi.slash";
+        tint = [UIColor colorWithRed:1.0 green:0.62 blue:0.32 alpha:0.96];
+    } else if ([lower containsString:@"slow"] || [lower containsString:@"poor"] || [lower containsString:@"connect"]) {
+        symbol = @"wifi.exclamationmark";
+        tint = [UIColor colorWithRed:1.0 green:0.78 blue:0.35 alpha:0.96];
+    } else {
+        symbol = @"exclamationmark.circle.fill";
+        tint = [UIColor colorWithWhite:1.0 alpha:0.90];
+    }
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightSemibold];
+    _iconView.image = [UIImage systemImageNamed:symbol withConfiguration:cfg];
+    _iconView.tintColor = tint;
+}
+
+- (CGSize)preferredPillSizeForMaxWidth:(CGFloat)maxWidth {
+    CGFloat iconW = 15.0;
+    CGFloat gap = 6.0;
+    CGFloat hPad = 12.0;
+    CGFloat maxTextW = MAX(40.0, maxWidth - hPad * 2.0 - iconW - gap);
+    CGSize fit = [_label sizeThatFits:CGSizeMake(maxTextW, 20.0)];
+    CGFloat w = MIN(maxWidth, ceil(fit.width) + hPad * 2.0 + iconW + gap + 2.0);
+    CGFloat h = MAX(28.0, ceil(fit.height) + 12.0);
+    return CGSizeMake(w, h);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _glass.frame = self.bounds;
+    CGFloat r = self.bounds.size.height * 0.5;
+    if (fabs(_glass.layer.cornerRadius - r) > 0.1) {
+        _glass.layer.cornerRadius = r;
+    }
+    CGFloat iconSide = 14.0;
+    CGFloat hPad = 12.0;
+    CGFloat gap = 6.0;
+    _iconView.frame = CGRectMake(hPad, round((self.bounds.size.height - iconSide) * 0.5), iconSide, iconSide);
+    CGFloat textX = hPad + iconSide + gap;
+    CGFloat textW = MAX(0.0, self.bounds.size.width - textX - hPad);
+    _label.frame = CGRectMake(textX, 0.0, textW, self.bounds.size.height);
+}
+
+- (void)setMessageText:(NSString *)text visible:(BOOL)visible animated:(BOOL)animated {
+    BOOL shouldShow = visible && text.length > 0;
+    if (shouldShow && ![_messageText isEqualToString:text]) {
+        _messageText = [text copy];
+        _label.text = text;
+        [self updateIconForMessage:text];
+        [self setNeedsLayout];
+    } else if (!shouldShow) {
+        _messageText = nil;
+    }
+
+    if (shouldShow == _shown) {
+        if (shouldShow && self.hidden) self.hidden = NO;
+        return;
+    }
+    _shown = shouldShow;
+
+    if (!animated || SGRReduceMotion() || SGPowerIsThrottled() || SGAppIsBackgrounded()) {
+        self.transform = CGAffineTransformIdentity;
+        self.hidden = !shouldShow;
+        return;
+    }
+
+    if (shouldShow) {
+        self.hidden = NO;
+        self.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
+        [UIView animateWithDuration:0.34
+                              delay:0.0
+             usingSpringWithDamping:0.86
+              initialSpringVelocity:0.2
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.20
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
+                         animations:^{
+            self.transform = CGAffineTransformMakeTranslation(0.0, 8.0);
+        } completion:^(__unused BOOL finished) {
+            if (!self->_shown) {
+                self.hidden = YES;
+                self.transform = CGAffineTransformIdentity;
+            }
+        }];
+    }
+}
+
+@end
+
+static NSMutableArray *sg_activeMessageBarItems;
+static __weak UIView *sg_limitedIndicatorBar;
+static NSString *sg_liveConnectionBannerText;
+static BOOL sg_bannerFromBarLayoutActive;
+
+static NSString *extractTextFromMessageBarItem(id item) {
+    if (!item) return nil;
+    NSString *raw = nil;
+    if ([item respondsToSelector:@selector(message)]) {
+        id val = ((id (*)(id, SEL))objc_msgSend)(item, @selector(message));
+        if ([val isKindOfClass:NSString.class]) raw = (NSString *)val;
+    }
+    if (!raw.length && [item respondsToSelector:@selector(accessibilityLabel)]) {
+        id val = ((id (*)(id, SEL))objc_msgSend)(item, @selector(accessibilityLabel));
+        if ([val isKindOfClass:NSString.class]) raw = (NSString *)val;
+    }
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return trimmed.length ? trimmed : nil;
+}
+
+static NSString *extractTextFromIndicatorBarView(UIView *bar) {
+    if (!bar) return nil;
+    __block NSString *found = nil;
+    SGForEachView(bar, ^(UIView *v) {
+        if (found.length) return;
+        if ([v isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)v;
+            if (lbl.hidden || lbl.alpha < 0.01) return;
+            NSString *raw = lbl.text.length ? lbl.text : lbl.attributedText.string;
+            NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (trimmed.length) found = trimmed;
+        }
+    });
+    return found;
+}
+
+static void syncConnectionBannerPill(UIViewController *container, BOOL collapsed, CGFloat topOfBars, BOOL barVisible, BOOL animated) {
+    (void)collapsed;
+    if (!container || !container.isViewLoaded) return;
+    UIView *root = container.view;
+    if (root.bounds.size.width < 120.0 || root.bounds.size.height < 200.0) return;
+
+    SGRConnectionBannerPill *pill = objc_getAssociatedObject(root, &kConnBannerPillKey);
+    NSString *text = sg_liveConnectionBannerText;
+    BOOL shouldShow = barVisible && text.length > 0 && !SGAppIsBackgrounded();
+
+    if (!shouldShow && !pill) return;
+
+    if (!pill) {
+        for (UIView *sub in [root.subviews copy]) {
+            if (sub.tag == kSGRConnectionBannerPillTag) [sub removeFromSuperview];
+        }
+        pill = [[SGRConnectionBannerPill alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(root, &kConnBannerPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if (pill.superview != root) {
+        [root addSubview:pill];
+    } else if (shouldShow && root.subviews.lastObject != pill) {
+        [root bringSubviewToFront:pill];
+    }
+
+    if (shouldShow) {
+        [pill setMessageText:text visible:YES animated:animated];
+        CGFloat maxW = MAX(140.0, root.bounds.size.width - 48.0);
+        CGSize sz = [pill preferredPillSizeForMaxWidth:maxW];
+        CGFloat safeTop = root.window ? root.window.safeAreaInsets.top : root.safeAreaInsets.top;
+        CGFloat pillY = MAX(safeTop + 8.0, round(topOfBars - sz.height - 10.0));
+        CGFloat pillX = round((root.bounds.size.width - sz.width) * 0.5);
+        CGRect target = CGRectMake(pillX, pillY, sz.width, sz.height);
+        CGAffineTransform savedTransform = pill.transform;
+        BOOL hasTransform = !CGAffineTransformIsIdentity(savedTransform);
+        if (hasTransform) pill.transform = CGAffineTransformIdentity;
+        if (!CGRectEqualToRect(pill.frame, target)) {
+            pill.frame = target;
+            [pill layoutIfNeeded];
+        }
+        if (hasTransform) pill.transform = savedTransform;
+    } else {
+        [pill setMessageText:nil visible:NO animated:animated];
+    }
+}
 
 // Tracks the last confirmed non-zero window bottom safe area inset (e.g. 34pt portrait / 21pt landscape
 // on Face ID devices) so a transient 0pt report during sheet dismissal or view attachment never slams
@@ -493,8 +744,19 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
 
     UIView *stockBar = sg_stockBar;
     BOOL barVisible = stockBar != nil && stockBar.window != nil && !stockBar.hidden && stockBar.alpha > 0.05 && [stockBar isDescendantOfView:root];
-    if (!barVisible || !SGRUsesAppleMusicBars() || SGAppIsBackgrounded()) {
+    if (!barVisible || SGAppIsBackgrounded()) {
         blur.blurActive = NO;
+        syncConnectionBannerPill(container, collapsed, root.bounds.size.height, NO, NO);
+        return;
+    }
+    if (!SGRUsesAppleMusicBars()) {
+        blur.blurActive = NO;
+        CGRect sf = [root convertRect:stockBar.bounds fromView:stockBar];
+        BOOL onScreen = CGRectGetMinY(sf) < root.bounds.size.height - 4.0;
+        CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
+        BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
+        CGFloat topEdge = hasMini ? MIN(CGRectGetMinY(sf), miniCard.origin.y) : CGRectGetMinY(sf);
+        syncConnectionBannerPill(container, NO, topEdge, onScreen, NO);
         return;
     }
 
@@ -517,6 +779,7 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
     CGFloat rootH = root.bounds.size.height;
     if (CGRectGetMinY(stockFrame) >= rootH - 4.0) {
         blur.blurActive = NO;
+        syncConnectionBannerPill(container, collapsed, rootH, NO, NO);
         return;
     }
 
@@ -547,6 +810,97 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
         blur.frame = targetFrame;
     }
     blur.blurActive = (blurH >= 40.0);
+    syncConnectionBannerPill(container, collapsed, topOfBars, YES, NO);
+}
+
+static void refreshActiveConnectionBanner(BOOL animated) {
+    UIView *bar = sg_stockBar;
+    UIViewController *container = bar ? containerOf(bar) : nil;
+    if (!container || !container.isViewLoaded) return;
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    BOOL collapsed = apple ? apple.scrollCollapsed : NO;
+    if (!animated) {
+        syncBottomProgressiveBlur(container, collapsed);
+        return;
+    }
+    UIView *root = container.view;
+    BOOL barVisible = bar != nil && bar.window != nil && !bar.hidden && bar.alpha > 0.05 && [bar isDescendantOfView:root];
+    CGFloat rootH = root.bounds.size.height;
+    CGFloat safeBottom = effectiveWindowSafeBottom(root.window);
+    CGRect stockFrame = [root convertRect:bar.bounds fromView:bar];
+    if (CGRectGetMinY(stockFrame) >= rootH - 4.0) barVisible = NO;
+    CGFloat topOfBars;
+    if (!SGRUsesAppleMusicBars()) {
+        CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
+        BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
+        topOfBars = hasMini ? MIN(CGRectGetMinY(stockFrame), miniCard.origin.y) : CGRectGetMinY(stockFrame);
+    } else if (collapsed) {
+        topOfBars = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
+                          : (rootH - safeBottom - kAppleCompactH - 9.0);
+    } else {
+        CGFloat expandedTabY = apple
+            ? [root convertPoint:CGPointMake(0, [apple expandedLeftPillRect].origin.y) fromView:apple].y
+            : (rootH - safeBottom - kAppleFallbackSide - 2.0);
+        CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
+        BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
+        topOfBars = hasMini ? MIN(expandedTabY - 58.0, miniCard.origin.y) : expandedTabY;
+    }
+    syncConnectionBannerPill(container, collapsed, topOfBars, barVisible, YES);
+}
+
+static void suppressLimitedIndicatorBar(UIView *bar) {
+    if (!bar) return;
+    sg_limitedIndicatorBar = bar;
+
+    BOOL spotifyRequestedHeight = NO;
+    for (NSLayoutConstraint *c in bar.constraints) {
+        if (c.firstItem == bar && c.firstAttribute == NSLayoutAttributeHeight && c.secondItem == nil) {
+            if (c.constant > 0.5) spotifyRequestedHeight = YES;
+            if (c.constant != 0.0) c.constant = 0.0;
+        }
+    }
+    for (NSLayoutConstraint *c in bar.superview.constraints) {
+        if (c.firstItem == bar && c.firstAttribute == NSLayoutAttributeHeight && c.secondItem == nil) {
+            if (c.constant > 0.5) spotifyRequestedHeight = YES;
+            if (c.constant != 0.0) c.constant = 0.0;
+        }
+    }
+
+    NSString *barText = extractTextFromIndicatorBarView(bar);
+    BOOL changed = NO;
+    if (spotifyRequestedHeight && barText.length > 0) {
+        sg_bannerFromBarLayoutActive = YES;
+        if (![sg_liveConnectionBannerText isEqualToString:barText]) {
+            sg_liveConnectionBannerText = [barText copy];
+            changed = YES;
+        }
+    } else if (sg_activeMessageBarItems.count > 0) {
+        NSString *itemText = extractTextFromMessageBarItem(sg_activeMessageBarItems.lastObject) ?: barText;
+        if (itemText.length && ![sg_liveConnectionBannerText isEqualToString:itemText]) {
+            sg_liveConnectionBannerText = [itemText copy];
+            changed = YES;
+        }
+    } else if (!barText.length && sg_bannerFromBarLayoutActive) {
+        sg_bannerFromBarLayoutActive = NO;
+        if (sg_liveConnectionBannerText != nil) {
+            sg_liveConnectionBannerText = nil;
+            changed = YES;
+        }
+    }
+
+    if (!bar.hidden) bar.hidden = YES;
+    if (bar.alpha != 0.0) bar.alpha = 0.0;
+    if (bar.userInteractionEnabled) bar.userInteractionEnabled = NO;
+    bar.backgroundColor = UIColor.clearColor;
+    if (bar.superview && bar.bounds.size.height > 0.5) {
+        [bar.superview setNeedsLayout];
+    }
+
+    if (changed) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            refreshActiveConnectionBanner(YES);
+        });
+    }
 }
 
 // Upgrades SGRSystemTabBar's internal iOS 26 glass platter (Spotify bar style) to unified UIGlassEffectStyleRegular.
@@ -1641,11 +1995,23 @@ static void itemDidLayOut(UIView *item) {
     suppressTabBarCurtainView((UIView *)self);
 }
 - (void)setHidden:(BOOL)hidden {
-    (void)hidden;
+    if (hidden && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
+        sg_bannerFromBarLayoutActive = NO;
+        if (sg_liveConnectionBannerText != nil) {
+            sg_liveConnectionBannerText = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
+        }
+    }
     %orig(YES);
 }
 - (void)setAlpha:(CGFloat)alpha {
-    (void)alpha;
+    if (alpha < 0.01 && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
+        sg_bannerFromBarLayoutActive = NO;
+        if (sg_liveConnectionBannerText != nil) {
+            sg_liveConnectionBannerText = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
+        }
+    }
     %orig(0.0);
 }
 %end
@@ -1662,11 +2028,23 @@ static void itemDidLayOut(UIView *item) {
     suppressTabBarCurtainView((UIView *)self);
 }
 - (void)setHidden:(BOOL)hidden {
-    (void)hidden;
+    if (hidden && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
+        sg_bannerFromBarLayoutActive = NO;
+        if (sg_liveConnectionBannerText != nil) {
+            sg_liveConnectionBannerText = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
+        }
+    }
     %orig(YES);
 }
 - (void)setAlpha:(CGFloat)alpha {
-    (void)alpha;
+    if (alpha < 0.01 && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
+        sg_bannerFromBarLayoutActive = NO;
+        if (sg_liveConnectionBannerText != nil) {
+            sg_liveConnectionBannerText = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
+        }
+    }
     %orig(0.0);
 }
 %end
@@ -1678,6 +2056,101 @@ static void itemDidLayOut(UIView *item) {
     %orig;
     suppressTabBarContainerCurtains((UIViewController *)self);
     syncBottomProgressiveBlur((UIViewController *)self, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
+}
+%end
+%end
+
+// Suppress Spotify's bottom black LimitedExperienceIndicatorBar ("Slow connection", "Offline", etc.)
+// so it reserves 0pt height and never leaves a black bar below the progressive blur, while mirroring
+// its live message into Prism's floating Liquid Glass pill above the bottom controls.
+%group SGRLimitedIndicatorBarHook
+%hook _TtC44LimitedExperienceIndicator_MessageBarRuntime29LimitedExperienceIndicatorBar
+- (void)didMoveToWindow {
+    %orig;
+    suppressLimitedIndicatorBar((UIView *)self);
+}
+- (void)updateConstraints {
+    %orig;
+    suppressLimitedIndicatorBar((UIView *)self);
+}
+- (void)layoutSubviews {
+    %orig;
+    suppressLimitedIndicatorBar((UIView *)self);
+}
+- (void)safeAreaInsetsDidChange {
+    %orig;
+    suppressLimitedIndicatorBar((UIView *)self);
+}
+- (void)setHidden:(BOOL)hidden {
+    if (hidden && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
+        sg_bannerFromBarLayoutActive = NO;
+        if (sg_liveConnectionBannerText != nil) {
+            sg_liveConnectionBannerText = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
+        }
+    }
+    %orig(YES);
+}
+- (void)setAlpha:(CGFloat)alpha {
+    if (alpha < 0.01 && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
+        sg_bannerFromBarLayoutActive = NO;
+        if (sg_liveConnectionBannerText != nil) {
+            sg_liveConnectionBannerText = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
+        }
+    }
+    %orig(0.0);
+}
+%end
+%end
+
+%group SGRMessageBarModelHook
+%hook _TtC44LimitedExperienceIndicator_MessageBarRuntime15MessageBarModel
+- (void)presentMessageBarItem:(id)item animated:(BOOL)animated {
+    %orig;
+    if (!item) return;
+    if (!sg_activeMessageBarItems) sg_activeMessageBarItems = [NSMutableArray array];
+    [sg_activeMessageBarItems removeObject:item];
+    [sg_activeMessageBarItems addObject:item];
+    NSString *msg = extractTextFromMessageBarItem(item) ?: extractTextFromIndicatorBarView(sg_limitedIndicatorBar);
+    if (msg.length) {
+        sg_liveConnectionBannerText = [msg copy];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sg_limitedIndicatorBar) suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
+        refreshActiveConnectionBanner(animated);
+    });
+}
+- (void)dismissMessageBarItem:(id)item animated:(BOOL)animated {
+    %orig;
+    if (item && sg_activeMessageBarItems) {
+        [sg_activeMessageBarItems removeObject:item];
+    }
+    if (sg_activeMessageBarItems.count > 0) {
+        sg_liveConnectionBannerText = [extractTextFromMessageBarItem(sg_activeMessageBarItems.lastObject) copy];
+    } else {
+        sg_bannerFromBarLayoutActive = NO;
+        sg_liveConnectionBannerText = nil;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sg_limitedIndicatorBar) suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
+        refreshActiveConnectionBanner(animated);
+    });
+}
+- (void)messageBarItemDidChange:(id)item {
+    %orig;
+    id active = sg_activeMessageBarItems.lastObject ?: item;
+    NSString *msg = extractTextFromMessageBarItem(active) ?: extractTextFromIndicatorBarView(sg_limitedIndicatorBar);
+    if (msg.length) {
+        sg_liveConnectionBannerText = [msg copy];
+    } else if (sg_activeMessageBarItems.count == 0) {
+        sg_bannerFromBarLayoutActive = NO;
+        sg_liveConnectionBannerText = nil;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sg_limitedIndicatorBar) suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
+        refreshActiveConnectionBanner(YES);
+    });
 }
 %end
 %end
@@ -1803,6 +2276,12 @@ static CFTimeInterval sg_lastTabBarFlipTime;
     }
     if (objc_getClass("_TtC23NavigationUI_TabBarImpl21NativeTabBarContainer")) {
         %init(SGRNativeTabBarCurtainHook);
+    }
+    if (objc_getClass("_TtC44LimitedExperienceIndicator_MessageBarRuntime29LimitedExperienceIndicatorBar")) {
+        %init(SGRLimitedIndicatorBarHook);
+    }
+    if (objc_getClass("_TtC44LimitedExperienceIndicator_MessageBarRuntime15MessageBarModel")) {
+        %init(SGRMessageBarModelHook);
     }
     SGRequireClasses(@[
         @"_TtC23NavigationUI_TabBarImpl10TabBarView",

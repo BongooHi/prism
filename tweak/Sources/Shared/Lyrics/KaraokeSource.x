@@ -320,11 +320,6 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
         }
         [sg_requested removeObject:trackID];
         if (!isCurrentTrack) return;
-        // Never query Spotify spclient if the track is a confirmed instrumental (0 network requests on cached instrumentals).
-        if (SGLyricsIsInstrumentalForTrack(trackID)) {
-            SGLyricsNotifyStatusChange();
-            return;
-        }
         requestFromSpotify(trackID);
     });
 }

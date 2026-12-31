@@ -268,6 +268,126 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
 
 @end
 
+#pragma mark - Live Estimated Lookup Speed Summary Card
+
+@interface SGLookupSpeedCardView : UIView
+- (void)updateForOrderedKeys:(NSArray<NSString *> *)orderedKeys animated:(BOOL)animated;
+@end
+
+@implementation SGLookupSpeedCardView {
+    UIView *_card;
+    UILabel *_titleLabel;
+    UIView *_pillView;
+    UILabel *_pillLabel;
+    UILabel *_subtitleLabel;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.backgroundColor = UIColor.clearColor;
+
+    _card = [UIView new];
+    _card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    _card.layer.cornerRadius = 14.0;
+    _card.layer.cornerCurve = kCACornerCurveContinuous;
+    _card.layer.borderWidth = 0.5;
+    _card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    _card.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_card];
+
+    _titleLabel = [UILabel new];
+    _titleLabel.text = @"Estimated Lookup Speed";
+    _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    _titleLabel.textColor = UIColor.whiteColor;
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_titleLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [_card addSubview:_titleLabel];
+
+    _pillView = [UIView new];
+    _pillView.layer.cornerRadius = 11.0;
+    _pillView.layer.cornerCurve = kCACornerCurveContinuous;
+    _pillView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_card addSubview:_pillView];
+
+    _pillLabel = [UILabel new];
+    _pillLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    _pillLabel.textAlignment = NSTextAlignmentCenter;
+    _pillLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_pillLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_pillLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_pillView addSubview:_pillLabel];
+
+    _subtitleLabel = [UILabel new];
+    _subtitleLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightMedium];
+    _subtitleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.58];
+    _subtitleLabel.numberOfLines = 1;
+    _subtitleLabel.adjustsFontSizeToFitWidth = YES;
+    _subtitleLabel.minimumScaleFactor = 0.85;
+    _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_card addSubview:_subtitleLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_card.topAnchor constraintEqualToAnchor:self.topAnchor constant:12.0],
+        [_card.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-4.0],
+        [_card.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
+        [_card.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16.0],
+
+        [_titleLabel.topAnchor constraintEqualToAnchor:_card.topAnchor constant:13.0],
+        [_titleLabel.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:15.0],
+        [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_pillView.leadingAnchor constant:-10.0],
+
+        [_pillView.centerYAnchor constraintEqualToAnchor:_titleLabel.centerYAnchor],
+        [_pillView.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-14.0],
+        [_pillView.heightAnchor constraintEqualToConstant:22.0],
+
+        [_pillLabel.leadingAnchor constraintEqualToAnchor:_pillView.leadingAnchor constant:9.0],
+        [_pillLabel.trailingAnchor constraintEqualToAnchor:_pillView.trailingAnchor constant:-9.0],
+        [_pillLabel.centerYAnchor constraintEqualToAnchor:_pillView.centerYAnchor],
+
+        [_subtitleLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:6.0],
+        [_subtitleLabel.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:15.0],
+        [_subtitleLabel.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-15.0],
+        [_subtitleLabel.bottomAnchor constraintEqualToAnchor:_card.bottomAnchor constant:-13.0],
+    ]];
+    return self;
+}
+
+- (void)updateForOrderedKeys:(NSArray<NSString *> *)orderedKeys animated:(BOOL)animated {
+    SGLyricsLookupSpeedEstimate est = SGLyricsEstimateLookupSpeed(orderedKeys);
+    NSString *tierText = SGLyricsLookupSpeedTierLabel(est.tier);
+    UIColor *tierColor = SGLyricsLookupSpeedTierColor(est.tier);
+    NSString *subtitle;
+    if (est.activeCount == 0) {
+        subtitle = [NSString stringWithFormat:@"Native Spotify · ~%.1fs typical · ~%.1fs max fallback",
+                    est.typicalSeconds, est.maxFallbackSeconds];
+    } else {
+        subtitle = [NSString stringWithFormat:@"%lu active %@ · ~%.1fs typical · ~%.1fs max fallback",
+                    (unsigned long)est.activeCount,
+                    est.activeCount == 1 ? @"source" : @"sources",
+                    est.typicalSeconds,
+                    est.maxFallbackSeconds];
+    }
+
+    void (^apply)(void) = ^{
+        self->_pillLabel.text = tierText;
+        self->_pillLabel.textColor = tierColor;
+        self->_pillView.backgroundColor = [tierColor colorWithAlphaComponent:0.18];
+        self->_subtitleLabel.text = subtitle;
+    };
+
+    if (animated) {
+        [UIView transitionWithView:_card
+                          duration:0.20
+                           options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                        animations:apply
+                        completion:nil];
+    } else {
+        apply();
+    }
+}
+
+@end
+
 #pragma mark - Sources Page (Read-Only Presets vs Flat Custom Waterfall + Collapsed Disabled Drawer)
 
 @interface SGSourcesPage : SGPage
@@ -278,6 +398,7 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
     NSMutableArray<NSString *> *_off;
     SGLyricsPreset _preset;
     BOOL _disabledExpanded;
+    SGLookupSpeedCardView *_speedCard;
     UIView *_footer;
 }
 
@@ -321,8 +442,10 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
     [self.tableView registerClass:SGSourceProviderCell.class forCellReuseIdentifier:@"provCell"];
     self.tableView.editing = [self isCustomMode];
     self.tableView.allowsSelectionDuringEditing = YES;
-    _footer = SGNote(@"Your top 4 enabled sources race simultaneously in priority order (#1 > #2 > #3 > #4), "
-                      "falling through to #5 onward only if none match. "
+    _speedCard = [[SGLookupSpeedCardView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width ?: 390.0, 84.0)];
+    [_speedCard updateForOrderedKeys:_on animated:NO];
+    self.tableView.tableHeaderView = _speedCard;
+    _footer = SGNote(@"Prism checks your enabled sources in priority order from top to bottom. "
                       "Turn all off in Custom mode to use native Spotify lyrics.");
     self.tableView.tableFooterView = _footer;
 }
@@ -331,11 +454,22 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
     [super viewWillAppear:animated];
     [self read];
     self.tableView.editing = [self isCustomMode];
+    [_speedCard updateForOrderedKeys:_on animated:NO];
     [self.tableView reloadData];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
+    if (_speedCard) {
+        CGFloat w = self.tableView.bounds.size.width;
+        if (w > 0 && fabs(_speedCard.frame.size.width - w) > 0.5) {
+            CGRect f = _speedCard.frame;
+            f.size.width = w;
+            f.size.height = 84.0;
+            _speedCard.frame = f;
+            self.tableView.tableHeaderView = _speedCard;
+        }
+    }
     SGFitNote(self.tableView, _footer, 16, 24);
 }
 
@@ -367,6 +501,7 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
     }
     [self rebuildOffList];
     [self save];
+    [_speedCard updateForOrderedKeys:_on animated:YES];
     self.tableView.editing = [self isCustomMode];
     [self.tableView reloadData];
 }
@@ -389,6 +524,7 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
         [self rebuildOffList];
     }
     [self save];
+    [_speedCard updateForOrderedKeys:_on animated:YES];
     [self.tableView reloadData];
 }
 
@@ -592,6 +728,7 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
     [_on removeObjectAtIndex:(NSUInteger)from.row];
     [_on insertObject:key atIndex:(NSUInteger)to.row];
     [self save];
+    [_speedCard updateForOrderedKeys:_on animated:YES];
     [table reloadData];
 }
 
@@ -607,6 +744,7 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
             _disabledExpanded = NO;
             [self rebuildOffList];
             [self save];
+            [_speedCard updateForOrderedKeys:_on animated:YES];
             self.tableView.editing = YES;
             [table reloadData];
         }

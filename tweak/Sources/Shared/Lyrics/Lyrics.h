@@ -28,15 +28,10 @@ SGModRow *SGLyricsGeminiAPIKeyRow(void);
 SGModRow *SGLyricsTargetLanguageRow(void);
 SGModRow *SGLyricsClearCacheRow(void);
 SGModRow *SGLyricsClearMediaCacheRow(void);
-SGModRow *SGLyricsTier1TimeoutRow(void);
-SGModRow *SGLyricsFastInstrumentalRow(void);
-SGModRow *SGLyricsPreferSyllableOverLineRow(void);
+SGModRow *SGLyricsShowLoadingSourceRow(void);
 
-// Tier-1 Top-4 parallel race timeout (1.5s–6.0s, 0.5s step, default 2.5s), two-signal
-// instrumental fast-path toggle (ON by default), and syllable-first Tier-2 upgrade toggle.
-#define SGKeyLyricsTier1Timeout @"spotifyglass.lyricsTier1Timeout"
-#define SGKeyLyricsFastInstrumental @"spotifyglass.lyricsFastInstrumental"
-#define SGKeyLyricsPreferSyllableOverLine @"spotifyglass.lyricsPreferSyllableOverLine"
+// Show the active lyrics provider inline in "Loading Lyrics... (<Provider>)" (ON by default).
+#define SGKeyLyricsShowLoadingSource @"spotifyglass.lyricsShowLoadingSource"
 // Global lyrics timing sync offset in ms (-5000..+5000, default 0). Negative shifts lyrics earlier.
 #define SGKeyLyricsGlobalTimingOffsetMs @"spotifyglass.lyricsGlobalTimingOffsetMs"
 
@@ -112,9 +107,7 @@ extern NSNotificationName const SGLyricsChoreographyDidChangeNotification;
 // Posted on the main queue whenever global or per-track lyrics timing offset changes.
 extern NSNotificationName const SGLyricsTimingOffsetDidChangeNotification;
 
-double SGLyricsTier1TimeoutSeconds(void);
-BOOL SGLyricsFastInstrumentalEnabled(void);
-BOOL SGLyricsPreferSyllableOverLineEnabled(void);
+BOOL SGLyricsShowLoadingSourceEnabled(void);
 NSInteger SGLyricsGlobalTimingOffsetMs(void);
 void SGLyricsSetGlobalTimingOffsetMs(NSInteger offsetMs);
 NSInteger SGLyricsTrackTimingOffsetMs(NSString *trackID);

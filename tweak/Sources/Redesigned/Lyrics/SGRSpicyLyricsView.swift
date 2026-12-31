@@ -44,8 +44,9 @@ public protocol SGRSpicyLyricsHostDelegate: AnyObject {
     func spicyLyricsIsFetching(forTrackID trackID: String) -> Bool
     @objc(spicyLyricsDidExhaustForTrackID:)
     func spicyLyricsDidExhaust(forTrackID trackID: String) -> Bool
-    @objc(spicyLyricsIsInstrumentalForTrackID:)
-    func spicyLyricsIsInstrumental(forTrackID trackID: String) -> Bool
+    @objc(spicyLyricsActiveLoadingProviderForTrackID:)
+    func spicyLyricsActiveLoadingProvider(forTrackID trackID: String) -> String?
+    @objc func spicyLyricsShouldShowLoadingSource() -> Bool
     @objc func spicyLyricsRequestRefresh()
     @objc(spicyLyricsForceSearchAllSourcesForTrackID:)
     func spicyLyricsForceSearchAllSources(forTrackID trackID: String)
@@ -3559,7 +3560,7 @@ private final class SpicyLoadingIndicatorView: UIView {
     private let verticalPadding: CGFloat
     private var animating = false
 
-    init(text: String = "Loading lyrics...", showsPill: Bool = false) {
+    init(text: String = "Loading Lyrics...", showsPill: Bool = false) {
         self.showsPill = showsPill
         self.horizontalPadding = showsPill ? 12.0 : 0.0
         self.verticalPadding = showsPill ? 6.0 : 0.0
@@ -3614,6 +3615,17 @@ private final class SpicyLoadingIndicatorView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func updateText(_ newText: String) {
+        guard baseLabel.text != newText else { return }
+        // Update text & mask geometry without stopping or resetting the continuous shimmer sweep animation.
+        UIView.performWithoutAnimation {
+            baseLabel.text = newText
+            highlightLabel.text = newText
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
+    }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let textFit = baseLabel.sizeThatFits(size)
@@ -3702,7 +3714,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let edgeFadeMask = CAGradientLayer()
     private let scrollView = UIScrollView()
     private let attributionLabel = UITextView()
-    private let loadingIndicator = SpicyLoadingIndicatorView(text: "Loading lyrics...")
+    private let loadingIndicator = SpicyLoadingIndicatorView(text: "Loading Lyrics...")
     private let translatingIndicator = SpicyLoadingIndicatorView(text: "Translating...", showsPill: true)
     private let emptyStateStack = UIStackView()
     private let emptyStateLabel = UILabel()
@@ -4232,12 +4244,26 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let tid = trackID ?? currentTrackID
         let hasTrack = (tid.map { !$0.isEmpty } ?? false)
         let activeDoc = renderedDocument ?? currentDocument
-        let docIsInstrumental = (activeDoc?.isInstrumental ?? false) || (tid.flatMap { hostDelegate?.spicyLyricsIsInstrumental(forTrackID: $0) } ?? false)
         let hasLyrics = activeDoc.map { !$0.isInstrumental && !$0.lines.isEmpty } ?? false
         let isFetching = hasTrack && !hasLyrics && (tid.flatMap { hostDelegate?.spicyLyricsIsFetching(forTrackID: $0) } ?? false)
-        let isExhausted = hasTrack && !hasLyrics && !isFetching && (docIsInstrumental || (tid.flatMap { hostDelegate?.spicyLyricsDidExhaust(forTrackID: $0) } ?? false))
+        let isExhausted = hasTrack && !hasLyrics && !isFetching && (tid.flatMap { hostDelegate?.spicyLyricsDidExhaust(forTrackID: $0) } ?? false)
         let showEmpty = !hasLyrics && (!hasTrack || isExhausted)
         let showLoading = !hasLyrics && hasTrack && !showEmpty
+
+        if showLoading {
+            let showSource = hostDelegate?.spicyLyricsShouldShowLoadingSource() ?? true
+            let activeProvider = showSource ? tid.flatMap { hostDelegate?.spicyLyricsActiveLoadingProvider(forTrackID: $0) } : nil
+            let desiredLoadingText: String
+            if let prov = activeProvider, !prov.isEmpty {
+                desiredLoadingText = "Loading Lyrics... (\(prov))"
+            } else {
+                desiredLoadingText = "Loading Lyrics..."
+            }
+            loadingIndicator.updateText(desiredLoadingText)
+            if !loadingIndicator.isHidden {
+                layoutLoadingIndicator()
+            }
+        }
 
         if showEmpty {
             let desiredEmpty = "No lyrics available for this track."
@@ -4356,6 +4382,25 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scheduleDisplayLink()
     }
 
+    private func layoutLoadingIndicator() {
+        let loadingBottomInset: CGFloat = bounds.height < 430 ? 10.0 : (max(safeAreaInsets.bottom, 12.0) + 12.0)
+        let loadingMaxW = max(120, bounds.width - 36.0)
+        let loadingFit = loadingIndicator.sizeThatFits(CGSize(width: loadingMaxW, height: 28))
+        let loadingH = ceil(loadingFit.height)
+        let target = CGRect(
+            x: 18.0,
+            y: max(8.0, bounds.height - loadingBottomInset - loadingH),
+            width: min(loadingMaxW, ceil(loadingFit.width)),
+            height: loadingH
+        )
+        if !loadingIndicator.frame.equalTo(target) {
+            UIView.performWithoutAnimation {
+                loadingIndicator.frame = target
+                loadingIndicator.layoutIfNeeded()
+            }
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         if !transform.isIdentity { transform = .identity }
@@ -4380,19 +4425,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
 
         if !loadingIndicator.isHidden {
-            let loadingBottomInset: CGFloat = bounds.height < 430 ? 10.0 : (max(safeAreaInsets.bottom, 12.0) + 12.0)
-            let loadingMaxW = max(120, bounds.width - 36.0)
-            let loadingFit = loadingIndicator.sizeThatFits(CGSize(width: loadingMaxW, height: 28))
-            let loadingH = ceil(loadingFit.height)
-            let target = CGRect(
-                x: 18.0,
-                y: max(8.0, bounds.height - loadingBottomInset - loadingH),
-                width: min(loadingMaxW, ceil(loadingFit.width)),
-                height: loadingH
-            )
-            if !loadingIndicator.frame.equalTo(target) {
-                loadingIndicator.frame = target
-            }
+            layoutLoadingIndicator()
         }
 
         if let extras = extrasButton, !extras.isHidden {

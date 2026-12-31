@@ -64,12 +64,10 @@ public final class SGSpicyLyricsCache: NSObject {
     private struct TrackMetaState {
         var trackOffsets: [String: Int] = [:]
         var trackProviderOverrides: [String: String] = [:]
-        var negativeInstrumentals: [String: Int64] = [:]
     }
 
     // Thread-safe fast RAM mirror for per-track preferences (timing offsets + provider overrides)
-    // and confirmed 14-day instrumental negative cache so 60/120Hz display links and track changes
-    // never block on SQLite I/O.
+    // so 60/120Hz display links and track changes never block on SQLite I/O.
     private let metaState = OSAllocatedUnfairLock(initialState: TrackMetaState())
 
     private override init() {
@@ -213,14 +211,7 @@ public final class SGSpicyLyricsCache: NSObject {
             );
             """)
         execLocked("CREATE INDEX IF NOT EXISTS idx_lyric_cache_updated ON lyric_cache(updated_at);")
-        execLocked("""
-            CREATE TABLE IF NOT EXISTS lyric_negative_cache (
-                track_uri TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            """)
-        execLocked("CREATE INDEX IF NOT EXISTS idx_lyric_negative_updated ON lyric_negative_cache(updated_at);")
+        execLocked("DROP TABLE IF EXISTS lyric_negative_cache;")
         execLocked("""
             CREATE TABLE IF NOT EXISTS track_preferences (
                 track_uri TEXT PRIMARY KEY,
@@ -229,22 +220,13 @@ public final class SGSpicyLyricsCache: NSObject {
                 updated_at INTEGER NOT NULL
             );
             """)
-        // One-time purge of any vocal tracks falsely cached as instrumental before the Spotify 9.2.4
-        // explicit has_lyrics & strict LRCLIB /api/get boolean fixes.
-        let negMigrationKey = "spotifyglass.lyricsNegCacheV2Cleared"
-        if !UserDefaults.standard.bool(forKey: negMigrationKey) {
-            execLocked("DELETE FROM lyric_negative_cache;")
-            UserDefaults.standard.set(true, forKey: negMigrationKey)
-        }
         loadMetadataTablesLocked()
     }
 
     private func loadMetadataTablesLocked() {
         guard let handle = db else { return }
-        let nowSec = Int64(Date().timeIntervalSince1970)
         var loadedOffsets: [String: Int] = [:]
         var loadedOverrides: [String: String] = [:]
-        var loadedNegatives: [String: Int64] = [:]
 
         // Load per-track preferences (manual provider overrides + live timing offsets).
         let prefSQL = "SELECT track_uri, provider_override, timing_offset_ms FROM track_preferences;"
@@ -263,25 +245,6 @@ public final class SGSpicyLyricsCache: NSObject {
             }
         }
 
-        // Load active (non-expired 14-day TTL) confirmed instrumental negative cache entries.
-        let negSQL = "SELECT track_uri, updated_at FROM lyric_negative_cache WHERE kind = 'instrumental';"
-        var negStmt: OpaquePointer?
-        if sqlite3_prepare_v2(handle, negSQL, -1, &negStmt, nil) == SQLITE_OK, let negStmt {
-            defer { sqlite3_finalize(negStmt) }
-            while sqlite3_step(negStmt) == SQLITE_ROW {
-                guard let cURI = sqlite3_column_text(negStmt, 0) else { continue }
-                let uri = String(cString: cURI)
-                let updatedAt = sqlite3_column_int64(negStmt, 1)
-                if nowSec - updatedAt <= Self.defaultTTLSeconds {
-                    loadedNegatives[uri] = updatedAt
-                }
-            }
-        }
-
-        // Prune expired negative cache rows opportunistically.
-        let expireCutoff = nowSec - Self.defaultTTLSeconds
-        execLocked("DELETE FROM lyric_negative_cache WHERE updated_at < \(expireCutoff);")
-
         metaState.withLock { state in
             // Merge so any in-memory writes performed before DB finished opening win over stale disk rows.
             for (k, v) in loadedOffsets where state.trackOffsets[k] == nil {
@@ -289,9 +252,6 @@ public final class SGSpicyLyricsCache: NSObject {
             }
             for (k, v) in loadedOverrides where state.trackProviderOverrides[k] == nil {
                 state.trackProviderOverrides[k] = v
-            }
-            for (k, v) in loadedNegatives where state.negativeInstrumentals[k] == nil {
-                state.negativeInstrumentals[k] = v
             }
         }
     }
@@ -723,64 +683,7 @@ public final class SGSpicyLyricsCache: NSObject {
         }
     }
 
-    // MARK: - 14-Day Instrumental Negative Cache & Per-Track Preferences (Overrides + Timing Offsets)
-
-    @objc(isCachedInstrumentalForTrackURI:)
-    public func isCachedInstrumental(forTrackURI rawTrack: String) -> Bool {
-        let trackURI = Self.canonicalTrackURI(rawTrack)
-        guard !trackURI.isEmpty else { return false }
-        let nowSec = Int64(Date().timeIntervalSince1970)
-        let ts = metaState.withLock { $0.negativeInstrumentals[trackURI] }
-        if let ts {
-            return (nowSec - ts) <= Self.defaultTTLSeconds
-        }
-        return false
-    }
-
-    @objc(saveInstrumentalForTrackURI:)
-    public func saveInstrumental(forTrackURI rawTrack: String) {
-        let trackURI = Self.canonicalTrackURI(rawTrack)
-        guard !trackURI.isEmpty else { return }
-        let nowSec = Int64(Date().timeIntervalSince1970)
-        metaState.withLock { $0.negativeInstrumentals[trackURI] = nowSec }
-
-        guard Self.isDiskCacheEnabled() else { return }
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            self.openDatabaseLocked()
-            guard let handle = self.db else { return }
-            let sql = "INSERT OR REPLACE INTO lyric_negative_cache (track_uri, kind, updated_at) VALUES (?1, 'instrumental', ?2);"
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-                defer { sqlite3_finalize(stmt) }
-                _ = trackURI.withCString { ptr in sqlite3_bind_text(stmt, 1, ptr, -1, sgSQLiteTransient) }
-                sqlite3_bind_int64(stmt, 2, nowSec)
-                sqlite3_step(stmt)
-                sgTelemetryLyricsSQLiteOp()
-            }
-        }
-    }
-
-    @objc(clearInstrumentalForTrackURI:)
-    public func clearInstrumental(forTrackURI rawTrack: String) {
-        let trackURI = Self.canonicalTrackURI(rawTrack)
-        guard !trackURI.isEmpty else { return }
-        metaState.withLock { _ = $0.negativeInstrumentals.removeValue(forKey: trackURI) }
-
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            self.openDatabaseLocked()
-            guard let handle = self.db else { return }
-            let sql = "DELETE FROM lyric_negative_cache WHERE track_uri = ?1;"
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-                defer { sqlite3_finalize(stmt) }
-                _ = trackURI.withCString { ptr in sqlite3_bind_text(stmt, 1, ptr, -1, sgSQLiteTransient) }
-                sqlite3_step(stmt)
-                sgTelemetryLyricsSQLiteOp()
-            }
-        }
-    }
+    // MARK: - Per-Track Preferences (Overrides + Timing Offsets)
 
     @objc(providerOverrideForTrackURI:)
     public func providerOverride(forTrackURI rawTrack: String) -> String? {
@@ -869,105 +772,6 @@ public final class SGSpicyLyricsCache: NSObject {
                 sqlite3_bind_int64(stmt, 4, nowSec)
                 sqlite3_step(stmt)
                 sgTelemetryLyricsSQLiteOp()
-            }
-        }
-    }
-
-    /// Single-hop async inspection of per-track override, 14-day instrumental negative cache, and
-    /// Tier-1 cached documents (checked in strict #1..#4 priority order so a #1 cache hit avoids
-    /// firing any network requests for #2..#4 or the instrumental probe).
-    @objc(inspectTier1CacheAsyncWithTrackURI:tier1Keys:expectedTag:localTag:bypassNegative:completion:)
-    public func inspectTier1CacheAsync(
-        trackURI rawTrack: String,
-        tier1Keys: [String],
-        expectedTag: String?,
-        localTag: String?,
-        bypassNegative: Bool,
-        completion: @escaping (String?, Bool, Int, SGSpicyLyricDocument?) -> Void
-    ) {
-        let trackURI = Self.canonicalTrackURI(rawTrack)
-        let trackId = Self.canonicalTrackID(rawTrack)
-        guard !trackURI.isEmpty, !trackId.isEmpty else {
-            DispatchQueue.main.async { completion(nil, false, -1, nil) }
-            return
-        }
-        let nowSec = Int64(Date().timeIntervalSince1970)
-        ioQueue.async { [weak self] in
-            guard let self else {
-                DispatchQueue.main.async { completion(nil, false, -1, nil) }
-                return
-            }
-            self.openDatabaseLocked()
-
-            let (overrideProv, negTs): (String?, Int64?) = self.metaState.withLock { state in
-                (state.trackProviderOverrides[trackURI], state.negativeInstrumentals[trackURI])
-            }
-
-            let isNegInstrumental = !bypassNegative && (negTs.map { (nowSec - $0) <= Self.defaultTTLSeconds } ?? false)
-            if isNegInstrumental && (overrideProv == nil || overrideProv?.isEmpty == true) {
-                DispatchQueue.main.async {
-                    completion(nil, true, -1, nil)
-                }
-                return
-            }
-
-            var bestIndex = -1
-            var bestDoc: SGSpicyLyricDocument? = nil
-
-            if Self.isDiskCacheEnabled() {
-                for (idx, sourceId) in tier1Keys.enumerated() {
-                    let isLocal = (sourceId == "local")
-                    let tagForKey = isLocal ? (localTag ?? "") : (expectedTag ?? "")
-                    if isLocal && tagForKey.isEmpty { continue }
-
-                    let mKey = Self.memoryKey(trackURI: trackURI, sourceId: sourceId, sourceTag: tagForKey)
-                    if let hit = self.memoryCache.object(forKey: mKey),
-                       !SGSpicyLyricsParser.isBoilerplateDocument(hit) {
-                        bestIndex = idx
-                        bestDoc = hit
-                        break
-                    }
-
-                    var blobData = self.loadFromTrackManifestLocked(
-                        trackId: trackId,
-                        cacheSourceId: sourceId,
-                        expectedTag: tagForKey,
-                        nowSec: nowSec
-                    )
-                    if blobData == nil, let handle = self.db {
-                        let sql = "SELECT payload, updated_at, source_tag FROM lyric_cache WHERE track_uri = ?1 AND source_id = ?2 LIMIT 1;"
-                        var stmt: OpaquePointer?
-                        if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-                            defer { sqlite3_finalize(stmt) }
-                            _ = trackURI.withCString { ptr in sqlite3_bind_text(stmt, 1, ptr, -1, sgSQLiteTransient) }
-                            _ = sourceId.withCString { ptr in sqlite3_bind_text(stmt, 2, ptr, -1, sgSQLiteTransient) }
-                            if sqlite3_step(stmt) == SQLITE_ROW {
-                                let updatedAt = sqlite3_column_int64(stmt, 1)
-                                if nowSec - updatedAt <= Self.defaultTTLSeconds {
-                                    let storedTag: String = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
-                                    if storedTag == tagForKey {
-                                        let byteCount = Int(sqlite3_column_bytes(stmt, 0))
-                                        if byteCount > 0, let bytes = sqlite3_column_blob(stmt, 0) {
-                                            blobData = Data(bytes: bytes, count: byteCount)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let payload = blobData,
-                       let doc = try? JSONDecoder().decode(SGSpicyLyricDocument.self, from: payload),
-                       !SGSpicyLyricsParser.isBoilerplateDocument(doc) {
-                        self.memoryCache.setObject(doc, forKey: mKey, cost: payload.count)
-                        bestIndex = idx
-                        bestDoc = doc
-                        break
-                    }
-                }
-            }
-
-            DispatchQueue.main.async {
-                completion((overrideProv?.isEmpty == false) ? overrideProv : nil, isNegInstrumental, bestIndex, bestDoc)
             }
         }
     }
@@ -1094,7 +898,6 @@ public final class SGSpicyLyricsCache: NSObject {
     @objc public func clearAll() {
         memoryCache.removeAllObjects()
         let (preservedOffsets, preservedOverrides): ([String: Int], [String: String]) = metaState.withLock { state in
-            state.negativeInstrumentals.removeAll()
             return (state.trackOffsets, state.trackProviderOverrides)
         }
 
