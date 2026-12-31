@@ -36,6 +36,11 @@ BOOL SGLyricsFastInstrumentalEnabled(void) {
     return SGFlag(SGKeyLyricsFastInstrumental, YES);
 }
 
+BOOL SGLyricsPreferSyllableOverLineEnabled(void) {
+    BOOL defaultOn = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
+    return SGFlag(SGKeyLyricsPreferSyllableOverLine, defaultOn);
+}
+
 NSInteger SGLyricsGlobalTimingOffsetMs(void) {
     NSInteger v = SGInt(SGKeyLyricsGlobalTimingOffsetMs, 0);
     if (v < -5000) return -5000;
@@ -482,4 +487,16 @@ SGModRow *SGLyricsFastInstrumentalRow(void) {
                                 @"Skip secondary sources when top 4 miss and LRCLIB + Spotify confirm instrumental",
                                 SGKeyLyricsFastInstrumental);
     return SGWithSymbol(row, @"pianokeys");
+}
+
+SGModRow *SGLyricsPreferSyllableOverLineRow(void) {
+    SGModRow *row = SGSwitchRow(@"Prefer Syllable Over Line-by-Line",
+                                @"Continue checking secondary sources if top 4 only find line-by-line lyrics.",
+                                SGKeyLyricsPreferSyllableOverLine);
+    row.defaultOn = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
+    row.changed = ^(BOOL on) {
+        if (on) SGLyricsInvalidateNonSyllableTrackCache();
+        notifyLyricsChoreographyChanged();
+    };
+    return SGWithSymbol(row, @"waveform");
 }

@@ -442,6 +442,41 @@ static CGImageRef cachedTabBarBlurMaskImage(void) {
 
 static UIViewController *containerOf(UIView *stockBar);
 
+// Tracks the last confirmed non-zero window bottom safe area inset (e.g. 34pt portrait / 21pt landscape
+// on Face ID devices) so a transient 0pt report during sheet dismissal or view attachment never slams
+// the floating Tab Bar flush against the bottom bezel.
+static CGFloat sg_lastStableWindowSafeBottom = 0.0;
+
+static CGFloat effectiveWindowSafeBottom(UIWindow *win) {
+    if (!win) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState == UISceneActivationStateForegroundActive) {
+                for (UIWindow *w in ws.windows) {
+                    if (w.isKeyWindow) { win = w; break; }
+                }
+                if (!win) win = ws.windows.firstObject;
+                if (win) break;
+            }
+        }
+    }
+    CGFloat live = win ? win.safeAreaInsets.bottom : 0.0;
+    if (live > 0.5) {
+        if (live >= 20.0) sg_lastStableWindowSafeBottom = live;
+        return live;
+    }
+    BOOL isLandscape = win ? (win.bounds.size.width > win.bounds.size.height)
+                           : (UIScreen.mainScreen.bounds.size.width > UIScreen.mainScreen.bounds.size.height);
+    BOOL isHomeIndicatorDevice = (sg_lastStableWindowSafeBottom >= 20.0)
+        || (win && win.safeAreaInsets.top >= 44.0)
+        || (MAX(UIScreen.mainScreen.bounds.size.width, UIScreen.mainScreen.bounds.size.height) >= 812.0);
+    if (isHomeIndicatorDevice) {
+        return isLandscape ? 21.0 : (sg_lastStableWindowSafeBottom >= 28.0 ? sg_lastStableWindowSafeBottom : 34.0);
+    }
+    return 0.0;
+}
+
 static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapsed) {
     if (!container || !container.isViewLoaded) return;
     UIView *root = container.view;
@@ -486,7 +521,7 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
     }
 
     SGRAppleTabBar *apple = sg_liveAppleBar;
-    CGFloat safeBottom = root.safeAreaInsets.bottom;
+    CGFloat safeBottom = effectiveWindowSafeBottom(root.window);
     CGFloat topOfBars;
     if (collapsed) {
         CGFloat compactY = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
@@ -720,7 +755,19 @@ static void applyClearIconShadow(UIView *view) {
     CGFloat h = self.bounds.size.height;
     CGFloat expSide = kAppleFallbackSide;
     CGFloat expMargin = kAppleFallbackMargin;
-    CGFloat safeBottom = self.superview ? self.superview.safeAreaInsets.bottom : self.safeAreaInsets.bottom;
+    // Always resolve bottom inset from live UIWindow.safeAreaInsets.bottom (never SGRTabBarHost's
+    // subtracted inset or a transient 0 during sheet transitions), adjusting only if a banner
+    // genuinely lifts the stock bar above the window bottom.
+    UIWindow *win = self.window ?: self.superview.window ?: sg_stockBar.window;
+    CGFloat winSafeBottom = effectiveWindowSafeBottom(win);
+    CGFloat safeBottom = winSafeBottom;
+    if (win && self.superview && h > 1.0) {
+        CGRect selfInWin = [win convertRect:self.bounds fromView:self];
+        CGFloat distToBottom = MAX(0.0, win.bounds.size.height - CGRectGetMaxY(selfInWin));
+        if (distToBottom > 1.0 && distToBottom < win.bounds.size.height * 0.35) {
+            safeBottom = MAX(0.0, winSafeBottom - distToBottom);
+        }
+    }
     CGFloat expY = MAX(0.0, round(h - safeBottom - expSide - 2.0));
     NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
     CGFloat maxLeftW = MAX(expSide, w - expMargin * 2.0 - (_rightSourceIndex != NSNotFound ? (expSide + 14.0) : 0.0));
@@ -1096,6 +1143,24 @@ static void applyClearIconShadow(UIView *view) {
     [self applyGeometryForCollapsed:_scrollCollapsed];
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window && ![self isMorphAnimating]) {
+        [self applyGeometryForCollapsed:_scrollCollapsed];
+        [self updateBottomBackdropForCollapsed:_scrollCollapsed];
+        SGRNowPlayingBarFinishCoordinatedState(_scrollCollapsed);
+    }
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    if (self.window && ![self isMorphAnimating]) {
+        [self applyGeometryForCollapsed:_scrollCollapsed];
+        [self updateBottomBackdropForCollapsed:_scrollCollapsed];
+        SGRNowPlayingBarFinishCoordinatedState(_scrollCollapsed);
+    }
+}
+
 // Interruptible Apple Music spring (0.36s, damping 0.90) operating strictly on frame/bounds of the
 // ONE persistent left Clear Liquid Glass capsule and ONE persistent right glass circle (always alpha = 1.0).
 // Zero view swaps, zero effect reassignments, and zero capsule/glass pops in completion:.
@@ -1197,6 +1262,26 @@ void SGRRefreshTabBarBackdrop(void) {
     insets.bottom = MAX(0, insets.bottom - sg_room);
     return insets;
 }
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (self.window && apple && apple.superview == self && ![apple isMorphAnimating]) {
+        [apple setNeedsLayout];
+        [apple layoutIfNeeded];
+        [apple updateBottomBackdropForCollapsed:apple.scrollCollapsed];
+        SGRNowPlayingBarFinishCoordinatedState(apple.scrollCollapsed);
+    }
+}
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (self.window && apple && apple.superview == self && ![apple isMorphAnimating]) {
+        [apple setNeedsLayout];
+        [apple layoutIfNeeded];
+        [apple updateBottomBackdropForCollapsed:apple.scrollCollapsed];
+        SGRNowPlayingBarFinishCoordinatedState(apple.scrollCollapsed);
+    }
+}
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (apple && !apple.hidden && apple.superview == self && apple.scrollCollapsed) {
@@ -1276,6 +1361,8 @@ static void makeRoom(UIViewController *container) {
     UIView *stockBar = sg_stockBar;
     UITabBar *bar = stockBar ? objc_getAssociatedObject(stockBar, &kBarKey) : nil;
     if (!bar.window || !container.isViewLoaded || ![stockBar isDescendantOfView:container.view]) return;
+    // Skip room recalculation if a home-indicator window transiently reports 0 safe-area during sheet dismissal.
+    if (container.view.window.safeAreaInsets.bottom <= 0.5 && sg_lastStableWindowSafeBottom >= 20.0) return;
     UIEdgeInsets extra = container.additionalSafeAreaInsets;
     CGFloat inset = container.view.safeAreaInsets.bottom - extra.bottom;
     CGFloat height = glassHeight(bar, stockBar);
@@ -1487,13 +1574,57 @@ static void itemDidLayOut(UIView *item) {
         if (bar) syncBar(bar);
     });
 }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *bar = sg_stockBar;
+    if (bar && bar.window) syncBar(bar);
+    suppressTabBarContainerCurtains((UIViewController *)self);
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    BOOL collapsed = apple ? apple.scrollCollapsed : NO;
+    syncBottomProgressiveBlur((UIViewController *)self, collapsed);
+    if (apple && !apple.hidden && ![apple isMorphAnimating]) {
+        [apple setNeedsLayout];
+        [apple layoutIfNeeded];
+        SGRNowPlayingBarFinishCoordinatedState(collapsed);
+    }
+}
 // The message bar coming or going changes the view's safe area before Spotify lays the bar out for it,
 // so the room follows in that same pass, and inside the message bar's animation.
 - (void)viewSafeAreaInsetsDidChange {
     %orig;
     suppressTabBarContainerCurtains((UIViewController *)self);
-    syncBottomProgressiveBlur((UIViewController *)self, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    BOOL collapsed = apple ? apple.scrollCollapsed : NO;
+    syncBottomProgressiveBlur((UIViewController *)self, collapsed);
     makeRoom((UIViewController *)self);
+    if (apple && !apple.hidden && ![apple isMorphAnimating]) {
+        [apple setNeedsLayout];
+        [apple layoutIfNeeded];
+        SGRNowPlayingBarFinishCoordinatedState(collapsed);
+    }
+}
+%end
+
+// Re-apply bottom safe-area geometry cleanly after any modal/sheet dismissal so the floating Tab Bar
+// never remains stuck flush against the bottom edge after a transient 0pt inset pass.
+%hook UIViewController
+- (void)dismissViewControllerAnimated:(BOOL)flag completion:(void (^)(void))completion {
+    void (^wrapped)(void) = ^{
+        if (completion) completion();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *bar = sg_stockBar;
+            if (!bar || !bar.window) return;
+            syncBar(bar);
+            SGRAppleTabBar *apple = sg_liveAppleBar;
+            if (apple && !apple.hidden && ![apple isMorphAnimating]) {
+                [apple setNeedsLayout];
+                [apple layoutIfNeeded];
+                [apple updateBottomBackdropForCollapsed:apple.scrollCollapsed];
+                SGRNowPlayingBarFinishCoordinatedState(apple.scrollCollapsed);
+            }
+        });
+    };
+    %orig(flag, wrapped);
 }
 %end
 
@@ -1649,8 +1780,19 @@ static CFTimeInterval sg_lastTabBarFlipTime;
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationDidBecomeActiveNotification]) {
         [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-            UIViewController *container = sg_stockBar ? containerOf(sg_stockBar) : nil;
-            if (container) syncBottomProgressiveBlur(container, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
+            UIView *bar = sg_stockBar;
+            if (bar && bar.window && [note.name isEqualToString:UIApplicationDidBecomeActiveNotification]) {
+                syncBar(bar);
+            }
+            UIViewController *container = bar ? containerOf(bar) : nil;
+            SGRAppleTabBar *apple = sg_liveAppleBar;
+            BOOL collapsed = apple ? apple.scrollCollapsed : NO;
+            if (container) syncBottomProgressiveBlur(container, collapsed);
+            if (apple && apple.window && !apple.hidden && ![apple isMorphAnimating]) {
+                [apple setNeedsLayout];
+                [apple layoutIfNeeded];
+                SGRNowPlayingBarFinishCoordinatedState(collapsed);
+            }
         }];
     }
     if (objc_getClass("_TtC23NavigationUI_TabBarImpl18TabBarGradientView")) {

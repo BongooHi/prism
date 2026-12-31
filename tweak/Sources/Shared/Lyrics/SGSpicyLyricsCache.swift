@@ -229,6 +229,13 @@ public final class SGSpicyLyricsCache: NSObject {
                 updated_at INTEGER NOT NULL
             );
             """)
+        // One-time purge of any vocal tracks falsely cached as instrumental before the Spotify 9.2.4
+        // explicit has_lyrics & strict LRCLIB /api/get boolean fixes.
+        let negMigrationKey = "spotifyglass.lyricsNegCacheV2Cleared"
+        if !UserDefaults.standard.bool(forKey: negMigrationKey) {
+            execLocked("DELETE FROM lyric_negative_cache;")
+            UserDefaults.standard.set(true, forKey: negMigrationKey)
+        }
         loadMetadataTablesLocked()
     }
 

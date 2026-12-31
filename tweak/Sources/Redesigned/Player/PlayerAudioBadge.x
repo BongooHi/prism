@@ -151,13 +151,44 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
     return type ?: @"Audio Output";
 }
 
-#pragma mark - Compact Route Sheet
+#pragma mark - Compact Route Sheet (Liquid Glass)
+
+static UIVisualEffect *audioRouteSheetEffect(void) {
+    static Class glassClass;
+    static BOOL hasStyle;
+    static SEL setTintColor;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        glassClass = NSClassFromString(@"UIGlassEffect");
+        hasStyle = [glassClass respondsToSelector:@selector(effectWithStyle:)];
+        setTintColor = NSSelectorFromString(@"setTintColor:");
+    });
+    if (hasStyle) {
+        // UIGlassEffectStyleRegular = 0 on iOS 26+; keep tintColor nil so vibrant artwork refracts cleanly.
+        UIVisualEffect *effect = [glassClass effectWithStyle:0];
+        if (effect && [effect respondsToSelector:setTintColor]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(effect, setTintColor, nil);
+        }
+        if (effect) return effect;
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+}
+
+static void applyRouteTextShadow(UILabel *label) {
+    label.layer.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.38].CGColor;
+    label.layer.shadowOpacity = 1.0f;
+    label.layer.shadowRadius = 2.0;
+    label.layer.shadowOffset = CGSizeMake(0.0, 0.5);
+}
 
 @interface SGRAudioRoutePopover : UIViewController <SGPlayerStateObserver>
 @end
 
 @implementation SGRAudioRoutePopover {
     UIVisualEffectView *_backdrop;
+    UIView *_contrastScrim;
+    UIView *_iconBadge;
+    UIView *_divider;
     UIImageView *_iconView;
     UILabel *_deviceLabel;
     UILabel *_transportLabel;
@@ -170,33 +201,60 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.view.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.96];
+    // Clear root background so iOS 26+ UIGlassEffectStyleRegular refracts Now Playing / Fluid artwork cleanly.
+    self.view.backgroundColor = UIColor.clearColor;
 
-    _backdrop = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    _backdrop = [[UIVisualEffectView alloc] initWithEffect:audioRouteSheetEffect()];
     _backdrop.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _backdrop.backgroundColor = UIColor.clearColor;
+    _backdrop.contentView.backgroundColor = UIColor.clearColor;
     _backdrop.frame = self.view.bounds;
     _backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_backdrop];
 
+    // Subtle luminance-balanced contrast veil so white labels stay razor-sharp over bright covers
+    // without smothering Liquid Glass refraction.
+    _contrastScrim = [[UIView alloc] initWithFrame:self.view.bounds];
+    _contrastScrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _contrastScrim.backgroundColor = [UIColor colorWithWhite:0.02 alpha:0.20];
+    _contrastScrim.userInteractionEnabled = NO;
+    [_backdrop.contentView addSubview:_contrastScrim];
+
+    _iconBadge = [UIView new];
+    _iconBadge.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+    _iconBadge.layer.cornerRadius = 21.0;
+    _iconBadge.layer.cornerCurve = kCACornerCurveContinuous;
+    _iconBadge.layer.borderWidth = 0.5;
+    _iconBadge.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    _iconBadge.userInteractionEnabled = NO;
+    [_backdrop.contentView addSubview:_iconBadge];
+
     _iconView = [UIImageView new];
     _iconView.contentMode = UIViewContentModeScaleAspectFit;
     _iconView.tintColor = SGRAccent();
-    [self.view addSubview:_iconView];
+    [_iconBadge addSubview:_iconView];
 
     _deviceLabel = [UILabel new];
     _deviceLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
     _deviceLabel.textColor = UIColor.whiteColor;
-    [self.view addSubview:_deviceLabel];
+    applyRouteTextShadow(_deviceLabel);
+    [_backdrop.contentView addSubview:_deviceLabel];
 
     _transportLabel = [UILabel new];
     _transportLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    _transportLabel.textColor = SGRSecondary();
-    [self.view addSubview:_transportLabel];
+    _transportLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
+    applyRouteTextShadow(_transportLabel);
+    [_backdrop.contentView addSubview:_transportLabel];
 
-    _qualityValue = [self addSpecRow:@"Stream Tier" atY:92];
-    _sampleRateValue = [self addSpecRow:@"Sample Rate" atY:126];
-    _channelsValue = [self addSpecRow:@"Channels" atY:160];
-    _latencyValue = [self addSpecRow:@"I/O Buffer" atY:194];
+    _divider = [UIView new];
+    _divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _divider.userInteractionEnabled = NO;
+    [_backdrop.contentView addSubview:_divider];
+
+    _qualityValue = [self addSpecRow:@"Stream Tier" atY:96];
+    _sampleRateValue = [self addSpecRow:@"Sample Rate" atY:130];
+    _channelsValue = [self addSpecRow:@"Channels" atY:164];
+    _latencyValue = [self addSpecRow:@"I/O Buffer" atY:198];
 
     SGAddPlayerStateObserver(self);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshRoute)
@@ -218,15 +276,17 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
     UILabel *left = [[UILabel alloc] initWithFrame:CGRectMake(20, y, 130, 22)];
     left.text = title;
     left.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
-    left.textColor = SGRSecondary();
-    [self.view addSubview:left];
+    left.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
+    applyRouteTextShadow(left);
+    [_backdrop.contentView addSubview:left];
 
     UILabel *right = [[UILabel alloc] initWithFrame:CGRectMake(150, y, 190, 22)];
     right.font = SGRMonospacedDigitsFont([UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold]);
     right.textColor = UIColor.whiteColor;
     right.textAlignment = NSTextAlignmentRight;
     right.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [self.view addSubview:right];
+    applyRouteTextShadow(right);
+    [_backdrop.contentView addSubview:right];
     return right;
 }
 
@@ -237,7 +297,7 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
     }
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionPortDescription *outPort = session.currentRoute.outputs.firstObject;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
     _iconView.image = [UIImage systemImageNamed:symbolForPort(outPort) withConfiguration:cfg];
     _deviceLabel.text = outPort.portName.length ? outPort.portName : @"iPhone Speaker";
     _transportLabel.text = transportLabelForPort(outPort);
@@ -257,9 +317,12 @@ static NSString *transportLabelForPort(AVAudioSessionPortDescription *port) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width;
-    _iconView.frame = CGRectMake(20, 26, 36, 36);
-    _deviceLabel.frame = CGRectMake(68, 24, w - 88, 22);
-    _transportLabel.frame = CGRectMake(68, 46, w - 88, 18);
+    _backdrop.frame = self.view.bounds;
+    _iconBadge.frame = CGRectMake(20, 26, 42, 42);
+    _iconView.frame = CGRectInset(_iconBadge.bounds, 8, 8);
+    _deviceLabel.frame = CGRectMake(74, 26, MAX(80, w - 94), 22);
+    _transportLabel.frame = CGRectMake(74, 48, MAX(80, w - 94), 18);
+    _divider.frame = CGRectMake(20, 81, MAX(0, w - 40), 1.0 / UIScreen.mainScreen.scale);
     for (UILabel *val in @[_qualityValue, _sampleRateValue, _channelsValue, _latencyValue]) {
         CGRect f = val.frame;
         f.origin.x = 140;
@@ -279,14 +342,14 @@ void SGRPlayerPresentAudioRoutePopover(void) {
     if (sheet) {
         if (@available(iOS 16.0, *)) {
             UISheetPresentationControllerDetent *compact = [UISheetPresentationControllerDetent customDetentWithIdentifier:@"prism.route" resolver:^CGFloat(__unused id<UISheetPresentationControllerDetentResolutionContext> ctx) {
-                return 244.0;
+                return 250.0;
             }];
             sheet.detents = @[compact];
         } else {
             sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent];
         }
         sheet.prefersGrabberVisible = YES;
-        sheet.preferredCornerRadius = 28;
+        sheet.preferredCornerRadius = 30;
     }
     [top presentViewController:pop animated:YES completion:nil];
 }

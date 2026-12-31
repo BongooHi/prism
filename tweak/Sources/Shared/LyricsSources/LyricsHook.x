@@ -609,20 +609,46 @@ static void completed(id delegate, NSURLSession *session, NSURLSessionTask *task
 
 // Spotify's own verdict is noted before it is overridden, for the donor to go by. The getter runs for
 // every track in every list many times a second, so it does a few lookups and nothing more.
-static char kNotedTrackKey;
+// IMPORTANT: Never treat missing/nil/unhydrated metadata[@"has_lyrics"] as false — on Spotify 9.2.4,
+// partial/unhydrated track metadata omits "has_lyrics", and latching NO would cause vocal tracks to
+// trigger the two-signal instrumental fast-path! Only record YES/NO when "has_lyrics" is explicitly present.
+static char kRememberedTrackKey;
+static char kNotedHasLyricsKey;
+
+static NSInteger parseExplicitHasLyrics(NSDictionary *metadata) {
+    if (!metadata) return -1;
+    id raw = metadata[@"has_lyrics"];
+    if (!raw || raw == NSNull.null) return -1;
+    if ([raw isKindOfClass:NSString.class]) {
+        NSString *s = [(NSString *)raw lowercaseString];
+        if ([s isEqualToString:@"true"] || [s isEqualToString:@"1"]) return 1;
+        if ([s isEqualToString:@"false"] || [s isEqualToString:@"0"]) return 0;
+        return -1;
+    }
+    if ([raw isKindOfClass:NSNumber.class]) {
+        return [(NSNumber *)raw boolValue] ? 1 : 0;
+    }
+    return -1;
+}
 
 %hook SPTPlayerTrack
 - (NSDictionary *)metadata {
     NSDictionary *metadata = %orig;
     NSString *track = trackOf(self);
     if (!track) return metadata;
-    BOOL has = [@"true" isEqual:metadata[@"has_lyrics"]];
-    if (!objc_getAssociatedObject(self, &kNotedTrackKey)) {
-        objc_setAssociatedObject(self, &kNotedTrackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SGLyricsNoteSpotifyHas(track, has);
+    if (!objc_getAssociatedObject(self, &kRememberedTrackKey)) {
+        objc_setAssociatedObject(self, &kRememberedTrackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         SGKaraokeRememberTrack(self);
     }
-    if (has || !SGLyricsMayHave(track)) return metadata;
+    NSInteger explicitHas = parseExplicitHasLyrics(metadata);
+    if (explicitHas >= 0) {
+        NSNumber *noted = objc_getAssociatedObject(self, &kNotedHasLyricsKey);
+        if (!noted || (explicitHas == 1 && !noted.boolValue)) {
+            objc_setAssociatedObject(self, &kNotedHasLyricsKey, @(explicitHas == 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            SGLyricsNoteSpotifyHas(track, explicitHas == 1);
+        }
+    }
+    if (explicitHas == 1 || !SGLyricsMayHave(track)) return metadata;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"lyrics: has_lyrics forced on, first for spotify:track:%@", track); });
     NSMutableDictionary *forced = metadata ? [metadata mutableCopy] : [NSMutableDictionary dictionary];

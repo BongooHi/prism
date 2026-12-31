@@ -100,6 +100,7 @@ static UIViewController *lyricsExperiencePage(void) {
     [sections addObject:SGNotedSection(@"Fetching & Detection", @[
         SGLyricsTier1TimeoutRow(),
         SGLyricsFastInstrumentalRow(),
+        SGLyricsPreferSyllableOverLineRow(),
     ], @"Top 4 enabled sources race simultaneously in your priority order. Fast Instrumental Detection skips secondary sources only when top 4 miss and both LRCLIB and Spotify confirm an instrumental.")];
 
     if (redesigned) {

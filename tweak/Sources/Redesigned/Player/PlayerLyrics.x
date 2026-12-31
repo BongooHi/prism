@@ -112,6 +112,7 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
     [_cover.layer addSublayer:_queueCanvasLayer];
     [_thumb addSubview:_cover];
     _stage = [[UIView alloc] initWithFrame:CGRectZero];
+    _stage.clipsToBounds = YES;
     [self addSubview:_stage];
     [self addSubview:_thumb];
     [[SGCanvasManager shared] registerSurface:_queueCanvasLayer role:SGCanvasSurfaceQueue];
@@ -128,6 +129,14 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
 - (void)layoutSubviews {
     [super layoutSubviews];
     SGCanvasLayoutSquareLayer(_queueCanvasLayer, _cover, _cover.layer.cornerRadius);
+    if (_lyrics && _lyrics.superview == _stage) {
+        if (!CGAffineTransformIsIdentity(_lyrics.transform)) _lyrics.transform = CGAffineTransformIdentity;
+        if (!CGRectEqualToRect(_lyrics.frame, _stage.bounds)) _lyrics.frame = _stage.bounds;
+    }
+    if (_queueView && _queueView.superview == _stage) {
+        if (!CGAffineTransformIsIdentity(_queueView.transform)) _queueView.transform = CGAffineTransformIdentity;
+        if (!CGRectEqualToRect(_queueView.frame, _stage.bounds)) _queueView.frame = _stage.bounds;
+    }
 }
 
 - (void)syncQueueCanvas {
@@ -167,7 +176,9 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
         _lyrics.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     }
     if (_lyrics.superview != _stage) [_stage addSubview:_lyrics];
-    _lyrics.frame = _stage.bounds;
+    if (!CGAffineTransformIsIdentity(_lyrics.transform)) _lyrics.transform = CGAffineTransformIdentity;
+    _lyrics.bounds = (CGRect){CGPointZero, _stage.bounds.size};
+    _lyrics.center = CGPointMake(CGRectGetMidX(_stage.bounds), CGRectGetMidY(_stage.bounds));
     return _lyrics;
 }
 
@@ -177,7 +188,9 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
         _queueView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     }
     if (_queueView.superview != _stage) [_stage addSubview:_queueView];
-    _queueView.frame = _stage.bounds;
+    if (!CGAffineTransformIsIdentity(_queueView.transform)) _queueView.transform = CGAffineTransformIdentity;
+    _queueView.bounds = (CGRect){CGPointZero, _stage.bounds.size};
+    _queueView.center = CGPointMake(CGRectGetMidX(_stage.bounds), CGRectGetMidY(_stage.bounds));
     return _queueView;
 }
 
@@ -229,22 +242,30 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded, *title = sg_titleElement;
     if (!host || host.bounds.size.height < kLivingHeight || !info || !duration) return l;
     CGRect area = SGRPlayerArtworkAreaIn(host), cover = SGRPlayerCoverFrameIn(host);
-    if (CGRectIsNull(area) || CGRectIsNull(cover)) return l;
+    if ((CGRectIsNull(cover) || CGRectIsEmpty(cover)) && !CGRectIsEmpty(sg_snapshotCover) && CGSizeEqualToSize(host.bounds.size, sg_snapshotHostSize)) {
+        cover = sg_snapshotCover;
+    }
+    if (CGRectIsNull(cover) || CGRectIsEmpty(cover)) return l;
     CGRect row = untransformed(info, host), bar = untransformed(duration, host);
-    // Standard 18pt left edge so the 58x58 thumbnail aligns cleanly with the collapsed title stack.
+    // Standard 18pt left edge so the 66x66 thumbnail aligns cleanly with the collapsed title stack.
     CGFloat leading = kTitleLeading;
     CGFloat safeTop = host.window.safeAreaInsets.top > 0 ? host.window.safeAreaInsets.top : host.safeAreaInsets.top;
     if (safeTop < 20) safeTop = 44;
     // Balanced breathing room below the top grabber handle without crowding the status bar.
     CGFloat compactTop = safeTop + 26.0;
-    CGFloat thumbY = round(MIN(CGRectGetMinY(area) + kThumbTop, compactTop));
+    CGFloat areaMinY = (!CGRectIsNull(area) && !CGRectIsEmpty(area)) ? CGRectGetMinY(area) : compactTop;
+    CGFloat thumbY = round(MIN(areaMinY + kThumbTop, compactTop));
     l.cover = cover;
     l.thumb = CGRectMake(leading, thumbY, kThumbSide, kThumbSide);
     // Beside the thumbnail when the title can be moved clear of it, under it when it cannot be found.
     CGFloat top = title ? CGRectGetMidY(l.thumb) - row.size.height / 2 : CGRectGetMaxY(l.thumb) + SGRGrid;
     l.lift = top - CGRectGetMinY(row);
     CGFloat lines = MAX(CGRectGetMaxY(l.thumb), top + row.size.height) + kLyricsTop;
-    l.stage = CGRectMake(CGRectGetMinX(area), lines, area.size.width, CGRectGetMinY(bar) - kLyricsBottom - lines);
+    // Always lock the lyrics/queue stage horizontally to host.bounds (x=0, full host width).
+    // Never read CGRectGetMinX(area) because CoverArtCellImpl inside Spotify's paging UICollectionView
+    // shifts horizontally on track changes/swipes, which would drag lyrics & empty states off-center.
+    CGFloat stageH = MAX(0.0, CGRectGetMinY(bar) - kLyricsBottom - lines);
+    l.stage = CGRectMake(0.0, lines, host.bounds.size.width, stageH);
     l.ok = l.stage.size.height > kLivingHeight / 2 && l.lift < 0;
     return l;
 }
@@ -289,8 +310,11 @@ BOOL SGRPlayerQueueOpen(void) {
 // runs while it is up leaves it exactly where the eye has it: the two are worked out from one
 // measurement. Bounds and a centre, not a frame, since both views can be under a transform.
 static void place(SGRPlayerLyricsOverlay *overlay, UIView *host, SGRLyricsLayout l) {
-    overlay.frame = CGRectUnion(l.cover, CGRectUnion(l.thumb, l.stage));
-    CGRect cover = [overlay convertRect:l.cover fromView:host], stage = [overlay convertRect:l.stage fromView:host];
+    if (!CGAffineTransformIsIdentity(overlay.transform)) overlay.transform = CGAffineTransformIdentity;
+    // Keep overlay strictly 1:1 with host.bounds (origin {0,0}) so an off-center CoverArtCellImpl
+    // in Spotify's horizontal paging carousel can never shift overlay/stage coordinates off-screen.
+    if (!CGRectEqualToRect(overlay.frame, host.bounds)) overlay.frame = host.bounds;
+    CGRect cover = l.cover, stage = l.stage;
     overlay.thumb.bounds = (CGRect){CGPointZero, cover.size};
     overlay.thumb.center = CGPointMake(CGRectGetMidX(cover), CGRectGetMidY(cover));
     overlay.cover.frame = overlay.thumb.bounds;
@@ -300,6 +324,7 @@ static void place(SGRPlayerLyricsOverlay *overlay, UIView *host, SGRLyricsLayout
     plate.center = CGPointMake(CGRectGetMidX(overlay.thumb.bounds), CGRectGetMidY(overlay.thumb.bounds));
     overlay.stage.bounds = (CGRect){CGPointZero, stage.size};
     overlay.stage.center = CGPointMake(CGRectGetMidX(stage), CGRectGetMidY(stage));
+    [overlay setNeedsLayout];
 }
 
 // Where the thumbnail's view has to go to land on `l.thumb`, as a transform about its own centre: the
@@ -474,7 +499,13 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         UIView *info = sg_info.viewIfLoaded;
         if (info) SGRPlayerLayoutHeaderRow(info, isAnyOverlayOpen());
         if (sg_mode != SGRPlayerOverlayNone) {
+            overlay.stage.alpha = 1.0;
+            if (!CGAffineTransformIsIdentity(overlay.stage.transform)) {
+                overlay.stage.transform = CGAffineTransformIdentity;
+            }
             [overlay syncQueueCanvas];
+            [overlay setNeedsLayout];
+            [overlay layoutIfNeeded];
             return;
         }
         SGRPlayerCanvasRefreshVisibility();

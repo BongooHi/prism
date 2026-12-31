@@ -686,8 +686,6 @@ NSString *SGLyricsProviderOverrideForTrack(NSString *trackID) {
 NSString *SGLyricsCurrentSourceSummary(NSString *trackID) {
     setUp();
     if (!trackID.length) return @"None";
-    if (SGLyricsIsFetchingForTrack(trackID)) return @"Searching…";
-    if (SGLyricsIsInstrumentalForTrack(trackID)) return @"Instrumental";
     SGSpicyLyricDocument *doc = SGSpicyDocumentForTrack(trackID);
     NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesForTrack(trackID);
     if (lines.count > 0 || (doc && doc.lines.count > 0)) {
@@ -708,6 +706,8 @@ NSString *SGLyricsCurrentSourceSummary(NSString *trackID) {
         }
         return [NSString stringWithFormat:@"%@ · %@", name, sync];
     }
+    if (SGLyricsIsFetchingForTrack(trackID)) return @"Searching…";
+    if (SGLyricsIsInstrumentalForTrack(trackID)) return @"Instrumental";
     if (SGLyricsDidExhaustForTrack(trackID)) return @"Not Found";
     return @"Auto";
 }
@@ -822,6 +822,8 @@ static BOOL named(SGLyricsQuery *query) {
 @property (nonatomic) BOOL waitingForInstrumentalProbe;
 @property (nonatomic) BOOL bypassInstrumentalFastPath;
 @property (nonatomic) BOOL bypassOverride;
+@property (nonatomic) BOOL deliveredTier1Fallback;
+@property (nonatomic) BOOL upgradingTier2ForSyllable;
 @property (nonatomic, copy) NSString *forcedSingleProvider;
 @property (nonatomic, strong) SGLyricsQuery *query;
 @property (nonatomic, strong) SGLyricsResult *merged;
@@ -858,6 +860,14 @@ static void ensureSpicyDocument(SGLyricsResult *res, NSString *trackID, SGLyrics
     );
 }
 
+static BOOL shouldPreferSyllableOverLine(SGLyricsWalk *walk) {
+    if (walk.forcedSingleProvider.length) return NO;
+    if (SGLyricsPreferredSyncPriority() == SGLyricsSyncPriorityLine) return NO;
+    return SGLyricsPreferSyllableOverLineEnabled();
+}
+
+static BOOL resultHasSyllableTiming(SGLyricsResult *res);
+
 static void finish(SGLyricsWalk *walk) {
     if (walk.cancelled) return;
     cancelWalkTimers(walk);
@@ -868,10 +878,11 @@ static void finish(SGLyricsWalk *walk) {
     SGLyricsResult *lyrics = (merged.karaokeLines.count || merged.texts.count) && !SGLyricsResultIsBoilerplatePlaceholder(merged) ? merged : nil;
     BOOL everyoneAsked = !walk.passedOver.count;
     BOOL failed = atomic_load(&sg_failures) != walk.failuresAtStart;
+    BOOL preferSyl = shouldPreferSyllableOverLine(walk);
     if (lyrics || (everyoneAsked && !failed) || merged.instrumental) {
         [sg_kept setObject:(lyrics ?: NSNull.null) forKey:trackID];
         if (!sg_walkedSyllable) sg_walkedSyllable = [NSMutableSet set];
-        if (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable && everyoneAsked) {
+        if (preferSyl && everyoneAsked && (!walk.upgradingTier2ForSyllable || resultHasSyllableTiming(lyrics) || !failed)) {
             @synchronized (sg_walkedSyllable) { [sg_walkedSyllable addObject:trackID]; }
         }
         if (!lyrics) {
@@ -894,6 +905,26 @@ static void finish(SGLyricsWalk *walk) {
         }
     }
     @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+    if (walk.upgradingTier2ForSyllable) {
+        if (lyrics && resultHasSyllableTiming(lyrics)) {
+            SGLog(@"lyrics: %@ upgraded from Tier-1 line fallback to Tier-2 syllable [%@] (%lu lines)",
+                  trackID, lyrics.providerKey ?: lyrics.provider, (unsigned long)lyrics.karaokeLines.count);
+            if (lyrics.karaokeLines.count) SGKaraokeKeepLines(trackID, lyrics.karaokeLines);
+            if (lyrics.provider.length) SGLyricsSetCredit(trackID, lyrics.provider);
+            if (lyrics.spicyDocument) {
+                SGSpicyKeepDocument(trackID, lyrics.spicyDocument);
+                SGLyricsSetAttribution(trackID, lyrics.spicyDocument.attributionFooterText);
+            }
+        } else {
+            SGLog(@"lyrics: %@ Tier-2 syllable sweep found no syllable match; keeping Tier-1 fallback [%@]",
+                  trackID, lyrics.providerKey ?: lyrics.provider ?: @"none");
+        }
+        NSArray *waiting = sg_waiting[trackID];
+        [sg_waiting removeObjectForKey:trackID];
+        for (void (^done)(SGLyricsResult *) in waiting) done(lyrics);
+        SGLyricsNotifyStatusChange();
+        return;
+    }
     if (lyrics.spicyDocument) {
         SGSpicyKeepDocument(trackID, lyrics.spicyDocument);
         SGLyricsSetAttribution(trackID, lyrics.spicyDocument.attributionFooterText);
@@ -930,17 +961,10 @@ static void acceptProviderAnswer(SGLyricsWalk *walk, SGLyricsProvider *provider,
     }
 
     if (fresh.instrumental) {
+        // Record LRCLIB's exact /api/get instrumental signal only; never let a random Tier-2 provider's
+        // flaky instrumental flag abort Tier 2 or poison the 14-day negative instrumental cache.
         if ([provider.key isEqualToString:@"lrclib"]) {
             walk.lrclibExplicitInstrumental = YES;
-        }
-        // Only treat a single provider's instrumental flag as final during Tier 2 if we have no lines yet
-        // and we aren't running a forced "Search All Sources" sweep.
-        if (!walk.bypassInstrumentalFastPath && !merged.karaokeLines.count && !merged.texts.count &&
-            SGLyricsSpotifyHas(query.trackID) == 0) {
-            SGLog(@"lyrics: %@ confirmed instrumental by %@ + Spotify has_lyrics=false", query.trackID, provider.key);
-            [SGSpicyLyricsCache.shared saveInstrumentalForTrackURI:query.trackID];
-            merged.instrumental = YES;
-            finish(walk);
         }
         return;
     }
@@ -1002,11 +1026,10 @@ static void step(SGLyricsWalk *walk) {
     }
     SGLyricsQuery *query = walk.query;
     SGLyricsResult *merged = walk.merged;
-    BOOL wantSyllable = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
-    // Under Syllable > Word > Line, only short-circuit the waterfall when a source actually returned
-    // syllable/word-timed lyrics. On line-only hits (even from SQLite cache), keep walking remaining
-    // sources so a richer syllable provider later in the waterfall can win; fall back to the best
-    // line-timed answer if the whole waterfall finishes without one.
+    BOOL wantSyllable = shouldPreferSyllableOverLine(walk);
+    // When Prefer Syllable Over Line-by-Line is ON, only short-circuit Tier 2 when a source returns
+    // syllable/word-timed lyrics. On line-only hits, keep walking remaining Tier-2 sources so a richer
+    // syllable provider can upgrade cleanly; otherwise keep the best line-timed answer.
     if (merged.synced && merged.texts.count && merged.karaokeLines.count) {
         if (!wantSyllable || resultHasSyllableTiming(merged)) {
             finish(walk);
@@ -1146,37 +1169,136 @@ static void evaluateTier1(SGLyricsWalk *walk) {
     }
 
     NSUInteger count = walk.tier1Keys.count;
-    NSUInteger bestIdx = NSNotFound;
-    for (NSUInteger i = 0; i < count; i++) {
-        id entry = walk.tier1Results[i];
-        if (entry && entry != NSNull.null) {
-            bestIdx = i;
-            break;
-        }
-    }
+    BOOL wantSyllable = shouldPreferSyllableOverLine(walk);
 
-    if (bestIdx != NSNotFound) {
-        BOOL allHigherFinished = YES;
-        for (NSUInteger j = 0; j < bestIdx; j++) {
-            if (!walk.tier1Done[j].boolValue) {
-                allHigherFinished = NO;
+    if (wantSyllable) {
+        // Syllable/Word-First Tier-1 resolution:
+        // 1. Rank syllable/word-synced hits strictly in #1 > #2 > #3 > #4 order.
+        NSUInteger bestSylIdx = NSNotFound;
+        for (NSUInteger i = 0; i < count; i++) {
+            id entry = walk.tier1Results[i];
+            if (entry && entry != NSNull.null && resultHasSyllableTiming((SGLyricsResult *)entry)) {
+                bestSylIdx = i;
                 break;
             }
         }
-        if (allHigherFinished || walk.tier1TimedOut) {
+        if (bestSylIdx != NSNotFound) {
+            BOOL allHigherFinished = YES;
+            for (NSUInteger j = 0; j < bestSylIdx; j++) {
+                if (!walk.tier1Done[j].boolValue) {
+                    allHigherFinished = NO;
+                    break;
+                }
+            }
+            if (allHigherFinished || walk.tier1TimedOut) {
+                walk.tier1Settled = YES;
+                cancelWalkTimers(walk);
+                cancelTasksForTrack(trackID);
+                SGLyricsResult *winner = (SGLyricsResult *)walk.tier1Results[bestSylIdx];
+                SGLyricsProvider *prov = SGLyricsProviderFor(walk.tier1Keys[bestSylIdx]);
+                SGLog(@"lyrics: %@ Tier-1 syllable winner #%lu (%@)%@", trackID, (unsigned long)(bestSylIdx + 1),
+                      prov.key ?: winner.providerKey, walk.tier1TimedOut ? @" [timeout]" : @"");
+                acceptProviderAnswer(walk, prov, winner, YES);
+                finish(walk);
+                return;
+            }
+            return;
+        }
+
+        // 2. No syllable hit yet — wait until all 4 Tier-1 slots finish or the Tier-1 timeout expires.
+        BOOL allDone = YES;
+        for (NSUInteger i = 0; i < count; i++) {
+            if (!walk.tier1Done[i].boolValue) {
+                allDone = NO;
+                break;
+            }
+        }
+        if (!allDone && !walk.tier1TimedOut) return;
+
+        // 3. If Tier 1 found only line-by-line / plain lyrics, publish the highest-ranked hit immediately
+        // as a safe fallback AND automatically sweep Tier 2 (#5 onward) for a syllable/word upgrade.
+        NSUInteger bestFallbackIdx = NSNotFound;
+        for (NSUInteger i = 0; i < count; i++) {
+            id entry = walk.tier1Results[i];
+            if (entry && entry != NSNull.null) {
+                bestFallbackIdx = i;
+                break;
+            }
+        }
+        if (bestFallbackIdx != NSNotFound) {
             walk.tier1Settled = YES;
             cancelWalkTimers(walk);
             cancelTasksForTrack(trackID);
-            SGLyricsResult *winner = (SGLyricsResult *)walk.tier1Results[bestIdx];
-            SGLyricsProvider *prov = SGLyricsProviderFor(walk.tier1Keys[bestIdx]);
-            SGLog(@"lyrics: %@ Tier-1 winner #%lu (%@)%@", trackID, (unsigned long)(bestIdx + 1),
-                  prov.key ?: winner.providerKey, walk.tier1TimedOut ? @" [timeout]" : @"");
-            acceptProviderAnswer(walk, prov, winner, YES);
-            finish(walk);
+            SGLyricsResult *fallback = (SGLyricsResult *)walk.tier1Results[bestFallbackIdx];
+            SGLyricsProvider *prov = SGLyricsProviderFor(walk.tier1Keys[bestFallbackIdx]);
+            acceptProviderAnswer(walk, prov, fallback, YES);
+
+            if (walk.tier2Keys.count == 0) {
+                SGLog(@"lyrics: %@ Tier-1 line fallback #%lu (%@); no Tier-2 sources configured",
+                      trackID, (unsigned long)(bestFallbackIdx + 1), prov.key ?: fallback.providerKey);
+                finish(walk);
+                return;
+            }
+
+            // Deliver safe fallback immediately so there is zero dead/blank screen while Tier 2 checks for syllables.
+            SGLyricsResult *merged = walk.merged;
+            [sg_kept setObject:merged forKey:trackID];
+            @synchronized (sg_exhausted) { [sg_exhausted removeObject:trackID]; }
+            @synchronized (sg_instrumental) { [sg_instrumental removeObject:trackID]; }
+            if (merged.karaokeLines.count) SGKaraokeKeepLines(trackID, merged.karaokeLines);
+            if (merged.provider.length) SGLyricsSetCredit(trackID, merged.provider);
+            if (merged.spicyDocument) {
+                SGSpicyKeepDocument(trackID, merged.spicyDocument);
+                SGLyricsSetAttribution(trackID, merged.spicyDocument.attributionFooterText);
+            }
+            NSArray *waiting = sg_waiting[trackID];
+            [sg_waiting removeObjectForKey:trackID];
+            for (void (^done)(SGLyricsResult *) in waiting) done(merged);
+            SGLyricsNotifyStatusChange();
+
+            walk.deliveredTier1Fallback = YES;
+            walk.upgradingTier2ForSyllable = YES;
+            walk.order = walk.tier2Keys;
+            walk.index = 0;
+            SGLog(@"lyrics: %@ Tier-1 best is line-only #%lu (%@); displaying fallback and sweeping Tier-2 [%@] for syllable upgrade",
+                  trackID, (unsigned long)(bestFallbackIdx + 1), prov.key ?: fallback.providerKey,
+                  [walk.tier2Keys componentsJoinedByString:@" -> "]);
+            step(walk);
             return;
         }
-        // Higher-ranked provider still running within Tier-1 timeout; hold best candidate.
-        return;
+    } else {
+        NSUInteger bestIdx = NSNotFound;
+        for (NSUInteger i = 0; i < count; i++) {
+            id entry = walk.tier1Results[i];
+            if (entry && entry != NSNull.null) {
+                bestIdx = i;
+                break;
+            }
+        }
+
+        if (bestIdx != NSNotFound) {
+            BOOL allHigherFinished = YES;
+            for (NSUInteger j = 0; j < bestIdx; j++) {
+                if (!walk.tier1Done[j].boolValue) {
+                    allHigherFinished = NO;
+                    break;
+                }
+            }
+            if (allHigherFinished || walk.tier1TimedOut) {
+                walk.tier1Settled = YES;
+                cancelWalkTimers(walk);
+                cancelTasksForTrack(trackID);
+                SGLyricsResult *winner = (SGLyricsResult *)walk.tier1Results[bestIdx];
+                SGLyricsProvider *prov = SGLyricsProviderFor(walk.tier1Keys[bestIdx]);
+                SGLog(@"lyrics: %@ Tier-1 winner #%lu (%@)%@", trackID, (unsigned long)(bestIdx + 1),
+                      prov.key ?: winner.providerKey, walk.tier1TimedOut ? @" [timeout]" : @"");
+                acceptProviderAnswer(walk, prov, winner, YES);
+                finish(walk);
+                return;
+            }
+            // Higher-ranked provider still running within Tier-1 timeout; hold best candidate.
+            return;
+        }
     }
 
     BOOL allDone = YES;
@@ -1223,8 +1345,11 @@ static void launchTier1ParallelRace(SGLyricsWalk *walk, NSInteger cachedBestIdx,
         return;
     }
 
-    // If #1 is already warm in SQLite, win immediately with zero network requests!
-    if (cachedBestIdx == 0 && cachedBestResult) {
+    BOOL wantSyllable = shouldPreferSyllableOverLine(walk);
+    BOOL cachedIsSyllable = cachedBestResult ? resultHasSyllableTiming(cachedBestResult) : NO;
+
+    // If #1 is already warm in SQLite (and satisfies syllable preference when enabled), win with 0 network!
+    if (cachedBestIdx == 0 && cachedBestResult && (!wantSyllable || cachedIsSyllable)) {
         SGLyricsProvider *p0 = SGLyricsProviderFor(walk.tier1Keys[0]);
         SGLog(@"lyrics: %@ Tier-1 #1 SQLite cache hit [%@] (0 network)", trackID, p0.key);
         walk.tier1Settled = YES;
@@ -1240,17 +1365,26 @@ static void launchTier1ParallelRace(SGLyricsWalk *walk, NSInteger cachedBestIdx,
         [walk.tier1Results addObject:NSNull.null];
     }
 
-    // If slot k (>0) was cached in SQLite, pre-populate it and only race higher-ranked slots 0..<k.
+    // If slot k was cached in SQLite:
+    // - When it already satisfies syllable preference (or preference is off), only race higher slots 0..<k.
+    // - When syllable preference is on and cached slot k is line-only, seed slot k as fallback and race all other Tier-1 slots.
     NSUInteger raceLimit = tier1Count;
-    if (cachedBestIdx > 0 && cachedBestIdx < (NSInteger)tier1Count && cachedBestResult) {
+    NSInteger skipCachedSlot = -1;
+    if (cachedBestIdx >= 0 && cachedBestIdx < (NSInteger)tier1Count && cachedBestResult) {
         walk.tier1Done[(NSUInteger)cachedBestIdx] = @YES;
         walk.tier1Results[(NSUInteger)cachedBestIdx] = cachedBestResult;
-        for (NSUInteger j = (NSUInteger)cachedBestIdx + 1; j < tier1Count; j++) {
-            walk.tier1Done[j] = @YES;
+        if (!wantSyllable || cachedIsSyllable) {
+            for (NSUInteger j = (NSUInteger)cachedBestIdx + 1; j < tier1Count; j++) {
+                walk.tier1Done[j] = @YES;
+            }
+            raceLimit = (NSUInteger)cachedBestIdx;
+            SGLog(@"lyrics: %@ Tier-1 #%ld SQLite cache candidate [%@]; racing top %lu only",
+                  trackID, (long)(cachedBestIdx + 1), walk.tier1Keys[(NSUInteger)cachedBestIdx], (unsigned long)raceLimit);
+        } else {
+            skipCachedSlot = cachedBestIdx;
+            SGLog(@"lyrics: %@ Tier-1 #%ld SQLite line-only fallback [%@]; racing sibling Tier-1 slots for syllable upgrade",
+                  trackID, (long)(cachedBestIdx + 1), walk.tier1Keys[(NSUInteger)cachedBestIdx]);
         }
-        raceLimit = (NSUInteger)cachedBestIdx;
-        SGLog(@"lyrics: %@ Tier-1 #%ld SQLite cache candidate [%@]; racing top %lu only",
-              trackID, (long)(cachedBestIdx + 1), walk.tier1Keys[(NSUInteger)cachedBestIdx], (unsigned long)raceLimit);
     }
 
     // Start the user-configurable Tier-1 race timeout (1.5s–6.0s, default 2.5s).
@@ -1287,6 +1421,7 @@ static void launchTier1ParallelRace(SGLyricsWalk *walk, NSInteger cachedBestIdx,
     BOOL hasNameNow = named(query);
     setCurrentTaskTrackID(trackID);
     for (NSUInteger i = 0; i < raceLimit; i++) {
+        if ((NSInteger)i == skipCachedSlot) continue;
         NSString *key = walk.tier1Keys[i];
         SGLyricsProvider *provider = SGLyricsProviderFor(key);
         if (!provider) {
@@ -1628,7 +1763,7 @@ void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result)) {
         }
         id kept = [sg_kept objectForKey:trackID];
         if (kept) {
-            BOOL wantSyllable = (SGLyricsPreferredSyncPriority() == SGLyricsSyncPrioritySyllable);
+            BOOL wantSyllable = (SGLyricsPreferredSyncPriority() != SGLyricsSyncPriorityLine) && SGLyricsPreferSyllableOverLineEnabled();
             BOOL walkedFull = NO;
             if (sg_walkedSyllable) {
                 @synchronized (sg_walkedSyllable) { walkedFull = [sg_walkedSyllable containsObject:trackID]; }

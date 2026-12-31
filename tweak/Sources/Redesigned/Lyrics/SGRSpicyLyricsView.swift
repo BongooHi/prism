@@ -3704,6 +3704,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     private let attributionLabel = UITextView()
     private let loadingIndicator = SpicyLoadingIndicatorView(text: "Loading lyrics...")
     private let translatingIndicator = SpicyLoadingIndicatorView(text: "Translating...", showsPill: true)
+    private let emptyStateStack = UIStackView()
     private let emptyStateLabel = UILabel()
     private let searchAllButton = UIButton(type: .system)
     private let statusToastLabel = UILabel()
@@ -3802,6 +3803,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         overrideUserInterfaceStyle = .dark
         isHidden = true
         backgroundColor = .clear
+        clipsToBounds = true
 
         maskContainerView.frame = bounds
         maskContainerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -3821,7 +3823,10 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
         scrollView.alwaysBounceVertical = true
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.isDirectionalLockEnabled = true
         scrollView.scrollsToTop = false
         scrollView.delegate = self
         maskContainerView.addSubview(scrollView)
@@ -3855,15 +3860,29 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         translatingIndicator.alpha = 0
         addSubview(translatingIndicator)
 
+        emptyStateStack.axis = .vertical
+        emptyStateStack.alignment = .center
+        emptyStateStack.distribution = .fill
+        emptyStateStack.spacing = 16
+        emptyStateStack.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateStack.isHidden = true
+        emptyStateStack.alpha = 0
+        addSubview(emptyStateStack)
+
+        NSLayoutConstraint.activate([
+            emptyStateStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            emptyStateStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            emptyStateStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+            emptyStateStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+        ])
+
         emptyStateLabel.text = "No lyrics available for this track."
         emptyStateLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
         emptyStateLabel.textColor = UIColor(white: 1.0, alpha: 0.56)
         emptyStateLabel.textAlignment = .center
         emptyStateLabel.numberOfLines = 0
-        emptyStateLabel.isHidden = true
-        emptyStateLabel.alpha = 0
         emptyStateLabel.isUserInteractionEnabled = false
-        addSubview(emptyStateLabel)
+        emptyStateStack.addArrangedSubview(emptyStateLabel)
 
         var btnCfg = UIButton.Configuration.filled()
         btnCfg.title = "Search All Sources"
@@ -3880,9 +3899,8 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         }
         searchAllButton.configuration = btnCfg
         searchAllButton.isHidden = true
-        searchAllButton.alpha = 0
         searchAllButton.addTarget(self, action: #selector(handleSearchAllSourcesTapped), for: .touchUpInside)
-        addSubview(searchAllButton)
+        emptyStateStack.addArrangedSubview(searchAllButton)
 
         statusToastLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         statusToastLabel.textColor = UIColor(white: 1.0, alpha: 0.92)
@@ -4222,9 +4240,7 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         let showLoading = !hasLyrics && hasTrack && !showEmpty
 
         if showEmpty {
-            let desiredEmpty = docIsInstrumental
-                ? "Instrumental\nNo vocals detected for this track."
-                : "No lyrics available for this track."
+            let desiredEmpty = "No lyrics available for this track."
             if emptyStateLabel.text != desiredEmpty {
                 emptyStateLabel.text = desiredEmpty
                 setNeedsLayout()
@@ -4274,27 +4290,25 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         if showEmpty != isShowingEmpty {
             isShowingEmpty = showEmpty
             if showEmpty {
-                emptyStateLabel.isHidden = false
+                emptyStateStack.isHidden = false
                 searchAllButton.isHidden = !showSearchBtn
+                bringSubviewToFront(emptyStateStack)
                 setNeedsLayout()
                 UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-                    self.emptyStateLabel.alpha = 1
-                    self.searchAllButton.alpha = showSearchBtn ? 1 : 0
+                    self.emptyStateStack.alpha = 1
                 }
             } else {
                 UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
-                    self.emptyStateLabel.alpha = 0
-                    self.searchAllButton.alpha = 0
+                    self.emptyStateStack.alpha = 0
                 }, completion: { _ in
                     if !self.isShowingEmpty {
-                        self.emptyStateLabel.isHidden = true
+                        self.emptyStateStack.isHidden = true
                         self.searchAllButton.isHidden = true
                     }
                 })
             }
         } else if showEmpty {
             searchAllButton.isHidden = !showSearchBtn
-            searchAllButton.alpha = showSearchBtn ? 1 : 0
         }
     }
 
@@ -4329,6 +4343,13 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             loadingIndicator.stopAnimating()
             translatingIndicator.stopAnimating()
         } else {
+            if !transform.isIdentity { transform = .identity }
+            if bounds.origin != .zero { bounds.origin = .zero }
+            if abs(scrollView.contentOffset.x) > 0.01 {
+                scrollView.contentOffset = CGPoint(x: 0, y: scrollView.contentOffset.y)
+            }
+            lastClockTimestamp = 0
+            lastReportedRawMs = -1
             refreshLyricsIfNeeded()
             syncLoadingIndicatorMotion()
         }
@@ -4337,6 +4358,20 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        if !transform.isIdentity { transform = .identity }
+        if bounds.origin != .zero { bounds.origin = .zero }
+        if !maskContainerView.frame.equalTo(bounds) {
+            maskContainerView.frame = bounds
+        }
+        if !scrollView.frame.equalTo(maskContainerView.bounds) {
+            scrollView.frame = maskContainerView.bounds
+        }
+        if bounds.width > 0 && abs(scrollView.contentSize.width - bounds.width) > 0.5 {
+            scrollView.contentSize = CGSize(width: bounds.width, height: scrollView.contentSize.height)
+        }
+        if abs(scrollView.contentOffset.x) > 0.01 {
+            scrollView.contentOffset = CGPoint(x: 0, y: scrollView.contentOffset.y)
+        }
         if !edgeFadeMask.frame.equalTo(maskContainerView.bounds) {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -4357,39 +4392,6 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             )
             if !loadingIndicator.frame.equalTo(target) {
                 loadingIndicator.frame = target
-            }
-        }
-
-        if !emptyStateLabel.isHidden {
-            let emptyMaxW = max(140, bounds.width - currentMargin * 2)
-            let emptyFit = emptyStateLabel.sizeThatFits(CGSize(width: emptyMaxW, height: max(40, bounds.height - 80)))
-            let emptyH = ceil(emptyFit.height)
-            let showBtn = !searchAllButton.isHidden
-            let btnFit = showBtn ? searchAllButton.sizeThatFits(CGSize(width: emptyMaxW, height: 44)) : .zero
-            let btnGap: CGFloat = showBtn ? 16.0 : 0.0
-            let totalH = emptyH + btnGap + ceil(btnFit.height)
-            let startY = round((bounds.height - totalH) * 0.5)
-            let target = CGRect(
-                x: currentMargin,
-                y: startY,
-                width: emptyMaxW,
-                height: emptyH
-            )
-            if !emptyStateLabel.frame.equalTo(target) {
-                emptyStateLabel.frame = target
-            }
-            if showBtn {
-                let bw = min(emptyMaxW, max(168, ceil(btnFit.width)))
-                let bh = max(36, ceil(btnFit.height))
-                let btnTarget = CGRect(
-                    x: round((bounds.width - bw) * 0.5),
-                    y: target.maxY + btnGap,
-                    width: bw,
-                    height: bh
-                )
-                if !searchAllButton.frame.equalTo(btnTarget) {
-                    searchAllButton.frame = btnTarget
-                }
             }
         }
 
@@ -4460,7 +4462,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
             }
         }
 
-        if currentDocument != nil && abs(bounds.width - lastBuiltSize.width) > 1.0 && bounds.width > 80 {
+        if currentDocument != nil &&
+           (abs(bounds.width - lastBuiltSize.width) > 1.0 || abs(bounds.height - lastBuiltSize.height) > 2.0) &&
+           bounds.width > 80 && bounds.height > 80 {
             rebuildDocumentLayout()
         }
     }
@@ -4705,6 +4709,19 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
         manualScrollIdleDeadline = 0
         isUserScrolling = false
         isAutoScrollAnimating = false
+        currentAutoScrollY = 0
+        targetScrollOffsetY = 0
+        scrollSpring.setGoal(0.0, replacePosition: true)
+        glideFromY = 0
+        glideToY = 0
+        lastClockTimestamp = 0
+        lastReportedRawMs = -1
+        predictedClockMs = 0
+        lastRenderedNowMs = 0
+        scrollView.contentOffset = .zero
+        if bounds.width > 0 {
+            scrollView.contentSize = CGSize(width: bounds.width, height: max(bounds.height, 1))
+        }
         layoutGeneration &+= 1
     }
 
@@ -4816,6 +4833,11 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     private func applyBuiltLayout(_ built: SpicyDocumentLayout, attributionText: String?) {
+        // Ensure scrollView matches current viewport bounds before computing anchorY / scroll offsets.
+        if !transform.isIdentity { transform = .identity }
+        if bounds.origin != .zero { bounds.origin = .zero }
+        if !maskContainerView.frame.equalTo(bounds) { maskContainerView.frame = bounds }
+        if !scrollView.frame.equalTo(maskContainerView.bounds) { scrollView.frame = maskContainerView.bounds }
         docLayout = built
         updateContentSizeAndFooter(built: built, attributionText: attributionText, extraPush: 0)
         updateStatusOverlay(trackID: currentTrackID)
@@ -5206,6 +5228,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
 
     private func advanceSmoothedClock(link: CADisplayLink) -> Double {
         let rawMs = hostDelegate?.spicyLyricsCurrentPositionMs() ?? -1
+        if rawMs < 0 {
+            return predictedClockMs
+        }
         let paused = hostDelegate?.spicyLyricsIsPaused() ?? false
         let targetTs = link.targetTimestamp
         let dtSec = lastClockTimestamp > 0 ? max(0.0, min(0.1, targetTs - lastClockTimestamp)) : 0.0
@@ -5693,6 +5718,9 @@ public final class SGRSpicyLyricsView: UIView, UIScrollViewDelegate {
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if abs(scrollView.contentOffset.x) > 0.01 {
+            scrollView.contentOffset.x = 0
+        }
         if isUserScrolling || currentDocument?.syncType == SGSpicySyncType.none {
             virtualizeVisibleLines(animatedStyle: false, standardMode: isEffectiveStandardMode())
         }

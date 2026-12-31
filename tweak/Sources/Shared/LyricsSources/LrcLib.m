@@ -103,11 +103,28 @@ static NSArray<SGKaraokeLine *> *linesFromLRC(NSString *lrc) {
     return SGKaraokeEstimatedLines(starts, texts);
 }
 
-static SGLyricsResult *resultFrom(NSDictionary *record, NSString *trackID) {
+static BOOL isStrictJSONTrue(id value) {
+    if (![value isKindOfClass:NSNumber.class]) return NO;
+    return CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() && [(NSNumber *)value boolValue];
+}
+
+static BOOL recordIsStrictInstrumental(NSDictionary *record) {
+    if (![record isKindOfClass:NSDictionary.class]) return NO;
+    if (!isStrictJSONTrue(record[@"instrumental"])) return NO;
+    id synced = record[@"syncedLyrics"], plain = record[@"plainLyrics"];
+    if ([synced isKindOfClass:NSString.class] && [[(NSString *)synced stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length] > 0) return NO;
+    if ([plain isKindOfClass:NSString.class] && [[(NSString *)plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length] > 0) return NO;
+    return YES;
+}
+
+static SGLyricsResult *resultFrom(NSDictionary *record, NSString *trackID, BOOL allowInstrumental) {
     if (![record isKindOfClass:NSDictionary.class]) return nil;
     SGLyricsResult *result = [SGLyricsResult new];
-    result.instrumental = SGLyricsBool(record[@"instrumental"]);
-    if (result.instrumental) return result;
+    if (recordIsStrictInstrumental(record)) {
+        if (!allowInstrumental) return nil;
+        result.instrumental = YES;
+        return result;
+    }
     id synced = record[@"syncedLyrics"], plain = record[@"plainLyrics"];
     NSString *trackURI = [SGSpicyLyricsCache canonicalTrackURI:trackID ?: @""];
     if ([synced isKindOfClass:NSString.class] && [synced length]) {
@@ -189,8 +206,9 @@ void SGLrcLibProbeInstrumental(SGLyricsQuery *query, void (^done)(BOOL isExplici
             done(NO);
             return;
         }
-        // NEVER treat HTTP 404 or missing record as instrumental; require explicit instrumental: true.
-        BOOL isInst = (statusCode == 200 && [record isKindOfClass:NSDictionary.class] && SGLyricsBool(record[@"instrumental"]));
+        // NEVER treat HTTP 404, missing record, or non-boolean value as instrumental;
+        // require HTTP 200 with strict JSON boolean instrumental == true and empty lyrics.
+        BOOL isInst = (statusCode == 200 && recordIsStrictInstrumental(record));
         if (isInst) {
             SGLog(@"lrclib: instrumental signal confirmed for \"%@\" by \"%@\"", query.title, query.artist);
         }
@@ -229,7 +247,8 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
                 return;
             }
             NSDictionary *record = bestOf(found, query.seconds);
-            SGLyricsResult *result = resultFrom(record, query.trackID);
+            // Never allow fuzzy /api/search results to mark a vocal song as instrumental.
+            SGLyricsResult *result = resultFrom(record, query.trackID, NO);
             SGLog(@"lrclib: search for %@ by %@ gave %@", query.title, query.artist,
                   !result ? @"nothing" : result.instrumental ? @"an instrumental"
                   : result.synced ? [NSString stringWithFormat:@"%lu timed lines", (unsigned long)result.karaokeLines.count]
@@ -257,7 +276,7 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
             done(nil);
             return;
         }
-        SGLyricsResult *result = resultFrom(record, query.trackID);
+        SGLyricsResult *result = (statusCode == 200) ? resultFrom(record, query.trackID, YES) : nil;
         if (!result) {
             bySearch();
             return;
