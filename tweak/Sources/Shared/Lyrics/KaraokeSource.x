@@ -229,7 +229,7 @@ static void requestFromSpotify(NSString *trackID) {
     // The mod's own, so LyricsHook's request hook does not send it to the donor.
     [NSURLProtocol setProperty:@YES forKey:SGLyricsOwnRequestKey inRequest:request];
     __block NSURLSessionDataTask *task = nil;
-    task = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *body, NSURLResponse *response, NSError *error) {
+    task = [SGLyricsSharedURLSession() dataTaskWithRequest:request completionHandler:^(NSData *body, NSURLResponse *response, NSError *error) {
         BOOL cancelled = ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled);
         NSArray<SGKaraokeLine *> *lines = cancelled ? nil : SGKaraokeLinesFromBody(body);
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
@@ -320,8 +320,45 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
         }
         [sg_requested removeObject:trackID];
         if (!isCurrentTrack) return;
+        // Never query Spotify spclient if the track is a confirmed instrumental (0 network requests on cached instrumentals).
+        if (SGLyricsIsInstrumentalForTrack(trackID)) {
+            SGLyricsNotifyStatusChange();
+            return;
+        }
         requestFromSpotify(trackID);
     });
+}
+
+void SGKaraokeResetTrackForRefetch(NSString *trackID) {
+    if (!trackID.length) return;
+    void (^resetBlock)(void) = ^{
+        if (sg_spotifyTask && [sg_spotifyTaskTrack isEqualToString:trackID]) {
+            [sg_spotifyTask cancel];
+            sg_spotifyTask = nil;
+            sg_spotifyTaskTrack = nil;
+        }
+        if ([sg_pendingSpotifyTrack isEqualToString:trackID]) {
+            sg_pendingSpotifyTrack = nil;
+        }
+        [sg_lyrics removeObjectForKey:trackID];
+        [sg_requested removeObject:trackID];
+        [sg_asking removeObject:trackID];
+        [sg_losses removeObjectForKey:trackID];
+        @synchronized (sg_spotifyAsking) { [sg_spotifyAsking removeObject:trackID]; }
+        @synchronized (sg_spotifyExhausted) { [sg_spotifyExhausted removeObject:trackID]; }
+    };
+    if (NSThread.isMainThread) resetBlock();
+    else dispatch_async(dispatch_get_main_queue(), resetBlock);
+}
+
+void SGKaraokeForceSpotifyForTrack(NSString *trackID) {
+    if (!trackID.length) return;
+    void (^go)(void) = ^{
+        SGKaraokeResetTrackForRefetch(trackID);
+        requestFromSpotify(trackID);
+    };
+    if (NSThread.isMainThread) go();
+    else dispatch_async(dispatch_get_main_queue(), go);
 }
 
 void SGKaraokeCancelFetchForTrack(NSString *trackID) {

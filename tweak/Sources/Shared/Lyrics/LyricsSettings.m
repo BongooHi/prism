@@ -3,15 +3,79 @@
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
 #import "Lyrics.h"
+#import "SGSpicyBridge.h"
 #import "Shared/LockScreenLyrics/LockScreenLyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 
 NSNotificationName const SGLyricsChoreographyDidChangeNotification = @"spotifyglass.lyricsChoreographyDidChange";
+NSNotificationName const SGLyricsTimingOffsetDidChangeNotification = @"spotifyglass.lyricsTimingOffsetDidChange";
 
 static void notifyLyricsChoreographyChanged(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsChoreographyDidChangeNotification object:nil];
     });
+}
+
+static void notifyLyricsTimingOffsetChanged(void) {
+    void (^post)(void) = ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTimingOffsetDidChangeNotification object:nil];
+    };
+    if (NSThread.isMainThread) post();
+    else dispatch_async(dispatch_get_main_queue(), post);
+}
+
+double SGLyricsTier1TimeoutSeconds(void) {
+    double v = SGDouble(SGKeyLyricsTier1Timeout, 2.5);
+    v = round(v * 2.0) / 2.0; // snap to 0.5s increments
+    if (v < 1.5) return 1.5;
+    if (v > 6.0) return 6.0;
+    return v;
+}
+
+BOOL SGLyricsFastInstrumentalEnabled(void) {
+    return SGFlag(SGKeyLyricsFastInstrumental, YES);
+}
+
+NSInteger SGLyricsGlobalTimingOffsetMs(void) {
+    NSInteger v = SGInt(SGKeyLyricsGlobalTimingOffsetMs, 0);
+    if (v < -5000) return -5000;
+    if (v > 5000) return 5000;
+    return v;
+}
+
+void SGLyricsSetGlobalTimingOffsetMs(NSInteger offsetMs) {
+    NSInteger clamped = MAX(-5000, MIN(5000, offsetMs));
+    SGSetInt(SGKeyLyricsGlobalTimingOffsetMs, clamped);
+    notifyLyricsTimingOffsetChanged();
+}
+
+NSInteger SGLyricsTrackTimingOffsetMs(NSString *trackID) {
+    if (!trackID.length) return 0;
+    return [SGSpicyLyricsCache.shared timingOffsetMsForTrackURI:trackID];
+}
+
+void SGLyricsSetTrackTimingOffsetMs(NSString *trackID, NSInteger offsetMs) {
+    if (!trackID.length) return;
+    NSInteger clamped = MAX(-5000, MIN(5000, offsetMs));
+    [SGSpicyLyricsCache.shared setTimingOffsetMs:clamped forTrackURI:trackID];
+    notifyLyricsTimingOffsetChanged();
+}
+
+NSInteger SGLyricsEffectiveTimingOffsetMs(NSString *trackID) {
+    NSInteger global = SGLyricsGlobalTimingOffsetMs();
+    NSInteger track = trackID.length ? SGLyricsTrackTimingOffsetMs(trackID) : 0;
+    return MAX(-10000, MIN(10000, global + track));
+}
+
+NSString *SGLyricsFormatTimingOffsetMs(NSInteger offsetMs) {
+    if (offsetMs == 0) return @"0 ms";
+    return offsetMs > 0
+        ? [NSString stringWithFormat:@"+%ld ms", (long)offsetMs]
+        : [NSString stringWithFormat:@"%ld ms", (long)offsetMs];
+}
+
+NSString *SGLyricsTimingOffsetMenuSummary(NSString *trackID) {
+    return SGLyricsFormatTimingOffsetMs(SGLyricsEffectiveTimingOffsetMs(trackID));
 }
 
 SGLyricsRendererMode SGLyricsPreferredRendererMode(void) {
@@ -396,4 +460,26 @@ SGModRow *SGLyricsClearMediaCacheRow(void) {
                         ^{ confirmClearMediaCache(); }),
         @"photo.on.rectangle"
     );
+}
+
+SGModRow *SGLyricsTier1TimeoutRow(void) {
+    SGModRow *row = SGSliderRow(@"Tier-1 Timeout",
+                                @"How long Prism waits for your top 4 sources before moving on",
+                                1.5, 6.0, 0.5,
+                                ^double { return SGLyricsTier1TimeoutSeconds(); },
+                                ^(double v) {
+                                    double snapped = round(v * 2.0) / 2.0;
+                                    SGSetDouble(SGKeyLyricsTier1Timeout, snapped);
+                                },
+                                ^NSString *(double v) {
+                                    return [NSString stringWithFormat:@"%.1fs", v];
+                                });
+    return SGWithSymbol(row, @"timer");
+}
+
+SGModRow *SGLyricsFastInstrumentalRow(void) {
+    SGModRow *row = SGSwitchRow(@"Fast Instrumental Detection",
+                                @"Skip secondary sources when top 4 miss and LRCLIB + Spotify confirm instrumental",
+                                SGKeyLyricsFastInstrumental);
+    return SGWithSymbol(row, @"pianokeys");
 }

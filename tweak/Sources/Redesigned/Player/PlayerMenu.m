@@ -4,7 +4,10 @@
 #import "Shared/AudioEffects/AudioEffectsPage.h"
 #import "Shared/Canvas/Canvas.h"
 #import "Shared/Haptics/Haptics.h"
+#import "Shared/Lyrics/Lyrics.h"
+#import "Shared/LyricsSources/LyricsSources.h"
 #import "Player.h"
+#import "PlayerLyricsTools.h"
 #import "PlayerQueue.h"
 #import "PlayerMenu.h"
 
@@ -304,6 +307,10 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
         BOOL musicHapticsOn = ![hapticsStatus isEqualToString:@"Off"];
         BOOL sleepOn = SGRSleepTimerActive();
         NSString *dspSummary = SGDSPSummary();
+        NSString *playingTrackID = SGKaraokePlayingTrack();
+        NSString *lyricsSourceStatus = SGLyricsCurrentSourceSummary(playingTrackID);
+        NSString *lyricsTimingStatus = SGLyricsTimingOffsetMenuSummary(playingTrackID);
+        BOOL timingAdjusted = (SGLyricsEffectiveTimingOffsetMs(playingTrackID) != 0);
 
         // Top inline icon row (Chroma / Apple Music compact quick actions).
         UIAction *quickLyrics = [UIAction actionWithTitle:@"Lyrics"
@@ -358,6 +365,24 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
         haptics.subtitle = hapticsStatus;
         haptics.state = musicHapticsOn ? UIMenuElementStateOn : UIMenuElementStateOff;
 
+        UIAction *lyricsSource = [UIAction actionWithTitle:@"Lyrics Source"
+                                                     image:[UIImage systemImageNamed:@"text.quote"]
+                                                identifier:nil
+                                                   handler:^(__unused UIAction *a) {
+            SGPlayFeedback(SGFeedbackSheet);
+            SGRPlayerPresentLyricsSourceSheet();
+        }];
+        lyricsSource.subtitle = lyricsSourceStatus;
+
+        UIAction *lyricsTiming = [UIAction actionWithTitle:@"Lyrics Timing"
+                                                     image:[UIImage systemImageNamed:@"timer"]
+                                                identifier:nil
+                                                   handler:^(__unused UIAction *a) {
+            SGRPlayerPresentLyricsTimingTray();
+        }];
+        lyricsTiming.subtitle = lyricsTimingStatus;
+        lyricsTiming.state = timingAdjusted ? UIMenuElementStateOn : UIMenuElementStateOff;
+
         UIAction *sleep = [UIAction actionWithTitle:@"Sleep Timer"
                                               image:[UIImage systemImageNamed:@"moon.fill"]
                                          identifier:nil
@@ -385,7 +410,7 @@ UIMenu *SGRPlayerBuildMoreMenu(UIView *anchorButton, UIView *nativeMoreButton) {
                                                children:@[native]];
 
         // Optional Pin / Download Animated Artwork action when current track has a Canvas.
-        NSMutableArray<UIMenuElement *> *menuItems = [NSMutableArray arrayWithArray:@[quickRow, audioRoute, dsp, haptics, sleep]];
+        NSMutableArray<UIMenuElement *> *menuItems = [NSMutableArray arrayWithArray:@[quickRow, lyricsSource, lyricsTiming, audioRoute, dsp, haptics, sleep]];
         SGCanvasManager *cm = [SGCanvasManager shared];
         if (SGCanvasEnabled() && cm.currentAsset) {
             BOOL pinned = [cm isCurrentAssetPinned];
@@ -425,6 +450,10 @@ void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
     BOOL musicHapticsOn = ![hapticsStatus isEqualToString:@"Off"];
     BOOL sleepOn = SGRSleepTimerActive();
     NSString *dspSummary = SGDSPSummary();
+    NSString *playingTrackID = SGKaraokePlayingTrack();
+    NSString *lyricsSourceStatus = SGLyricsCurrentSourceSummary(playingTrackID);
+    NSString *lyricsTimingStatus = SGLyricsTimingOffsetMenuSummary(playingTrackID);
+    BOOL timingAdjusted = (SGLyricsEffectiveTimingOffsetMs(playingTrackID) != 0);
 
     __weak UIView *weakAnchor = anchorButton;
     __weak UIView *weakNative = nativeMoreButton;
@@ -435,6 +464,12 @@ void SGRPlayerPresentGlassMenu(UIView *anchorButton, UIView *nativeMoreButton) {
                  lyricsOpen ? @"quote.bubble.fill" : @"quote.bubble",
                  YES, lyricsOpen, NO, ^{
             SGRPlayerToggleLyrics();
+        }),
+        makeItem(@"Lyrics Source", lyricsSourceStatus, @"text.quote", YES, NO, NO, ^{
+            SGRPlayerPresentLyricsSourceSheet();
+        }),
+        makeItem(@"Lyrics Timing", lyricsTimingStatus, @"timer", YES, timingAdjusted, NO, ^{
+            SGRPlayerPresentLyricsTimingTray();
         }),
         makeItem(@"Continue Playing", SGRPlayerQueueOpen() ? @"On" : nil, @"list.bullet", YES, SGRPlayerQueueOpen(), NO, ^{
             SGRPlayerToggleQueue();

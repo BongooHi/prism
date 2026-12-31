@@ -58,9 +58,12 @@ static void fetchFallbackXMLQRC(NSString *songID, NSString *trackURI, NSString *
     [qqHeaders() enumerateKeysAndObjectsUsingBlock:^(NSString *k, NSString *v, BOOL *stop) {
         [req setValue:v forHTTPHeaderField:k];
     }];
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        SGLyricsNoteReply(response, error);
-        NSString *xml = data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    __block NSURLSessionDataTask *task = nil;
+    task = [SGLyricsSharedURLSession() dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        SGLyricsUnregisterTaskForTrack(nil, task);
+        BOOL cancelled = (error && error.code == NSURLErrorCancelled);
+        if (!cancelled) SGLyricsNoteReply(response, error);
+        NSString *xml = (!cancelled && data.length) ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             NSString *content = extractXMLTagContent(xml, @"content");
             if (content.length) {
@@ -74,7 +77,9 @@ static void fetchFallbackXMLQRC(NSString *songID, NSString *trackURI, NSString *
             }
             done(nil);
         });
-    }] resume];
+    }];
+    SGLyricsRegisterTaskForTrack(nil, task);
+    [task resume];
 }
 
 static void tryQQSongs(NSArray<NSDictionary *> *songs, NSUInteger index, NSString *trackURI, void (^done)(SGLyricsResult *)) {

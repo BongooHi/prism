@@ -321,9 +321,9 @@ static void styleSyncBadge(UILabel *badgeLabel, NSString *badge, BOOL enabled) {
     [self.tableView registerClass:SGSourceProviderCell.class forCellReuseIdentifier:@"provCell"];
     self.tableView.editing = [self isCustomMode];
     self.tableView.allowsSelectionDuringEditing = YES;
-    _footer = SGNote(@"Sources are queried top to bottom until syllable or word timing is found. "
-                      "Turn all off in Custom mode to use native Spotify lyrics. "
-                      "Sources receive only track metadata, never your account.");
+    _footer = SGNote(@"Your top 4 enabled sources race simultaneously in priority order (#1 > #2 > #3 > #4), "
+                      "falling through to #5 onward only if none match. "
+                      "Turn all off in Custom mode to use native Spotify lyrics.");
     self.tableView.tableFooterView = _footer;
 }
 

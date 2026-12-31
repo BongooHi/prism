@@ -278,6 +278,100 @@ public final class SGSpicyLyricsParser: NSObject {
         }
     }
 
+    // MARK: - 0. Centralized CJK & English Instrumental Boilerplate Filter
+
+    private static let cjkBoilerplatePhrases: [String] = [
+        "此歌曲为没有填词的纯音乐",
+        "纯音乐，请欣赏",
+        "纯音乐，敬请欣赏",
+        "纯音乐,请欣赏",
+        "纯音乐,敬请欣赏",
+        "该歌曲为纯音乐",
+        "无歌词",
+        "暂无歌词",
+        "纯音乐请欣赏",
+        "纯音乐敬请欣赏",
+    ]
+
+    private static let exactBoilerplateLowercased: Set<String> = [
+        "instrumental",
+        "no lyrics available",
+        "no lyrics",
+        "纯音乐",
+    ]
+
+    private static let metadataHeaderPrefixes: [String] = [
+        "作词", "作曲", "编曲", "词:", "词：", "曲:", "曲：", "制作人", "混音", "录音", "演唱",
+        "lyrics by", "composed by", "arranged by", "produced by", "ti:", "ar:", "al:", "by:",
+    ]
+
+    private static func stripBoilerplateNoise(_ raw: String) -> String {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(
+            CharacterSet(charactersIn: "♪♫~～.。!！?？,，、:：;；-—–_()（）[]【】<>《》\"' ")
+        )
+        return raw.trimmingCharacters(in: trimSet)
+    }
+
+    @objc(isInstrumentalBoilerplateText:)
+    public static func isInstrumentalBoilerplateText(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let compact = trimmed.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\u{3000}", with: "")
+        for phrase in cjkBoilerplatePhrases {
+            if trimmed.contains(phrase) || compact.contains(phrase) {
+                return true
+            }
+        }
+        let cleaned = stripBoilerplateNoise(trimmed).lowercased()
+        if exactBoilerplateLowercased.contains(cleaned) {
+            return true
+        }
+        return false
+    }
+
+    private static func isCreditMetadataLine(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return true }
+        for prefix in metadataHeaderPrefixes {
+            if lower.hasPrefix(prefix) { return true }
+        }
+        return false
+    }
+
+    @objc(isBoilerplateDocument:)
+    public static func isBoilerplateDocument(_ doc: SGSpicyLyricDocument?) -> Bool {
+        guard let doc else { return false }
+        if doc.isInstrumental { return false }
+        if doc.lines.isEmpty { return true }
+        var sawBoilerplate = false
+        var realLyricLines = 0
+        for line in doc.lines {
+            let text = line.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty || text == "♪" || text == "♫" { continue }
+            if isInstrumentalBoilerplateText(text) {
+                sawBoilerplate = true
+                continue
+            }
+            if isCreditMetadataLine(text) { continue }
+            realLyricLines += 1
+        }
+        // Reject when the document contains boilerplate and no real vocal lines (or only credits + boilerplate).
+        if sawBoilerplate && realLyricLines == 0 {
+            return true
+        }
+        // Also reject single-line boilerplate even if wrapped with track title metadata.
+        if sawBoilerplate && doc.lines.count <= 3 && realLyricLines <= 1 {
+            return true
+        }
+        return false
+    }
+
+    private static func rejectBoilerplate(_ doc: SGSpicyLyricDocument?) -> SGSpicyLyricDocument? {
+        guard let doc else { return nil }
+        return isBoilerplateDocument(doc) ? nil : doc
+    }
+
     // MARK: - 1. TTML Parser (Apple Music, AMLL TTML DB, Unison, BiniLyrics, Custom TTML)
 
     @objc(parseTTML:trackURI:sourceId:sourceName:preferredTranslationLang:)
@@ -297,18 +391,34 @@ public final class SGSpicyLyricsParser: NSObject {
         parser.shouldProcessNamespaces = false
         _ = parser.parse()
 
-        return delegate.finalizeDocument(
+        return rejectBoilerplate(delegate.finalizeDocument(
             trackURI: SGSpicyLyricsCache.canonicalTrackURI(trackURI),
             sourceId: sourceId,
             sourceName: sourceName,
             preferredTranslationLang: preferredTranslationLang
-        )
+        ))
     }
 
     // MARK: - 2. JSON Parser (Spicy Lyrics, Paxsenix / Apple Music, Unison, Richsync, Spotify)
 
     @objc(parseJSON:trackURI:sourceId:sourceName:preferredTranslationLang:)
     public static func parseJSON(
+        _ data: Data,
+        trackURI: String,
+        sourceId: String,
+        sourceName: String,
+        preferredTranslationLang: String?
+    ) -> SGSpicyLyricDocument? {
+        return rejectBoilerplate(parseJSONUnfiltered(
+            data,
+            trackURI: trackURI,
+            sourceId: sourceId,
+            sourceName: sourceName,
+            preferredTranslationLang: preferredTranslationLang
+        ))
+    }
+
+    private static func parseJSONUnfiltered(
         _ data: Data,
         trackURI: String,
         sourceId: String,
@@ -569,14 +679,14 @@ public final class SGSpicyLyricsParser: NSObject {
 
         let lines = buildAlignedLines(from: drafts, declaredAgents: [])
         guard !lines.isEmpty else { return nil }
-        return SGSpicyLyricDocument(
+        return rejectBoilerplate(SGSpicyLyricDocument(
             trackURI: canonicalURI,
             sourceId: sourceId,
             sourceName: sourceName,
             syncType: hasAnyWordSync ? .syllable : .line,
             lines: lines,
             mapperCredit: mapperCredit
-        )
+        ))
     }
 
     // MARK: - 4. Plain Static Text Parser
@@ -609,13 +719,13 @@ public final class SGSpicyLyricsParser: NSObject {
             ))
         }
         guard !lines.isEmpty else { return nil }
-        return SGSpicyLyricDocument(
+        return rejectBoilerplate(SGSpicyLyricDocument(
             trackURI: canonicalURI,
             sourceId: sourceId,
             sourceName: sourceName,
             syncType: .none,
             lines: lines
-        )
+        ))
     }
 
     // MARK: - JSON Sub-Parsers

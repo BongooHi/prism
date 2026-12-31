@@ -211,9 +211,13 @@ SGSpicyLyricDocument *SGSpicyDocumentForTrack(NSString *trackID) {
 }
 
 void SGSpicyKeepDocument(NSString *trackID, SGSpicyLyricDocument *document) {
-    if (!trackID.length || !document) return;
+    if (!trackID.length) return;
     NSMutableDictionary *store = documentStore();
     @synchronized (store) {
+        if (!document) {
+            [store removeObjectForKey:trackID];
+            return;
+        }
         if (store.count >= kKeptDocuments && !store[trackID]) {
             NSString *playing = SGKaraokePlayingTrack();
             SGSpicyLyricDocument *keptPlaying = playing.length ? store[playing] : nil;

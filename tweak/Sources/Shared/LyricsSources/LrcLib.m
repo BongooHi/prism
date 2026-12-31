@@ -16,7 +16,45 @@ static NSString *const kSearch = @"https://lrclib.net/api/search";
 static const NSInteger kLengthSlack = 4;
 
 static NSDictionary<NSString *, NSString *> *headers(void) {
-    return @{@"User-Agent": @"Prism " @SG_VERSION @" (https://github.com/BongooHi/prism)"};
+    return @{@"User-Agent": @"Prism/" @SG_VERSION @" (https://github.com/BongooHi/prism)"};
+}
+
+// Shared rate-limit backoff for LRCLIB (honors HTTP 429 / 503 Retry-After across both provider
+// lookups and the lightweight /api/get instrumental signal probe).
+static CFAbsoluteTime sg_lrclibCooldownUntil = 0;
+
+static BOOL lrclibIsCoolingDown(void) {
+    @synchronized (@"sg_lrclibCooldown") {
+        return CFAbsoluteTimeGetCurrent() < sg_lrclibCooldownUntil;
+    }
+}
+
+static void lrclibNoteRateLimit(NSInteger statusCode, NSHTTPURLResponse *httpResponse) {
+    if (statusCode != 429 && statusCode != 503) return;
+    NSTimeInterval waitSec = 60.0;
+    NSString *retryAfter = [httpResponse valueForHTTPHeaderField:@"Retry-After"];
+    if (retryAfter.length) {
+        double parsed = retryAfter.doubleValue;
+        if (parsed > 0) {
+            waitSec = parsed;
+        } else {
+            NSDateFormatter *df = [NSDateFormatter new];
+            df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            df.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"GMT"];
+            df.dateFormat = @"EEE, dd MMM yyyy HH:mm:ss zzz";
+            NSDate *target = [df dateFromString:retryAfter];
+            if (target) {
+                NSTimeInterval delta = target.timeIntervalSinceNow;
+                if (delta > 0) waitSec = delta;
+            }
+        }
+    }
+    waitSec = MAX(5.0, MIN(600.0, waitSec));
+    @synchronized (@"sg_lrclibCooldown") {
+        CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + waitSec;
+        if (until > sg_lrclibCooldownUntil) sg_lrclibCooldownUntil = until;
+    }
+    SGLog(@"lrclib: HTTP %ld rate limit, cooling down for %.0fs", (long)statusCode, waitSec);
 }
 
 // [00:34.30] Look — the timestamp in minutes, seconds and hundredths, or thousandths where a line
@@ -99,7 +137,7 @@ static SGLyricsResult *resultFrom(NSDictionary *record, NSString *trackID) {
     result.starts = starts;
     result.texts = texts;
     result.karaokeLines = SGKaraokeStaticLines(texts);
-    return result;
+    return SGLyricsResultIsBoilerplatePlaceholder(result) ? nil : result;
 }
 
 // How good a recording is for the track: timed beats untimed, then the closest length. With no
@@ -131,9 +169,40 @@ static NSDictionary *bestOf(id found, NSInteger seconds) {
     return best;
 }
 
+void SGLrcLibProbeInstrumental(SGLyricsQuery *query, void (^done)(BOOL isExplicitInstrumental)) {
+    if (!done) return;
+    if (!query.title.length || !query.artist.length || query.seconds <= 0 || lrclibIsCoolingDown()) {
+        dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
+        return;
+    }
+    NSMutableDictionary<NSString *, NSString *> *exact = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"track_name": query.title,
+        @"artist_name": query.artist,
+        @"duration": @(query.seconds).stringValue,
+    }];
+    if (query.album.length) exact[@"album_name"] = query.album;
+
+    SGLyricsGetJSONWithResponseForTrack(query.trackID, SGLyricsURL(kGet, exact), headers(), YES,
+                                        ^(id record, NSInteger statusCode, NSHTTPURLResponse *httpResponse) {
+        if (statusCode == 429 || statusCode == 503) {
+            lrclibNoteRateLimit(statusCode, httpResponse);
+            done(NO);
+            return;
+        }
+        // NEVER treat HTTP 404 or missing record as instrumental; require explicit instrumental: true.
+        BOOL isInst = (statusCode == 200 && [record isKindOfClass:NSDictionary.class] && SGLyricsBool(record[@"instrumental"]));
+        if (isInst) {
+            SGLog(@"lrclib: instrumental signal confirmed for \"%@\" by \"%@\"", query.title, query.artist);
+        }
+        done(isInst);
+    });
+}
+
 SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
-    if (!query.title.length || !query.artist.length) {
-        SGLog(@"lrclib: nothing to search with for %@", query.trackID);
+    if (!query.title.length || !query.artist.length || lrclibIsCoolingDown()) {
+        if (!query.title.length || !query.artist.length) {
+            SGLog(@"lrclib: nothing to search with for %@", query.trackID);
+        }
         done(nil);
         return;
     }
@@ -144,7 +213,21 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
     if (query.album.length) search[@"album_name"] = query.album;
 
     void (^bySearch)(void) = ^{
-        SGLyricsGetJSON(SGLyricsURL(kSearch, search), headers(), ^(id found) {
+        if (lrclibIsCoolingDown()) {
+            done(nil);
+            return;
+        }
+        SGLyricsGetJSONWithResponseForTrack(query.trackID, SGLyricsURL(kSearch, search), headers(), YES,
+                                            ^(id found, NSInteger statusCode, NSHTTPURLResponse *httpResponse) {
+            if (statusCode == 429 || statusCode == 503) {
+                lrclibNoteRateLimit(statusCode, httpResponse);
+                done(nil);
+                return;
+            }
+            if (statusCode == NSURLErrorCancelled) {
+                done(nil);
+                return;
+            }
             NSDictionary *record = bestOf(found, query.seconds);
             SGLyricsResult *result = resultFrom(record, query.trackID);
             SGLog(@"lrclib: search for %@ by %@ gave %@", query.title, query.artist,
@@ -162,7 +245,18 @@ SGLyricsAsk SGLrcLibAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
     }
     NSMutableDictionary<NSString *, NSString *> *exact = [search mutableCopy];
     exact[@"duration"] = @(query.seconds).stringValue;
-    SGLyricsGetJSON(SGLyricsURL(kGet, exact), headers(), ^(id record) {
+    SGLyricsGetJSONWithResponseForTrack(query.trackID, SGLyricsURL(kGet, exact), headers(), YES,
+                                        ^(id record, NSInteger statusCode, NSHTTPURLResponse *httpResponse) {
+        if (statusCode == 429 || statusCode == 503) {
+            lrclibNoteRateLimit(statusCode, httpResponse);
+            // Strictly never fire a redundant /api/search call after 429/503.
+            done(nil);
+            return;
+        }
+        if (statusCode == NSURLErrorCancelled) {
+            done(nil);
+            return;
+        }
         SGLyricsResult *result = resultFrom(record, query.trackID);
         if (!result) {
             bySearch();

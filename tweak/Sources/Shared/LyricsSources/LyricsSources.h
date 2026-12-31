@@ -136,10 +136,16 @@ void SGLyricsSetAttribution(NSString *trackID, NSString *attribution);
 // Migrates legacy keys and upgrades pre-waterfall orders once at launch.
 void SGLyricsMigrateLegacyKeys(void);
 
+// Single shared URLSession for all lyrics providers (connection pooling & minimal cellular wakeups).
+NSURLSession *SGLyricsSharedURLSession(void);
+void SGLyricsRegisterTaskForTrack(NSString *trackID, NSURLSessionDataTask *task);
+void SGLyricsUnregisterTaskForTrack(NSString *trackID, NSURLSessionDataTask *task);
+
 // Shared HTTP helpers; each calls back on the main queue, with nil when it failed.
 NSURL *SGLyricsURL(NSString *base, NSDictionary<NSString *, NSString *> *query);
 void SGLyricsGetJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, void (^done)(id root));
 void SGLyricsGetJSONForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(id root, NSInteger statusCode));
+void SGLyricsGetJSONWithResponseForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^done)(id root, NSInteger statusCode, NSHTTPURLResponse *httpResponse));
 // Calls `doneOffMain` directly on the background parse queue with raw HTTP NSData (zero main-thread hops or JSON re-serialization).
 void SGLyricsGetDataForTrack(NSString *trackID, NSURL *url, NSDictionary<NSString *, NSString *> *headers, BOOL silentFailure, void (^doneOffMain)(NSData *body, NSInteger statusCode));
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text));
@@ -148,6 +154,7 @@ void SGLyricsPostJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers,
 void SGLyricsRunOffMain(dispatch_block_t block);
 void SGLyricsNoteReply(NSURLResponse *response, NSError *error);
 BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error);
+BOOL SGLyricsResultIsBoilerplatePlaceholder(SGLyricsResult *result);
 
 // NSNull-safe JSON extraction helpers (defend against -[NSNull doubleValue] / integerValue crashes).
 double SGLyricsDouble(id value);
@@ -161,11 +168,18 @@ extern NSString *const SGLyricsISRCDidLearnNotification;
 NSString *SGLyricsISRCForTrack(NSString *trackID);
 BOOL SGLyricsIsFetchingForTrack(NSString *trackID);
 BOOL SGLyricsDidExhaustForTrack(NSString *trackID);
+BOOL SGLyricsIsInstrumentalForTrack(NSString *trackID);
+NSString *SGLyricsProviderOverrideForTrack(NSString *trackID);
+NSString *SGLyricsCurrentSourceSummary(NSString *trackID);
+void SGLyricsForceSearchAllSourcesForTrack(NSString *trackID);
+void SGLyricsSwitchProviderForTrack(NSString *trackID, NSString *providerKey);
 void SGLyricsCancelFetchForTrack(NSString *trackID);
 void SGLyricsCancelAllFetchesExcept(NSString *keepTrackID);
 void SGLyricsNotifyStatusChange(void);
 NSString *SGLyricsCacheFormattedSize(void);
 void SGLyricsCacheClearAll(void);
+// Lightweight LRCLIB /api/get instrumental signal probe (never /api/search, honors Retry-After).
+void SGLrcLibProbeInstrumental(SGLyricsQuery *query, void (^done)(BOOL isExplicitInstrumental));
 // Invalidates in-memory kept non-syllable results when Sync Style Priority switches to
 // Syllable > Word > Line and re-walks the active track if a richer source may exist.
 void SGLyricsInvalidateNonSyllableTrackCache(void);

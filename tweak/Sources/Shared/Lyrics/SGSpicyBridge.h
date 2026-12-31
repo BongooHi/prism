@@ -88,6 +88,8 @@
                         sourceName:(NSString *)sourceName;
 + (SGSpicyLyricDocument *)parsePlain:(NSString *)plain trackURI:(NSString *)trackURI sourceId:(NSString *)sourceId
                           sourceName:(NSString *)sourceName;
++ (BOOL)isInstrumentalBoilerplateText:(NSString *)raw;
++ (BOOL)isBoilerplateDocument:(SGSpicyLyricDocument *)doc;
 @end
 
 @interface SGRegionalLyricsDecoder : NSObject
@@ -106,6 +108,22 @@
 - (void)save:(SGSpicyLyricDocument *)document cacheSourceId:(NSString *)cacheSourceId sourceTag:(NSString *)sourceTag;
 - (NSData *)readSlot:(NSInteger)slot forTrackURI:(NSString *)rawTrack;
 - (void)writeSlot:(NSInteger)slot data:(NSData *)data metadata:(NSDictionary *)metadata forTrackURI:(NSString *)rawTrack;
+- (BOOL)isCachedInstrumentalForTrackURI:(NSString *)rawTrack;
+- (void)saveInstrumentalForTrackURI:(NSString *)rawTrack;
+- (void)clearInstrumentalForTrackURI:(NSString *)rawTrack;
+- (NSString *)providerOverrideForTrackURI:(NSString *)rawTrack;
+- (void)setProviderOverride:(NSString *)providerKey forTrackURI:(NSString *)rawTrack;
+- (NSInteger)timingOffsetMsForTrackURI:(NSString *)rawTrack;
+- (void)setTimingOffsetMs:(NSInteger)offsetMs forTrackURI:(NSString *)rawTrack;
+- (void)inspectTier1CacheAsyncWithTrackURI:(NSString *)rawTrack
+                                 tier1Keys:(NSArray<NSString *> *)tier1Keys
+                               expectedTag:(NSString *)expectedTag
+                                  localTag:(NSString *)localTag
+                            bypassNegative:(BOOL)bypassNegative
+                                completion:(void (^)(NSString *overrideProvider,
+                                                     BOOL cachedInstrumental,
+                                                     NSInteger bestTier1Index,
+                                                     SGSpicyLyricDocument *bestTier1Doc))completion;
 - (unsigned long long)diskUsageBytes;
 - (NSString *)formattedDiskUsage;
 - (void)prepareForClear;

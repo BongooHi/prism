@@ -28,6 +28,15 @@ SGModRow *SGLyricsGeminiAPIKeyRow(void);
 SGModRow *SGLyricsTargetLanguageRow(void);
 SGModRow *SGLyricsClearCacheRow(void);
 SGModRow *SGLyricsClearMediaCacheRow(void);
+SGModRow *SGLyricsTier1TimeoutRow(void);
+SGModRow *SGLyricsFastInstrumentalRow(void);
+
+// Tier-1 Top-4 parallel race timeout (1.5s–6.0s, 0.5s step, default 2.5s) and two-signal
+// instrumental fast-path toggle (ON by default).
+#define SGKeyLyricsTier1Timeout @"spotifyglass.lyricsTier1Timeout"
+#define SGKeyLyricsFastInstrumental @"spotifyglass.lyricsFastInstrumental"
+// Global lyrics timing sync offset in ms (-5000..+5000, default 0). Negative shifts lyrics earlier.
+#define SGKeyLyricsGlobalTimingOffsetMs @"spotifyglass.lyricsGlobalTimingOffsetMs"
 
 // Sweeps a line timed only by the line word by word, on the estimate of when each word is sung, as if
 // the source had timed them. Off, such a line lights up whole as it starts. Off by default: the
@@ -98,6 +107,18 @@ typedef NS_ENUM(NSInteger, SGLyricsEffectStrength) {
 
 // Posted on the main queue whenever any Spicy Lyrics renderer or choreography preference changes.
 extern NSNotificationName const SGLyricsChoreographyDidChangeNotification;
+// Posted on the main queue whenever global or per-track lyrics timing offset changes.
+extern NSNotificationName const SGLyricsTimingOffsetDidChangeNotification;
+
+double SGLyricsTier1TimeoutSeconds(void);
+BOOL SGLyricsFastInstrumentalEnabled(void);
+NSInteger SGLyricsGlobalTimingOffsetMs(void);
+void SGLyricsSetGlobalTimingOffsetMs(NSInteger offsetMs);
+NSInteger SGLyricsTrackTimingOffsetMs(NSString *trackID);
+void SGLyricsSetTrackTimingOffsetMs(NSString *trackID, NSInteger offsetMs);
+NSInteger SGLyricsEffectiveTimingOffsetMs(NSString *trackID);
+NSString *SGLyricsFormatTimingOffsetMs(NSInteger offsetMs);
+NSString *SGLyricsTimingOffsetMenuSummary(NSString *trackID);
 
 SGLyricsRendererMode SGLyricsPreferredRendererMode(void);
 BOOL SGLyricsRendererIsSpicy(void);
@@ -191,6 +212,10 @@ SGKaraokeTiming SGKaraokeLinesTiming(NSArray<SGKaraokeLine *> *lines);
 
 NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID);   // nil until the lyrics came
 void SGKaraokeKeepLines(NSString *trackID, NSArray<SGKaraokeLine *> *lines);
+// Clears in-memory lines/request guards for one track so manual source switches or "Search All Sources" run cleanly.
+void SGKaraokeResetTrackForRefetch(NSString *trackID);
+// Fetches lyrics directly from Spotify spclient for one track (used by manual "Spotify" provider switch).
+void SGKaraokeForceSpotifyForTrack(NSString *trackID);
 // Asks spclient for a track's lyrics once, with the headers of Spotify's own requests, for when no
 // page of Spotify's has asked for them, e.g. with the app in the background.
 void SGKaraokeRequestLyrics(NSString *trackID);

@@ -33,6 +33,7 @@
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Canvas/Canvas.h"
 #import "Player.h"
+#import "PlayerLyricsTools.h"
 #import "PlayerQueue.h"
 
 static const CGFloat kThumbSide = 66;          // Apple Music lyrics header artwork proportions
@@ -738,6 +739,7 @@ static void replace(void) {
 
 // The bar morphs back out of a full size cover as the player closes, so the thumbnail is put away first.
 - (void)viewWillDisappear:(BOOL)animated {
+    SGRPlayerDismissLyricsTimingTray();
     if (isAnyOverlayOpen()) setOverlayMode(SGRPlayerOverlayNone, NO);
     %orig;
 }

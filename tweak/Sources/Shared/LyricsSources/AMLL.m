@@ -186,7 +186,7 @@ static void withAMLLIndex(void (^ready)(void)) {
         NSURL *url = [NSURL URLWithString:kAMLLIndexURL];
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:8];
         [req setValue:@"Prism " @SG_VERSION @" (https://github.com/BongooHi/prism)" forHTTPHeaderField:@"User-Agent"];
-        [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        [[SGLyricsSharedURLSession() dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
             NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
             SGLyricsNoteReply(resp, err);
             if (!err && status == 200 && data.length) {

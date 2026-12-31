@@ -1178,7 +1178,8 @@ typedef struct {
     if (_plain) return;   // a line with no time has nowhere to seek to
     for (SGRKaraokeLineView *view in _shown.allValues) {
         if (!CGRectContainsPoint(CGRectInset(view.frame, -_margin, -_lineGap / 2), point)) continue;
-        SGKaraokeSeek(view.line.start);
+        NSInteger offset = SGLyricsEffectiveTimingOffsetMs(SGKaraokePlayingTrack());
+        SGKaraokeSeek(MAX(0, view.line.start + offset));
         SGPlayFeedback(SGFeedbackSkip);
         [self followSong];
         return;
@@ -1699,7 +1700,8 @@ typedef struct {
 // reading, so the sweep follows neither the callback's jitter nor the small jumps of the core's
 // corrections. A seek or a new track is too far off to ease and is taken at once.
 - (double)clockMs {
-    NSInteger raw = SGKaraokePositionMs();
+    NSInteger rawPos = SGKaraokePositionMs();
+    NSInteger raw = rawPos >= 0 ? MAX(0, rawPos - SGLyricsEffectiveTimingOffsetMs(SGKaraokePlayingTrack())) : rawPos;
     CFTimeInterval shown = _link.targetTimestamp;
     BOOL running = raw != _reported;   // a paused player reports the same position every frame
     if (running) _stillSince = 0;

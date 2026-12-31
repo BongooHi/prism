@@ -11,7 +11,7 @@ static const NSTimeInterval kTimeout = 3;
 static const NSInteger kLengthSlack = 3;
 static const NSUInteger kTriedSongs = 3;
 
-static void get(NSString *path, NSDictionary<NSString *, NSString *> *query, void (^done)(NSDictionary *root)) {
+static void get(NSString *trackID, NSString *path, NSDictionary<NSString *, NSString *> *query, void (^done)(NSDictionary *root)) {
     NSURLComponents *url = [NSURLComponents componentsWithString:[@"https://music.163.com/api/" stringByAppendingString:path]];
     NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray array];
     [query enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
@@ -20,12 +20,17 @@ static void get(NSString *path, NSDictionary<NSString *, NSString *> *query, voi
     url.queryItems = items;
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:kTimeout];
     [request setValue:@"https://music.163.com" forHTTPHeaderField:@"Referer"];
-    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        SGLyricsNoteReply(response, error);
-        id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if (error || !root) SGLog(@"netease: %@ failed: status %ld, error %@", path, (long)[(NSHTTPURLResponse *)response statusCode], error);
+    __block NSURLSessionDataTask *task = nil;
+    task = [SGLyricsSharedURLSession() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        SGLyricsUnregisterTaskForTrack(trackID, task);
+        BOOL cancelled = (error && error.code == NSURLErrorCancelled);
+        if (!cancelled) SGLyricsNoteReply(response, error);
+        id root = (!cancelled && data) ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (!cancelled && (error || !root)) SGLog(@"netease: %@ failed: status %ld, error %@", path, (long)[(NSHTTPURLResponse *)response statusCode], error);
         dispatch_async(dispatch_get_main_queue(), ^{ done([root isKindOfClass:NSDictionary.class] ? root : nil); });
-    }] resume];
+    }];
+    SGLyricsRegisterTaskForTrack(trackID, task);
+    [task resume];
 }
 
 // [43060,3600](43060,120,0)To (43180,330,0)seize (43510,420,0)everything …
@@ -83,24 +88,31 @@ static NSArray<SGKaraokeLine *> *linesFromYrc(NSString *yrc) {
     return lines.count ? lines : nil;
 }
 
-static void tryLyrics(NSArray<NSNumber *> *songs, NSUInteger index, void (^done)(NSArray<SGKaraokeLine *> *)) {
+static void tryLyrics(NSString *trackID, NSArray<NSNumber *> *songs, NSUInteger index, void (^done)(NSArray<SGKaraokeLine *> *)) {
     if (index >= songs.count) {
         done(nil);
         return;
     }
     NSString *songID = SGLyricsString(songs[index]);
     if (!songID.length) {
-        tryLyrics(songs, index + 1, done);
+        tryLyrics(trackID, songs, index + 1, done);
         return;
     }
-    get(@"song/lyric/v1", @{@"id": songID, @"lv": @"1", @"yv": @"1", @"tv": @"-1"}, ^(NSDictionary *root) {
+    get(trackID, @"song/lyric/v1", @{@"id": songID, @"lv": @"1", @"yv": @"1", @"tv": @"-1"}, ^(NSDictionary *root) {
         id yrc = [root[@"yrc"] isKindOfClass:NSDictionary.class] ? root[@"yrc"][@"lyric"] : nil;
         NSArray<SGKaraokeLine *> *lines = [yrc isKindOfClass:NSString.class] ? linesFromYrc(yrc) : nil;
         if (lines) {
+            SGLyricsResult *probe = [SGLyricsResult new];
+            probe.karaokeLines = lines;
+            if (SGLyricsResultIsBoilerplatePlaceholder(probe)) {
+                SGLog(@"netease: rejected boilerplate instrumental placeholder for song %@", songs[index]);
+                tryLyrics(trackID, songs, index + 1, done);
+                return;
+            }
             SGLog(@"netease: song %@ has %lu word timed lines", songs[index], (unsigned long)lines.count);
             done(lines);
         } else {
-            tryLyrics(songs, index + 1, done);
+            tryLyrics(trackID, songs, index + 1, done);
         }
     });
 }
@@ -130,7 +142,7 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
         answer(nil);
         return;
     }
-    get(@"search/get", @{@"s": [NSString stringWithFormat:@"%@ %@", title, lead], @"type": @"1", @"limit": @"10"}, ^(NSDictionary *root) {
+    get(query.trackID, @"search/get", @{@"s": [NSString stringWithFormat:@"%@ %@", title, lead], @"type": @"1", @"limit": @"10"}, ^(NSDictionary *root) {
         id songs = [root[@"result"] isKindOfClass:NSDictionary.class] ? root[@"result"][@"songs"] : nil;
         NSMutableArray<NSDictionary *> *fitting = [NSMutableArray array];
         for (NSDictionary *song in [songs isKindOfClass:NSArray.class] ? songs : @[]) {
@@ -153,6 +165,6 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
             if (songIDVal && songIDVal != NSNull.null) [ids addObject:songIDVal];
         }
         if (!ids.count) SGLog(@"netease: no recording of %@ by %@ within %lds of %lds", title, lead, (long)kLengthSlack, (long)seconds);
-        tryLyrics(ids, 0, answer);
+        tryLyrics(query.trackID, ids, 0, answer);
     });
 };
