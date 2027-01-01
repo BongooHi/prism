@@ -700,29 +700,19 @@ static UIButton *nativeMoreMenuButton(UIView *host) {
         btn.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         btn.backgroundColor = UIColor.clearColor;
         btn.accessibilityLabel = @"More";
-        btn.showsMenuAsPrimaryAction = NO;
+        btn.showsMenuAsPrimaryAction = YES;
         objc_setAssociatedObject(host, &kMovedMoreKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (btn.superview != host) [host addSubview:btn];
     return btn;
 }
 
-static char kMoreFallbackTargetKey, kMoreGlassTargetKey;
+static char kMoreFallbackTargetKey, kMoreMenuNativeKey;
 @interface SGRMoreFallbackTarget : NSObject
 - (void)fireNativeMore;
 @end
 @implementation SGRMoreFallbackTarget
 - (void)fireNativeMore { fireNativeMoreDirectly(sg_nativeMoreButton); }
-@end
-
-@interface SGRMoreGlassMenuTarget : NSObject
-@property (nonatomic, weak) UIView *anchorButton;
-- (void)openGlassMenu;
-@end
-@implementation SGRMoreGlassMenuTarget
-- (void)openGlassMenu {
-    SGRPlayerPresentGlassMenu(self.anchorButton, sg_nativeMoreButton);
-}
 @end
 
 void SGRPlayerSetHeaderTransitioning(BOOL moving) {
@@ -740,24 +730,17 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
     BOOL showQueue = SGFlag(SGRKeyPlayerHeaderShowQueue, NO);
 
     UIButton *moreBtn = nativeMoreMenuButton(host);
-    BOOL useGlassMenu = SGFlag(SGRKeyPlayerGlassMenu, YES);
-    moreBtn.showsMenuAsPrimaryAction = NO;
-    moreBtn.menu = nil;
-    if (useGlassMenu) {
-        SGRMoreFallbackTarget *fb = objc_getAssociatedObject(moreBtn, &kMoreFallbackTargetKey);
-        if (fb) [moreBtn removeTarget:fb action:@selector(fireNativeMore) forControlEvents:UIControlEventTouchUpInside];
-        SGRMoreGlassMenuTarget *gt = objc_getAssociatedObject(moreBtn, &kMoreGlassTargetKey);
-        if (!gt) {
-            gt = [SGRMoreGlassMenuTarget new];
-            gt.anchorButton = moreBtn;
-            [moreBtn addTarget:gt action:@selector(openGlassMenu) forControlEvents:UIControlEventTouchUpInside];
-            objc_setAssociatedObject(moreBtn, &kMoreGlassTargetKey, gt, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        } else {
-            gt.anchorButton = moreBtn;
+    BOOL useNativeMenu = SGFlag(SGRKeyPlayerGlassMenu, YES);
+    if (useNativeMenu) {
+        moreBtn.showsMenuAsPrimaryAction = YES;
+        UIView *boundNative = objc_getAssociatedObject(moreBtn, &kMoreMenuNativeKey);
+        if (!moreBtn.menu || boundNative != sg_nativeMoreButton) {
+            moreBtn.menu = SGRPlayerBuildMoreMenu(moreBtn, sg_nativeMoreButton);
+            objc_setAssociatedObject(moreBtn, &kMoreMenuNativeKey, sg_nativeMoreButton, OBJC_ASSOCIATION_ASSIGN);
         }
     } else {
-        SGRMoreGlassMenuTarget *gt = objc_getAssociatedObject(moreBtn, &kMoreGlassTargetKey);
-        if (gt) [moreBtn removeTarget:gt action:@selector(openGlassMenu) forControlEvents:UIControlEventTouchUpInside];
+        moreBtn.showsMenuAsPrimaryAction = NO;
+        moreBtn.menu = nil;
         SGRMoreFallbackTarget *tgt = objc_getAssociatedObject(moreBtn, &kMoreFallbackTargetKey);
         if (!tgt) {
             tgt = [SGRMoreFallbackTarget new];
