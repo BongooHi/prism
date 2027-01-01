@@ -238,7 +238,7 @@ static void fireNativeMore(UIView *nativeBtn) {
             break;
         }
         case UIGestureRecognizerStateCancelled:
-        case UIGestureRecognizerStateFailed:
+        case UIGestureRecognizerStateFailed: {
             [UIView animateWithDuration:0.22
                                   delay:0
                  usingSpringWithDamping:0.86
@@ -249,6 +249,7 @@ static void fireNativeMore(UIView *nativeBtn) {
             } completion:nil];
             _swipeHaptic = nil;
             break;
+        }
         default:
             break;
     }
