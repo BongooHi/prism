@@ -32,6 +32,9 @@ void SGRRefreshTabBarBackdrop(void);
 // Exact pixel-aligned frame for the contracted Apple Music miniplayer pill between the left & right
 // 48pt Liquid Glass tab circles, converted into `targetView`'s coordinate space (CGRectNull if unavailable).
 CGRect SGRTabBarCompactCenterSlotIn(UIView *targetView);
+// Exact pixel-aligned frame of the expanded left Apple Music tab pill converted into `targetView`'s
+// coordinate space (CGRectNull if unavailable), so NowPlayingBar locks strictly to tabBarTop - fixedGap.
+CGRect SGRTabBarExpandedPillFrameIn(UIView *targetView);
 // Live outer horizontal inset of iOS 26's UITabBar platter (typically ~20pt) so the miniplayer pill
 // aligns flush with the left tab pill and right Library circle.
 CGFloat SGRTabBarExpandedHorizontalInset(void);

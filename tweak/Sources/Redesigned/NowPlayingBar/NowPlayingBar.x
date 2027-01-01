@@ -692,6 +692,13 @@ static CGRect appleBarTargetFrame(UIView *container, BOOL collapsed) {
     }
     CGFloat inset = SGRTabBarExpandedHorizontalInset();
     CGFloat pillH = 52.0;
+    // Anchor strictly to the live window-locked Tab Bar top minus a fixed 6pt gap so the
+    // Mini Player and Tab Bar move as one rigid unit and can never drift apart or hit the pill.
+    CGRect tabFrame = SGRTabBarExpandedPillFrameIn(container);
+    if (!CGRectIsNull(tabFrame) && tabFrame.size.height >= 40.0) {
+        CGFloat y = round(CGRectGetMinY(tabFrame) - pillH - 6.0);
+        return CGRectMake(inset, y, MAX(140.0, w - inset * 2.0), pillH);
+    }
     CGFloat y = MAX(0.0, round(container.bounds.size.height - pillH - 6.0));
     return CGRectMake(inset, y, MAX(140.0, w - inset * 2.0), pillH);
 }
@@ -1004,18 +1011,19 @@ UIView *SGRNowPlayingBarHitTest(UIView *fromView, CGPoint point, UIEvent *event)
     return [mini hitTest:pt withEvent:event];
 }
 
-// Ensure taps reach the contracted miniplayer pill even when it drops below container bounds.
+// Ensure taps & swipes reach the window-anchored Apple Music miniplayer pill in both
+// expanded and contracted states even if Spotify's container bounds shift slightly.
 %hook UIView
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     if (%orig) return YES;
-    if (sg_barCollapsed && self == sg_barContainerView && SGRNowPlayingBarHitTest(self, point, event) != nil) {
+    if (SGRUsesAppleMusicBars() && self == sg_barContainerView && SGRNowPlayingBarHitTest(self, point, event) != nil) {
         return YES;
     }
     return NO;
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (sg_barCollapsed && self == sg_barContainerView) {
+    if (SGRUsesAppleMusicBars() && self == sg_barContainerView) {
         UIView *hit = SGRNowPlayingBarHitTest(self, point, event);
         if (hit) return hit;
     }

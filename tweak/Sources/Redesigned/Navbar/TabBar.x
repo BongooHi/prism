@@ -320,7 +320,7 @@ static BOOL isLibraryTab(UIView *source) {
     return name.length && ([name containsString:@"collection"] || [name containsString:@"library"]);
 }
 
-static char kClearPlatterKey, kBottomBlurViewKey, kConnBannerPillKey;
+static char kClearPlatterKey, kBottomBlurViewKey, kConnBannerPillKey, kZeroHeightConstraintKey, kLimitedBarObserverKey;
 static const NSInteger kSGRTabBarProgressiveBlurTag = 0x50525442; // 'PRTB'
 static const NSInteger kSGRConnectionBannerPillTag = 0x53474342;  // 'SGCB'
 static const CGFloat kTabBarProgressiveBlurMaxRadius = 18.0;
@@ -509,22 +509,24 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
 
 - (void)updateIconForMessage:(NSString *)text {
     NSString *lower = text.lowercaseString ?: @"";
-    NSString *symbol = @"wifi.exclamationmark";
-    UIColor *tint = [UIColor colorWithRed:1.0 green:0.78 blue:0.35 alpha:0.96];
-    if ([lower containsString:@"private"]) {
+    NSString *symbol = @"exclamationmark.circle.fill";
+    UIColor *tint = [UIColor colorWithWhite:1.0 alpha:0.90];
+    // Classify strictly from the real live banner text: slow/weak/reconnecting states ALWAYS get
+    // amber wifi.exclamationmark, and only genuinely offline/no-internet states get wifi.slash.
+    if ([lower containsString:@"slow"] || [lower containsString:@"poor"] ||
+        [lower containsString:@"weak"] || [lower containsString:@"reconnect"] ||
+        [lower containsString:@"unstable"] || [lower containsString:@"limited"]) {
+        symbol = @"wifi.exclamationmark";
+        tint = [UIColor colorWithRed:1.0 green:0.78 blue:0.32 alpha:0.98];
+    } else if ([lower containsString:@"offline"] || [lower containsString:@"no internet"] ||
+               [lower containsString:@"no connection"] || [lower containsString:@"not connected"]) {
+        symbol = @"wifi.slash";
+        tint = [UIColor colorWithRed:1.0 green:0.56 blue:0.36 alpha:0.96];
+    } else if ([lower containsString:@"private"]) {
         symbol = @"eye.slash.fill";
         tint = [UIColor colorWithWhite:1.0 alpha:0.90];
     } else if ([lower containsString:@"data saver"]) {
         symbol = @"antenna.radiowaves.left.and.right";
-        tint = [UIColor colorWithWhite:1.0 alpha:0.90];
-    } else if ([lower containsString:@"offline"] || [lower containsString:@"no internet"] || [lower containsString:@"no connection"]) {
-        symbol = @"wifi.slash";
-        tint = [UIColor colorWithRed:1.0 green:0.62 blue:0.32 alpha:0.96];
-    } else if ([lower containsString:@"slow"] || [lower containsString:@"poor"] || [lower containsString:@"connect"]) {
-        symbol = @"wifi.exclamationmark";
-        tint = [UIColor colorWithRed:1.0 green:0.78 blue:0.35 alpha:0.96];
-    } else {
-        symbol = @"exclamationmark.circle.fill";
         tint = [UIColor colorWithWhite:1.0 alpha:0.90];
     }
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightSemibold];
@@ -613,7 +615,10 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
 static NSMutableArray *sg_activeMessageBarItems;
 static __weak UIView *sg_limitedIndicatorBar;
 static NSString *sg_liveConnectionBannerText;
-static BOOL sg_bannerFromBarLayoutActive;
+static BOOL sg_spotifyBannerHeightRequested;
+
+static void suppressLimitedIndicatorBar(UIView *bar);
+static void refreshActiveConnectionBanner(BOOL animated);
 
 static NSString *extractTextFromMessageBarItem(id item) {
     if (!item) return nil;
@@ -630,21 +635,125 @@ static NSString *extractTextFromMessageBarItem(id item) {
     return trimmed.length ? trimmed : nil;
 }
 
+// Extracts Spotify's exact live connectivity text directly from LimitedExperienceIndicatorBar's
+// subview hierarchy (prioritizing LimitedExperienceIndicatorBar.Label over HighlightedLabel and
+// checking UILabel.text, attributedText.string, UITextView.text, and accessibilityLabel).
 static NSString *extractTextFromIndicatorBarView(UIView *bar) {
     if (!bar) return nil;
-    __block NSString *found = nil;
+    __block NSString *primaryText = nil;
+    __block NSString *fallbackText = nil;
+    __block NSString *a11yFallback = nil;
     SGForEachView(bar, ^(UIView *v) {
-        if (found.length) return;
+        NSString *ident = v.accessibilityIdentifier ?: @"";
         if ([v isKindOfClass:UILabel.class]) {
             UILabel *lbl = (UILabel *)v;
-            if (lbl.hidden || lbl.alpha < 0.01) return;
             NSString *raw = lbl.text.length ? lbl.text : lbl.attributedText.string;
             NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (trimmed.length) found = trimmed;
+            if (trimmed.length) {
+                BOOL isPrimary = [ident isEqualToString:@"LimitedExperienceIndicatorBar.Label"];
+                if (isPrimary) {
+                    primaryText = trimmed;
+                } else if (!fallbackText.length && !lbl.hidden) {
+                    fallbackText = trimmed;
+                } else if (!fallbackText.length) {
+                    fallbackText = trimmed;
+                }
+            }
+        } else if ([v isKindOfClass:UITextView.class]) {
+            UITextView *tv = (UITextView *)v;
+            NSString *raw = tv.text.length ? tv.text : tv.attributedText.string;
+            NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (trimmed.length && !fallbackText.length) fallbackText = trimmed;
+        }
+        if (!a11yFallback.length && v.accessibilityLabel.length) {
+            NSString *trimmed = [v.accessibilityLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (trimmed.length) a11yFallback = trimmed;
         }
     });
-    return found;
+    return primaryText ?: fallbackText ?: a11yFallback;
 }
+
+// KVO observer attached strictly to Spotify's single LimitedExperienceIndicatorBar instance.
+// Holds strong references to its observed NSLayoutConstraints & UILabels so dealloc can cleanly
+// unregister KVO with zero crash risk and zero global hook overhead.
+@interface SGRLimitedBarObserver : NSObject
+@property (nonatomic, weak) UIView *bar;
+- (void)observeConstraint:(NSLayoutConstraint *)constraint;
+- (void)observeLabel:(UILabel *)label;
+- (BOOL)hasObservedConstraints;
+- (BOOL)hasAnyRequestedHeight;
+@end
+
+@implementation SGRLimitedBarObserver {
+    NSMutableArray<NSLayoutConstraint *> *_constraints;
+    NSMutableArray<UILabel *> *_labels;
+    BOOL _inCallback;
+}
+
+- (instancetype)initWithBar:(UIView *)bar {
+    if (!(self = [super init])) return nil;
+    _bar = bar;
+    _constraints = [NSMutableArray array];
+    _labels = [NSMutableArray array];
+    return self;
+}
+
+- (void)observeConstraint:(NSLayoutConstraint *)constraint {
+    if (!constraint || [_constraints containsObject:constraint]) return;
+    [_constraints addObject:constraint];
+    [constraint addObserver:self forKeyPath:@"constant" options:NSKeyValueObservingOptionNew context:NULL];
+    [constraint addObserver:self forKeyPath:@"active" options:NSKeyValueObservingOptionNew context:NULL];
+}
+
+- (void)observeLabel:(UILabel *)label {
+    if (!label || [_labels containsObject:label]) return;
+    [_labels addObject:label];
+    [label addObserver:self forKeyPath:@"text" options:NSKeyValueObservingOptionNew context:NULL];
+    [label addObserver:self forKeyPath:@"attributedText" options:NSKeyValueObservingOptionNew context:NULL];
+}
+
+- (BOOL)hasObservedConstraints {
+    return _constraints.count > 0;
+}
+
+- (BOOL)hasAnyRequestedHeight {
+    for (NSLayoutConstraint *c in _constraints) {
+        if (c.constant > 0.5) return YES;
+    }
+    return NO;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
+    (void)change;
+    (void)context;
+    if (_inCallback) return;
+    _inCallback = YES;
+    UIView *bar = _bar;
+    if ([object isKindOfClass:NSLayoutConstraint.class]) {
+        NSLayoutConstraint *c = (NSLayoutConstraint *)object;
+        if ([keyPath isEqualToString:@"active"] && c.active) {
+            c.active = NO;
+        }
+        sg_spotifyBannerHeightRequested = [self hasAnyRequestedHeight];
+    }
+    if (bar) {
+        suppressLimitedIndicatorBar(bar);
+    }
+    _inCallback = NO;
+}
+
+- (void)dealloc {
+    for (NSLayoutConstraint *c in _constraints) {
+        @try { [c removeObserver:self forKeyPath:@"constant"]; } @catch (__unused NSException *e) {}
+        @try { [c removeObserver:self forKeyPath:@"active"]; } @catch (__unused NSException *e) {}
+    }
+    for (UILabel *l in _labels) {
+        @try { [l removeObserver:self forKeyPath:@"text"]; } @catch (__unused NSException *e) {}
+        @try { [l removeObserver:self forKeyPath:@"attributedText"]; } @catch (__unused NSException *e) {}
+    }
+}
+
+@end
 
 static void syncConnectionBannerPill(UIViewController *container, BOOL collapsed, CGFloat topOfBars, BOOL barVisible, BOOL animated) {
     (void)collapsed;
@@ -784,27 +893,33 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
     }
 
     SGRAppleTabBar *apple = sg_liveAppleBar;
-    CGFloat safeBottom = effectiveWindowSafeBottom(root.window);
+    UIWindow *win = root.window;
+    CGFloat safeBottom = effectiveWindowSafeBottom(win);
+    CGFloat localWinBottom = win ? [root convertPoint:CGPointMake(0.0, win.bounds.size.height) fromView:win].y : rootH;
+    CGFloat blurBottom = MAX(rootH, localWinBottom);
+    if (blurBottom > rootH + 0.5 && root.clipsToBounds) root.clipsToBounds = NO;
+
+    // Anchor topOfBars strictly from the live rendered frames of the window-locked Tab Bar and
+    // rigidly pinned Mini Player so the blur & connectivity pill never drift or overlap.
+    CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
+    BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
     CGFloat topOfBars;
     if (collapsed) {
         CGFloat compactY = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
-                                 : (rootH - safeBottom - kAppleCompactH - 9.0);
-        topOfBars = compactY;
+                                 : (blurBottom - safeBottom - kAppleCompactH - 9.0);
+        topOfBars = hasMini ? MIN(compactY, miniCard.origin.y) : compactY;
     } else {
         CGFloat expandedTabY = apple
             ? [root convertPoint:CGPointMake(0, [apple expandedLeftPillRect].origin.y) fromView:apple].y
-            : (rootH - safeBottom - kAppleFallbackSide - 2.0);
-        CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
-        BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
-        // When stacked, Mini Player sits 6pt above the tab bar (~58pt above expandedTabY).
+            : (blurBottom - safeBottom - kAppleFallbackSide - 2.0);
         topOfBars = hasMini ? MIN(expandedTabY - 58.0, miniCard.origin.y) : expandedTabY;
     }
 
     // Generous feather runway above the floating pills (+40-44pt higher than before) so the
-    // pow(u, 2.2) ease-in curve begins gently with near-zero blur and eliminates any visible shelf.
+    // pow(u, 2.2) ease-in curve begins gently with near-zero blur and extends 100% to window bottom.
     CGFloat leadIn = collapsed ? 68.0 : 78.0;
     CGFloat blurTop = MAX(0.0, round(topOfBars - leadIn));
-    CGFloat blurH = MAX(0.0, rootH - blurTop);
+    CGFloat blurH = MAX(0.0, blurBottom - blurTop);
     CGRect targetFrame = CGRectMake(0.0, blurTop, root.bounds.size.width, blurH);
     if (!CGRectEqualToRect(blur.frame, targetFrame)) {
         blur.frame = targetFrame;
@@ -826,81 +941,135 @@ static void refreshActiveConnectionBanner(BOOL animated) {
     UIView *root = container.view;
     BOOL barVisible = bar != nil && bar.window != nil && !bar.hidden && bar.alpha > 0.05 && [bar isDescendantOfView:root];
     CGFloat rootH = root.bounds.size.height;
-    CGFloat safeBottom = effectiveWindowSafeBottom(root.window);
+    UIWindow *win = root.window;
+    CGFloat safeBottom = effectiveWindowSafeBottom(win);
+    CGFloat localWinBottom = win ? [root convertPoint:CGPointMake(0.0, win.bounds.size.height) fromView:win].y : rootH;
+    CGFloat blurBottom = MAX(rootH, localWinBottom);
     CGRect stockFrame = [root convertRect:bar.bounds fromView:bar];
-    if (CGRectGetMinY(stockFrame) >= rootH - 4.0) barVisible = NO;
+    if (CGRectGetMinY(stockFrame) >= blurBottom - 4.0) barVisible = NO;
+    CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
+    BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
     CGFloat topOfBars;
     if (!SGRUsesAppleMusicBars()) {
-        CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
-        BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
         topOfBars = hasMini ? MIN(CGRectGetMinY(stockFrame), miniCard.origin.y) : CGRectGetMinY(stockFrame);
     } else if (collapsed) {
-        topOfBars = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
-                          : (rootH - safeBottom - kAppleCompactH - 9.0);
+        CGFloat compactY = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
+                                 : (blurBottom - safeBottom - kAppleCompactH - 9.0);
+        topOfBars = hasMini ? MIN(compactY, miniCard.origin.y) : compactY;
     } else {
         CGFloat expandedTabY = apple
             ? [root convertPoint:CGPointMake(0, [apple expandedLeftPillRect].origin.y) fromView:apple].y
-            : (rootH - safeBottom - kAppleFallbackSide - 2.0);
-        CGRect miniCard = SGRNowPlayingCardFrameIn(root, NULL);
-        BOOL hasMini = !CGRectIsNull(miniCard) && miniCard.size.height >= 30.0 && miniCard.size.width >= 100.0;
+            : (blurBottom - safeBottom - kAppleFallbackSide - 2.0);
         topOfBars = hasMini ? MIN(expandedTabY - 58.0, miniCard.origin.y) : expandedTabY;
     }
     syncConnectionBannerPill(container, collapsed, topOfBars, barVisible, YES);
+}
+
+static void reconcileLiveConnectionBannerState(UIView *bar, BOOL animated) {
+    NSString *liveBarText = extractTextFromIndicatorBarView(bar);
+    SGRLimitedBarObserver *obs = bar ? objc_getAssociatedObject(bar, &kLimitedBarObserverKey) : nil;
+    BOOL hasConstraintTruth = obs && [obs hasObservedConstraints];
+    if (hasConstraintTruth) {
+        sg_spotifyBannerHeightRequested = [obs hasAnyRequestedHeight];
+        if (!sg_spotifyBannerHeightRequested) {
+            [sg_activeMessageBarItems removeAllObjects];
+        }
+    }
+    BOOL bannerActive = hasConstraintTruth
+        ? sg_spotifyBannerHeightRequested
+        : (sg_spotifyBannerHeightRequested || (sg_activeMessageBarItems.count > 0));
+    NSString *resolvedText = nil;
+    if (bannerActive) {
+        // ALWAYS prefer the exact live string currently rendered inside LimitedExperienceIndicatorBar's
+        // label hierarchy over sg_activeMessageBarItems so multi-item priority transitions (e.g.
+        // "Slow connection" vs a stale/lower-priority "You're offline" item) never mislabel state.
+        if (liveBarText.length > 0) {
+            resolvedText = liveBarText;
+        } else if (sg_activeMessageBarItems.count > 0) {
+            resolvedText = extractTextFromMessageBarItem(sg_activeMessageBarItems.lastObject);
+        }
+    }
+    BOOL changed = (resolvedText != sg_liveConnectionBannerText) &&
+                   ![resolvedText isEqualToString:sg_liveConnectionBannerText];
+    if (changed) {
+        sg_liveConnectionBannerText = [resolvedText copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            refreshActiveConnectionBanner(animated);
+        });
+    }
 }
 
 static void suppressLimitedIndicatorBar(UIView *bar) {
     if (!bar) return;
     sg_limitedIndicatorBar = bar;
 
-    BOOL spotifyRequestedHeight = NO;
-    for (NSLayoutConstraint *c in bar.constraints) {
+    SGRLimitedBarObserver *obs = objc_getAssociatedObject(bar, &kLimitedBarObserverKey);
+    if (!obs) {
+        obs = [[SGRLimitedBarObserver alloc] initWithBar:bar];
+        objc_setAssociatedObject(bar, &kLimitedBarObserverKey, obs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    // 1. Install our own permanent UILayoutPriorityRequired (1000) height == 0 constraint so
+    // LimitedExperienceIndicatorBar reserves strictly 0.0pt at the bottom of RootViewController
+    // and never shrinks MainUIContainer or exposes a black strip under the progressive blur.
+    NSLayoutConstraint *zeroHeight = objc_getAssociatedObject(bar, &kZeroHeightConstraintKey);
+    if (!zeroHeight) {
+        zeroHeight = [bar.heightAnchor constraintEqualToConstant:0.0];
+        zeroHeight.priority = UILayoutPriorityRequired;
+        objc_setAssociatedObject(bar, &kZeroHeightConstraintKey, zeroHeight, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (zeroHeight.constant != 0.0) zeroHeight.constant = 0.0;
+    if (!zeroHeight.active) zeroHeight.active = YES;
+
+    // 2. Deactivate Spotify's own barHeightConstraint (while observing its live .constant via KVO
+    // so we know the exact moment Spotify raises or lowers it without letting it take layout space)
+    // and lower internal vertical constraint priorities so height == 0 solves with zero conflicts.
+    for (NSLayoutConstraint *c in [bar.constraints copy]) {
+        if (c == zeroHeight) continue;
         if (c.firstItem == bar && c.firstAttribute == NSLayoutAttributeHeight && c.secondItem == nil) {
-            if (c.constant > 0.5) spotifyRequestedHeight = YES;
-            if (c.constant != 0.0) c.constant = 0.0;
+            [obs observeConstraint:c];
+            if (c.active) c.active = NO;
+        } else if (c.priority >= UILayoutPriorityRequired &&
+                   (c.firstAttribute == NSLayoutAttributeTop || c.firstAttribute == NSLayoutAttributeBottom ||
+                    c.firstAttribute == NSLayoutAttributeHeight || c.secondAttribute == NSLayoutAttributeTop ||
+                    c.secondAttribute == NSLayoutAttributeBottom || c.secondAttribute == NSLayoutAttributeHeight)) {
+            c.priority = UILayoutPriorityDefaultHigh;
         }
     }
-    for (NSLayoutConstraint *c in bar.superview.constraints) {
+    for (NSLayoutConstraint *c in [bar.superview.constraints copy]) {
+        if (c == zeroHeight) continue;
         if (c.firstItem == bar && c.firstAttribute == NSLayoutAttributeHeight && c.secondItem == nil) {
-            if (c.constant > 0.5) spotifyRequestedHeight = YES;
-            if (c.constant != 0.0) c.constant = 0.0;
+            [obs observeConstraint:c];
+            if (c.active) c.active = NO;
         }
     }
 
-    NSString *barText = extractTextFromIndicatorBarView(bar);
-    BOOL changed = NO;
-    if (spotifyRequestedHeight && barText.length > 0) {
-        sg_bannerFromBarLayoutActive = YES;
-        if (![sg_liveConnectionBannerText isEqualToString:barText]) {
-            sg_liveConnectionBannerText = [barText copy];
-            changed = YES;
+    // 3. Observe every UILabel inside LimitedExperienceIndicatorBar so live text switches
+    // ("Slow connection" <-> "No internet connection" <-> "You're offline") propagate immediately.
+    SGForEachView(bar, ^(UIView *v) {
+        if ([v isKindOfClass:UILabel.class]) {
+            [obs observeLabel:(UILabel *)v];
         }
-    } else if (sg_activeMessageBarItems.count > 0) {
-        NSString *itemText = extractTextFromMessageBarItem(sg_activeMessageBarItems.lastObject) ?: barText;
-        if (itemText.length && ![sg_liveConnectionBannerText isEqualToString:itemText]) {
-            sg_liveConnectionBannerText = [itemText copy];
-            changed = YES;
-        }
-    } else if (!barText.length && sg_bannerFromBarLayoutActive) {
-        sg_bannerFromBarLayoutActive = NO;
-        if (sg_liveConnectionBannerText != nil) {
-            sg_liveConnectionBannerText = nil;
-            changed = YES;
-        }
+    });
+
+    if ([obs hasAnyRequestedHeight]) {
+        sg_spotifyBannerHeightRequested = YES;
     }
 
-    if (!bar.hidden) bar.hidden = YES;
+    // 4. Keep bar.hidden = NO with alpha = 0, clipsToBounds = YES, height = 0 so UIKit never skips
+    // layout/KVO updates while rendering literally 0x0 invisible pixels and zero black bar.
+    if (bar.hidden) bar.hidden = NO;
     if (bar.alpha != 0.0) bar.alpha = 0.0;
+    if (!bar.clipsToBounds) bar.clipsToBounds = YES;
     if (bar.userInteractionEnabled) bar.userInteractionEnabled = NO;
     bar.backgroundColor = UIColor.clearColor;
-    if (bar.superview && bar.bounds.size.height > 0.5) {
+
+    if (bar.bounds.size.height > 0.5 && bar.superview) {
         [bar.superview setNeedsLayout];
+        [bar.superview layoutIfNeeded];
     }
 
-    if (changed) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            refreshActiveConnectionBanner(YES);
-        });
-    }
+    reconcileLiveConnectionBannerState(bar, YES);
 }
 
 // Upgrades SGRSystemTabBar's internal iOS 26 glass platter (Spotify bar style) to unified UIGlassEffectStyleRegular.
@@ -1109,20 +1278,17 @@ static void applyClearIconShadow(UIView *view) {
     CGFloat h = self.bounds.size.height;
     CGFloat expSide = kAppleFallbackSide;
     CGFloat expMargin = kAppleFallbackMargin;
-    // Always resolve bottom inset from live UIWindow.safeAreaInsets.bottom (never SGRTabBarHost's
-    // subtracted inset or a transient 0 during sheet transitions), adjusting only if a banner
-    // genuinely lifts the stock bar above the window bottom.
+    // Anchor deterministically to the live UIWindow's physical bottom minus real hardware safeAreaInsets.bottom
+    // (never deriving Y from Spotify's mutable stock UITabBar / banner-shifted container bounds).
     UIWindow *win = self.window ?: self.superview.window ?: sg_stockBar.window;
     CGFloat winSafeBottom = effectiveWindowSafeBottom(win);
-    CGFloat safeBottom = winSafeBottom;
-    if (win && self.superview && h > 1.0) {
-        CGRect selfInWin = [win convertRect:self.bounds fromView:self];
-        CGFloat distToBottom = MAX(0.0, win.bounds.size.height - CGRectGetMaxY(selfInWin));
-        if (distToBottom > 1.0 && distToBottom < win.bounds.size.height * 0.35) {
-            safeBottom = MAX(0.0, winSafeBottom - distToBottom);
-        }
+    CGFloat expY;
+    if (win && self.window == win) {
+        CGFloat localWinBottom = [self convertPoint:CGPointMake(0.0, win.bounds.size.height) fromView:win].y;
+        expY = round(localWinBottom - winSafeBottom - expSide - 2.0);
+    } else {
+        expY = MAX(0.0, round(h - winSafeBottom - expSide - 2.0));
     }
-    CGFloat expY = MAX(0.0, round(h - safeBottom - expSide - 2.0));
     NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
     CGFloat maxLeftW = MAX(expSide, w - expMargin * 2.0 - (_rightSourceIndex != NSNotFound ? (expSide + 14.0) : 0.0));
     CGFloat pillW;
@@ -1150,6 +1316,13 @@ static void applyClearIconShadow(UIView *view) {
     CGFloat leftEdge = kAppleCompactMargin + kAppleCompactH + kAppleCompactGap;
     CGFloat slotW = MAX(120.0, w - leftEdge * 2.0);
     return CGRectMake(leftEdge, [self compactY], slotW, kAppleCompactH);
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if ([super pointInside:point withEvent:event]) return YES;
+    if (_leftCircle.userInteractionEnabled && !_leftCircle.hidden && CGRectContainsPoint(_leftCircle.frame, point)) return YES;
+    if (_rightCircle.userInteractionEnabled && !_rightCircle.hidden && CGRectContainsPoint(_rightCircle.frame, point)) return YES;
+    return NO;
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -1590,6 +1763,12 @@ CGRect SGRTabBarCompactCenterSlotIn(UIView *targetView) {
     return [targetView convertRect:[apple compactCenterSlot] fromView:apple];
 }
 
+CGRect SGRTabBarExpandedPillFrameIn(UIView *targetView) {
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (!apple || !apple.window || !targetView || apple.bounds.size.width < 120) return CGRectNull;
+    return [targetView convertRect:[apple expandedLeftPillRect] fromView:apple];
+}
+
 CGFloat SGRTabBarExpandedHorizontalInset(void) {
     SGRAppleTabBar *apple = sg_liveAppleBar;
     if (!apple || apple.bounds.size.width < 120) return kAppleFallbackMargin;
@@ -1636,11 +1815,22 @@ void SGRRefreshTabBarBackdrop(void) {
         SGRNowPlayingBarFinishCoordinatedState(apple.scrollCollapsed);
     }
 }
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if ([super pointInside:point withEvent:event]) return YES;
+    SGRAppleTabBar *apple = sg_liveAppleBar;
+    if (apple && !apple.hidden && apple.superview == self) {
+        CGPoint p = [apple convertPoint:point fromView:self];
+        if ([apple pointInside:p withEvent:event]) return YES;
+    }
+    return NO;
+}
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     SGRAppleTabBar *apple = sg_liveAppleBar;
-    if (apple && !apple.hidden && apple.superview == self && apple.scrollCollapsed) {
+    if (apple && !apple.hidden && apple.superview == self) {
         CGPoint p = [apple convertPoint:point fromView:self];
-        return [apple hitTest:p withEvent:event];
+        UIView *hit = [apple hitTest:p withEvent:event];
+        if (hit) return hit;
+        if (apple.scrollCollapsed) return nil;
     }
     UIView *hit = [super hitTest:point withEvent:event];
     return hit == self ? nil : hit;
@@ -1719,10 +1909,13 @@ static void makeRoom(UIViewController *container) {
     if (container.view.window.safeAreaInsets.bottom <= 0.5 && sg_lastStableWindowSafeBottom >= 20.0) return;
     UIEdgeInsets extra = container.additionalSafeAreaInsets;
     CGFloat inset = container.view.safeAreaInsets.bottom - extra.bottom;
+    // Never let a suppressed banner or transient safe-area drop cause makeRoom to inject bogus
+    // extra bottom inset that pushes Spotify's NowPlayingBarContainer upward.
+    CGFloat effectiveInset = MAX(inset, effectiveWindowSafeBottom(container.view.window));
     CGFloat height = glassHeight(bar, stockBar);
     // Spotify's regular width bar is a fixed 76 pt that ignores the inset.
     BOOL compact = container.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
-    CGFloat room = compact ? MAX(0, ceil(height - kStockRow - inset)) : 0;
+    CGFloat room = compact ? MAX(0, ceil(height - kStockRow - effectiveInset)) : 0;
     if (fabs(extra.bottom - room) < 0.5) return;
     sg_room = extra.bottom = room;
     container.additionalSafeAreaInsets = extra;
@@ -1841,11 +2034,16 @@ static void syncBar(UIView *stockBar) {
 
     if (host.superview != stockBar) [stockBar addSubview:host];
     else if (stockBar.subviews.lastObject != host) [stockBar bringSubviewToFront:host];
+    stockBar.clipsToBounds = NO;
+    host.clipsToBounds = NO;
     logBarOnce(bar);
     UIViewController *container = containerOf(stockBar);
     suppressTabBarContainerCurtains(container);
-    if (container) syncBottomProgressiveBlur(container, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
     makeRoom(container);
+    if (appleStyle && apple && !apple.hidden && ![apple isMorphAnimating]) {
+        SGRNowPlayingBarFinishCoordinatedState(apple.scrollCollapsed);
+    }
+    if (container) syncBottomProgressiveBlur(container, sg_liveAppleBar ? sg_liveAppleBar.scrollCollapsed : NO);
 }
 
 #pragma mark - hooks
@@ -1875,9 +2073,10 @@ static BOOL sg_inTabBarLayout;
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     if (%orig) return YES;
     SGRAppleTabBar *apple = sg_liveAppleBar;
-    if (SGRUsesAppleMusicBars() && apple && !apple.hidden && apple.scrollCollapsed && [apple isDescendantOfView:(UIView *)self]) {
+    if (SGRUsesAppleMusicBars() && apple && !apple.hidden && [apple isDescendantOfView:(UIView *)self]) {
         CGPoint p = [apple convertPoint:point fromView:(UIView *)self];
-        if (SGRNowPlayingBarHitTest(apple, p, event) != nil) return YES;
+        if ([apple pointInside:p withEvent:event]) return YES;
+        if (apple.scrollCollapsed && SGRNowPlayingBarHitTest(apple, p, event) != nil) return YES;
     }
     return NO;
 }
@@ -2028,23 +2227,11 @@ static void itemDidLayOut(UIView *item) {
     suppressTabBarCurtainView((UIView *)self);
 }
 - (void)setHidden:(BOOL)hidden {
-    if (hidden && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
-        sg_bannerFromBarLayoutActive = NO;
-        if (sg_liveConnectionBannerText != nil) {
-            sg_liveConnectionBannerText = nil;
-            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
-        }
-    }
+    (void)hidden;
     %orig(YES);
 }
 - (void)setAlpha:(CGFloat)alpha {
-    if (alpha < 0.01 && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
-        sg_bannerFromBarLayoutActive = NO;
-        if (sg_liveConnectionBannerText != nil) {
-            sg_liveConnectionBannerText = nil;
-            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
-        }
-    }
+    (void)alpha;
     %orig(0.0);
 }
 %end
@@ -2060,9 +2247,11 @@ static void itemDidLayOut(UIView *item) {
 %end
 %end
 
-// Suppress Spotify's bottom black LimitedExperienceIndicatorBar ("Slow connection", "Offline", etc.)
-// so it reserves 0pt height and never leaves a black bar below the progressive blur, while mirroring
-// its live message into Prism's floating Liquid Glass pill above the bottom controls.
+// Collapse Spotify's bottom black LimitedExperienceIndicatorBar ("Slow connection", "Offline", etc.)
+// to strictly 0.0pt Auto Layout height (deactivating barHeightConstraint and pinning height == 0 at
+// UILayoutPriorityRequired) so RootViewController never shrinks MainUIContainer or leaves a black
+// bottom strip, while observing its live UILabels & constraint via KVO to mirror the exact real text
+// into Prism's floating Liquid Glass pill above the controls.
 %group SGRLimitedIndicatorBarHook
 %hook _TtC44LimitedExperienceIndicator_MessageBarRuntime29LimitedExperienceIndicatorBar
 - (void)didMoveToWindow {
@@ -2081,24 +2270,20 @@ static void itemDidLayOut(UIView *item) {
     %orig;
     suppressLimitedIndicatorBar((UIView *)self);
 }
+- (void)setFrame:(CGRect)frame {
+    frame.size.height = 0.0;
+    %orig(frame);
+}
+- (void)setBounds:(CGRect)bounds {
+    bounds.size.height = 0.0;
+    %orig(bounds);
+}
 - (void)setHidden:(BOOL)hidden {
-    if (hidden && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
-        sg_bannerFromBarLayoutActive = NO;
-        if (sg_liveConnectionBannerText != nil) {
-            sg_liveConnectionBannerText = nil;
-            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
-        }
-    }
-    %orig(YES);
+    (void)hidden;
+    %orig(NO);
 }
 - (void)setAlpha:(CGFloat)alpha {
-    if (alpha < 0.01 && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
-        sg_bannerFromBarLayoutActive = NO;
-        if (sg_liveConnectionBannerText != nil) {
-            sg_liveConnectionBannerText = nil;
-            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
-        }
-    }
+    (void)alpha;
     %orig(0.0);
 }
 %end
@@ -2112,13 +2297,12 @@ static void itemDidLayOut(UIView *item) {
     if (!sg_activeMessageBarItems) sg_activeMessageBarItems = [NSMutableArray array];
     [sg_activeMessageBarItems removeObject:item];
     [sg_activeMessageBarItems addObject:item];
-    NSString *msg = extractTextFromMessageBarItem(item) ?: extractTextFromIndicatorBarView(sg_limitedIndicatorBar);
-    if (msg.length) {
-        sg_liveConnectionBannerText = [msg copy];
-    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_limitedIndicatorBar) suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
-        refreshActiveConnectionBanner(animated);
+        if (sg_limitedIndicatorBar) {
+            suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
+        } else {
+            reconcileLiveConnectionBannerState(nil, animated);
+        }
     });
 }
 - (void)dismissMessageBarItem:(id)item animated:(BOOL)animated {
@@ -2126,30 +2310,23 @@ static void itemDidLayOut(UIView *item) {
     if (item && sg_activeMessageBarItems) {
         [sg_activeMessageBarItems removeObject:item];
     }
-    if (sg_activeMessageBarItems.count > 0) {
-        sg_liveConnectionBannerText = [extractTextFromMessageBarItem(sg_activeMessageBarItems.lastObject) copy];
-    } else {
-        sg_bannerFromBarLayoutActive = NO;
-        sg_liveConnectionBannerText = nil;
-    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_limitedIndicatorBar) suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
-        refreshActiveConnectionBanner(animated);
+        if (sg_limitedIndicatorBar) {
+            suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
+        } else {
+            reconcileLiveConnectionBannerState(nil, animated);
+        }
     });
 }
 - (void)messageBarItemDidChange:(id)item {
     %orig;
-    id active = sg_activeMessageBarItems.lastObject ?: item;
-    NSString *msg = extractTextFromMessageBarItem(active) ?: extractTextFromIndicatorBarView(sg_limitedIndicatorBar);
-    if (msg.length) {
-        sg_liveConnectionBannerText = [msg copy];
-    } else if (sg_activeMessageBarItems.count == 0) {
-        sg_bannerFromBarLayoutActive = NO;
-        sg_liveConnectionBannerText = nil;
-    }
+    (void)item;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_limitedIndicatorBar) suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
-        refreshActiveConnectionBanner(YES);
+        if (sg_limitedIndicatorBar) {
+            suppressLimitedIndicatorBar(sg_limitedIndicatorBar);
+        } else {
+            reconcileLiveConnectionBannerState(nil, YES);
+        }
     });
 }
 %end
