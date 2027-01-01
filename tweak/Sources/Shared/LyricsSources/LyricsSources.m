@@ -627,6 +627,7 @@ static NSMutableDictionary<NSString *, id> *sg_activeWalks;
 static NSMutableDictionary<NSString *, NSString *> *sg_credits;
 static NSMutableDictionary<NSString *, NSString *> *sg_attributions;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_spotifyHas;
+static _Atomic uint64_t sg_requestToken = 0;
 static const NSUInteger kNotedTracks = 200;
 
 // Rolling per-provider latency EMA storage (blended with realistic provider baselines).
@@ -846,6 +847,12 @@ NSString *SGLyricsProviderOverrideForTrack(NSString *trackID) {
     return [SGSpicyLyricsCache.shared providerOverrideForTrackURI:trackID];
 }
 
+static NSString *displayNameForProviderKey(NSString *providerKey) {
+    if (!providerKey.length) return nil;
+    if ([providerKey isEqualToString:@"spotify"]) return @"Spotify";
+    return SGLyricsProviderFor(providerKey).name ?: providerKey;
+}
+
 NSString *SGLyricsCurrentSourceSummary(NSString *trackID) {
     setUp();
     if (!trackID.length) return @"None";
@@ -869,8 +876,21 @@ NSString *SGLyricsCurrentSourceSummary(NSString *trackID) {
         }
         return [NSString stringWithFormat:@"%@ · %@", name, sync];
     }
-    if (SGLyricsIsFetchingForTrack(trackID)) return @"Searching…";
-    if (SGLyricsDidExhaustForTrack(trackID)) return @"Not Found";
+    NSString *overrideKey = SGLyricsProviderOverrideForTrack(trackID);
+    if (SGLyricsIsFetchingForTrack(trackID)) {
+        NSString *activeName = SGLyricsActiveLoadingProviderForTrack(trackID);
+        if (!activeName.length && overrideKey.length) activeName = displayNameForProviderKey(overrideKey);
+        return activeName.length
+            ? [NSString stringWithFormat:@"%@ · Loading...", activeName]
+            : @"Searching...";
+    }
+    if (SGLyricsDidExhaustForTrack(trackID)) {
+        if (overrideKey.length) {
+            NSString *overrideName = displayNameForProviderKey(overrideKey);
+            if (overrideName.length) return [NSString stringWithFormat:@"%@ · Not Found", overrideName];
+        }
+        return @"Not Found";
+    }
     return @"Auto";
 }
 
@@ -881,6 +901,11 @@ BOOL SGLyricsDidExhaustForTrack(NSString *trackID) {
     if (SGLyricsIsFetchingForTrack(trackID)) return NO;
     BOOL customExhausted = NO;
     @synchronized (sg_exhausted) { customExhausted = [sg_exhausted containsObject:trackID]; }
+    NSString *overrideKey = SGLyricsProviderOverrideForTrack(trackID);
+    if (overrideKey.length) {
+        if ([overrideKey isEqualToString:@"spotify"]) return SGKaraokeDidExhaustSpotify(trackID);
+        return customExhausted;
+    }
     if (customExhausted && SGKaraokeDidExhaustSpotify(trackID)) return YES;
     if (!SGLyricsEnabled() && SGKaraokeDidExhaustSpotify(trackID)) return YES;
     if (customExhausted && SGLyricsSpotifyHas(trackID) == 0) return YES;
@@ -976,6 +1001,7 @@ static BOOL named(SGLyricsQuery *query) {
 @property (nonatomic, strong) NSMutableArray<NSString *> *passedOver;
 @property (nonatomic) NSUInteger failuresAtStart;
 @property (nonatomic) uint64_t trackGeneration;
+@property (nonatomic) uint64_t requestToken;
 @property (nonatomic) BOOL retriedPassedOver;
 @property (nonatomic) BOOL cancelled;
 @end
@@ -1001,8 +1027,15 @@ static BOOL walkWantsWordTiming(SGLyricsWalk *walk) {
     return SGLyricsPreferredSyncPriority() != SGLyricsSyncPriorityLine;
 }
 
+static BOOL walkIsStale(SGLyricsWalk *walk) {
+    if (!walk || walk.cancelled) return YES;
+    if (walk.trackGeneration != 0 && SGTrackGeneration() != walk.trackGeneration) return YES;
+    if (walk.requestToken != 0 && atomic_load(&sg_requestToken) != walk.requestToken) return YES;
+    return NO;
+}
+
 static void finish(SGLyricsWalk *walk) {
-    if (walk.cancelled) return;
+    if (walkIsStale(walk)) return;
     SGLyricsQuery *query = walk.query;
     SGLyricsResult *merged = walk.merged;
     NSString *trackID = query.trackID;
@@ -1116,13 +1149,15 @@ static void drainWaitingWithNil(NSString *trackID) {
 static void step(SGLyricsWalk *walk) {
     if (walk.cancelled) return;
     NSString *trackID = walk.query.trackID;
-    if (walk.trackGeneration != 0 && SGTrackGeneration() != walk.trackGeneration) {
+    if (walkIsStale(walk)) {
         walk.cancelled = YES;
         cancelTasksForTrack(trackID);
-        [sg_activeWalks removeObjectForKey:trackID];
-        setActiveLoadingProvider(trackID, nil);
-        @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
-        drainWaitingWithNil(trackID);
+        if (sg_activeWalks[trackID] == walk) {
+            [sg_activeWalks removeObjectForKey:trackID];
+            setActiveLoadingProvider(trackID, nil);
+            @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+            drainWaitingWithNil(trackID);
+        }
         return;
     }
     SGLyricsQuery *query = walk.query;
@@ -1169,13 +1204,15 @@ static void step(SGLyricsWalk *walk) {
 
     void (^askProvider)(void) = ^{
         if (walk.cancelled) return;
-        if (walk.trackGeneration != 0 && SGTrackGeneration() != walk.trackGeneration) {
+        if (walkIsStale(walk)) {
             walk.cancelled = YES;
             cancelTasksForTrack(trackID);
-            [sg_activeWalks removeObjectForKey:trackID];
-            setActiveLoadingProvider(trackID, nil);
-            @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
-            drainWaitingWithNil(trackID);
+            if (sg_activeWalks[trackID] == walk) {
+                [sg_activeWalks removeObjectForKey:trackID];
+                setActiveLoadingProvider(trackID, nil);
+                @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+                drainWaitingWithNil(trackID);
+            }
             return;
         }
         setActiveLoadingProvider(trackID, provider.name);
@@ -1183,13 +1220,15 @@ static void step(SGLyricsWalk *walk) {
         CFTimeInterval startedAt = CACurrentMediaTime();
         provider.ask(query, ^(SGLyricsResult *fresh) {
             if (walk.cancelled) return;
-            if (walk.trackGeneration != 0 && SGTrackGeneration() != walk.trackGeneration) {
+            if (walkIsStale(walk)) {
                 walk.cancelled = YES;
                 cancelTasksForTrack(trackID);
-                [sg_activeWalks removeObjectForKey:trackID];
-                setActiveLoadingProvider(trackID, nil);
-                @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
-                drainWaitingWithNil(trackID);
+                if (sg_activeWalks[trackID] == walk) {
+                    [sg_activeWalks removeObjectForKey:trackID];
+                    setActiveLoadingProvider(trackID, nil);
+                    @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+                    drainWaitingWithNil(trackID);
+                }
                 return;
             }
             double elapsedMs = (CACurrentMediaTime() - startedAt) * 1000.0;
@@ -1221,13 +1260,15 @@ static void step(SGLyricsWalk *walk) {
                                              expectedTag:cacheTag
                                               completion:^(SGSpicyLyricDocument *cachedDoc) {
             if (walk.cancelled) return;
-            if (walk.trackGeneration != 0 && SGTrackGeneration() != walk.trackGeneration) {
+            if (walkIsStale(walk)) {
                 walk.cancelled = YES;
                 cancelTasksForTrack(trackID);
-                [sg_activeWalks removeObjectForKey:trackID];
-                setActiveLoadingProvider(trackID, nil);
-                @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
-                drainWaitingWithNil(trackID);
+                if (sg_activeWalks[trackID] == walk) {
+                    [sg_activeWalks removeObjectForKey:trackID];
+                    setActiveLoadingProvider(trackID, nil);
+                    @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
+                    drainWaitingWithNil(trackID);
+                }
                 return;
             }
             if (cachedDoc && !cachedDoc.isInstrumental && ![SGSpicyLyricsParser isBoilerplateDocument:cachedDoc]) {
@@ -1250,9 +1291,10 @@ static void step(SGLyricsWalk *walk) {
 }
 
 static void startWalkWithOptions(NSString *trackID, SGLyricsQuery *query, uint64_t trackGen,
-                                 BOOL bypassOverride, NSString *forcedSingleProvider) {
+                                 BOOL bypassOverride, NSString *forcedSingleProvider, uint64_t requestToken) {
     if (!sg_waiting[trackID]) return;
-    if (trackGen != 0 && SGTrackGeneration() != trackGen) {
+    if ((trackGen != 0 && SGTrackGeneration() != trackGen) ||
+        (requestToken != 0 && atomic_load(&sg_requestToken) != requestToken)) {
         setActiveLoadingProvider(trackID, nil);
         @synchronized (sg_inFlight) { [sg_inFlight removeObject:trackID]; }
         drainWaitingWithNil(trackID);
@@ -1267,6 +1309,7 @@ static void startWalkWithOptions(NSString *trackID, SGLyricsQuery *query, uint64
     walk.passedOver = [NSMutableArray array];
     walk.failuresAtStart = atomic_load(&sg_failures);
     walk.trackGeneration = trackGen;
+    walk.requestToken = requestToken;
     walk.bypassOverride = bypassOverride;
     walk.forcedSingleProvider = forcedSingleProvider;
     sg_activeWalks[trackID] = walk;
@@ -1305,7 +1348,7 @@ static void startWalkWithOptions(NSString *trackID, SGLyricsQuery *query, uint64
 }
 
 static void startWalk(NSString *trackID, SGLyricsQuery *query, uint64_t trackGen) {
-    startWalkWithOptions(trackID, query, trackGen, NO, nil);
+    startWalkWithOptions(trackID, query, trackGen, NO, nil, 0);
 }
 
 static void whenNamed(NSString *trackID, NSTimeInterval waited, uint64_t trackGen) {
@@ -1410,17 +1453,22 @@ void SGLyricsForceSearchAllSourcesForTrack(NSString *trackID) {
         @synchronized (sg_inFlight) { [sg_inFlight addObject:trackID]; }
         SGLyricsNotifyStatusChange();
 
+        uint64_t reqToken = atomic_fetch_add(&sg_requestToken, 1) + 1;
         NSString *playingID = SGKaraokePlayingTrack();
         uint64_t trackGen = (playingID.length && [trackID isEqualToString:playingID]) ? SGTrackGeneration() : 0;
         SGLyricsQuery *query = queryFor(trackID);
-        startWalkWithOptions(trackID, query, trackGen, YES, nil);
+        startWalkWithOptions(trackID, query, trackGen, YES, nil, reqToken);
     });
 }
 
 void SGLyricsSwitchProviderForTrack(NSString *trackID, NSString *providerKey) {
     setUp();
     if (!trackID.length) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Stamp a monotonic request token immediately so rapid back-to-back swipes invalidate
+    // any previous in-flight SQLite/HTTP fetch before it can race or overwrite the newest selection.
+    uint64_t reqToken = atomic_fetch_add(&sg_requestToken, 1) + 1;
+    void (^switchWork)(void) = ^{
+        if (atomic_load(&sg_requestToken) != reqToken) return;
         SGLyricsCancelFetchForTrack(trackID);
         [SGSpicyLyricsCache.shared setProviderOverride:providerKey forTrackURI:trackID];
         [sg_kept removeObjectForKey:trackID];
@@ -1441,13 +1489,18 @@ void SGLyricsSwitchProviderForTrack(NSString *trackID, NSString *providerKey) {
 
         // Manual switch to Native Spotify
         if ([providerKey isEqualToString:@"spotify"]) {
+            setActiveLoadingProvider(trackID, @"Spotify");
             SGLyricsNotifyStatusChange();
             SGKaraokeForceSpotifyForTrack(trackID);
             return;
         }
 
         // Manual switch to one specific custom provider
+        NSString *playingID = SGKaraokePlayingTrack();
+        uint64_t trackGen = (playingID.length && [trackID isEqualToString:playingID]) ? SGTrackGeneration() : 0;
         sg_waiting[trackID] = [NSMutableArray arrayWithObject:[^(SGLyricsResult *lyrics) {
+            if (atomic_load(&sg_requestToken) != reqToken) return;
+            if (trackGen != 0 && SGTrackGeneration() != trackGen) return;
             if (lyrics && lyrics.karaokeLines.count > 0) {
                 SGKaraokeKeepLines(trackID, lyrics.karaokeLines);
                 SGLyricsSetCredit(trackID, lyrics.provider);
@@ -1463,13 +1516,14 @@ void SGLyricsSwitchProviderForTrack(NSString *trackID, NSString *providerKey) {
             SGLyricsNotifyStatusChange();
         } copy]];
         @synchronized (sg_inFlight) { [sg_inFlight addObject:trackID]; }
+        setActiveLoadingProvider(trackID, displayNameForProviderKey(providerKey));
         SGLyricsNotifyStatusChange();
 
-        NSString *playingID = SGKaraokePlayingTrack();
-        uint64_t trackGen = (playingID.length && [trackID isEqualToString:playingID]) ? SGTrackGeneration() : 0;
         SGLyricsQuery *query = queryFor(trackID);
-        startWalkWithOptions(trackID, query, trackGen, YES, providerKey);
-    });
+        startWalkWithOptions(trackID, query, trackGen, YES, providerKey, reqToken);
+    };
+    if (NSThread.isMainThread) switchWork();
+    else dispatch_async(dispatch_get_main_queue(), switchWork);
 }
 
 void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result)) {

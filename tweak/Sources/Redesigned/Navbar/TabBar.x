@@ -837,6 +837,20 @@ static CGFloat effectiveWindowSafeBottom(UIWindow *win) {
     return 0.0;
 }
 
+// Single-source-of-truth physical bottom resting distance (from the bottom edge of the 62pt floating
+// Tab Bar pills to the absolute physical bottom of the UIWindow). Matches native iOS 26 floating
+// UITabBar geometry (83pt total height - 62pt platter = 21pt on Face ID portrait) without ever
+// double-counting the 34pt safe area inset or dropping to 0pt against the bezel:
+//   - Face ID portrait (34pt hw safe area): 20.0pt (cleanly kissing above the home indicator)
+//   - Face ID landscape (21pt hw safe area): 14.0pt
+//   - Non-Face-ID / Home button (0pt hw safe area): 12.0pt hard floor
+static CGFloat floatingTabBarBottomRestInset(UIWindow *win) {
+    CGFloat hwSafeBottom = effectiveWindowSafeBottom(win);
+    if (hwSafeBottom >= 28.0) return 20.0;
+    if (hwSafeBottom >= 15.0) return 14.0;
+    return 12.0;
+}
+
 static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapsed) {
     if (!container || !container.isViewLoaded) return;
     UIView *root = container.view;
@@ -894,7 +908,7 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
 
     SGRAppleTabBar *apple = sg_liveAppleBar;
     UIWindow *win = root.window;
-    CGFloat safeBottom = effectiveWindowSafeBottom(win);
+    CGFloat restBottom = floatingTabBarBottomRestInset(win);
     CGFloat localWinBottom = win ? [root convertPoint:CGPointMake(0.0, win.bounds.size.height) fromView:win].y : rootH;
     CGFloat blurBottom = MAX(rootH, localWinBottom);
     if (blurBottom > rootH + 0.5 && root.clipsToBounds) root.clipsToBounds = NO;
@@ -906,12 +920,12 @@ static void syncBottomProgressiveBlur(UIViewController *container, BOOL collapse
     CGFloat topOfBars;
     if (collapsed) {
         CGFloat compactY = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
-                                 : (blurBottom - safeBottom - kAppleCompactH - 9.0);
+                                 : (blurBottom - restBottom - kAppleCompactH - 7.0);
         topOfBars = hasMini ? MIN(compactY, miniCard.origin.y) : compactY;
     } else {
         CGFloat expandedTabY = apple
             ? [root convertPoint:CGPointMake(0, [apple expandedLeftPillRect].origin.y) fromView:apple].y
-            : (blurBottom - safeBottom - kAppleFallbackSide - 2.0);
+            : (blurBottom - restBottom - kAppleFallbackSide);
         topOfBars = hasMini ? MIN(expandedTabY - 58.0, miniCard.origin.y) : expandedTabY;
     }
 
@@ -942,7 +956,7 @@ static void refreshActiveConnectionBanner(BOOL animated) {
     BOOL barVisible = bar != nil && bar.window != nil && !bar.hidden && bar.alpha > 0.05 && [bar isDescendantOfView:root];
     CGFloat rootH = root.bounds.size.height;
     UIWindow *win = root.window;
-    CGFloat safeBottom = effectiveWindowSafeBottom(win);
+    CGFloat restBottom = floatingTabBarBottomRestInset(win);
     CGFloat localWinBottom = win ? [root convertPoint:CGPointMake(0.0, win.bounds.size.height) fromView:win].y : rootH;
     CGFloat blurBottom = MAX(rootH, localWinBottom);
     CGRect stockFrame = [root convertRect:bar.bounds fromView:bar];
@@ -954,12 +968,12 @@ static void refreshActiveConnectionBanner(BOOL animated) {
         topOfBars = hasMini ? MIN(CGRectGetMinY(stockFrame), miniCard.origin.y) : CGRectGetMinY(stockFrame);
     } else if (collapsed) {
         CGFloat compactY = apple ? [root convertPoint:CGPointMake(0, [apple compactY]) fromView:apple].y
-                                 : (blurBottom - safeBottom - kAppleCompactH - 9.0);
+                                 : (blurBottom - restBottom - kAppleCompactH - 7.0);
         topOfBars = hasMini ? MIN(compactY, miniCard.origin.y) : compactY;
     } else {
         CGFloat expandedTabY = apple
             ? [root convertPoint:CGPointMake(0, [apple expandedLeftPillRect].origin.y) fromView:apple].y
-            : (blurBottom - safeBottom - kAppleFallbackSide - 2.0);
+            : (blurBottom - restBottom - kAppleFallbackSide);
         topOfBars = hasMini ? MIN(expandedTabY - 58.0, miniCard.origin.y) : expandedTabY;
     }
     syncConnectionBannerPill(container, collapsed, topOfBars, barVisible, YES);
@@ -1278,16 +1292,24 @@ static void applyClearIconShadow(UIView *view) {
     CGFloat h = self.bounds.size.height;
     CGFloat expSide = kAppleFallbackSide;
     CGFloat expMargin = kAppleFallbackMargin;
-    // Anchor deterministically to the live UIWindow's physical bottom minus real hardware safeAreaInsets.bottom
-    // (never deriving Y from Spotify's mutable stock UITabBar / banner-shifted container bounds).
+    // Anchor strictly ONCE from the live UIWindow's absolute physical bottom edge using the
+    // native iOS 26 floating tab bar resting inset (20pt Face ID portrait / 14pt landscape /
+    // 12pt non-Face-ID). Never subtract full 34pt safeAreaInsets on top of an already-inset
+    // container, never drop to 0pt against the bezel, and never jump when Spotify's banner triggers.
     UIWindow *win = self.window ?: self.superview.window ?: sg_stockBar.window;
-    CGFloat winSafeBottom = effectiveWindowSafeBottom(win);
+    CGFloat restBottom = floatingTabBarBottomRestInset(win);
     CGFloat expY;
     if (win && self.window == win) {
-        CGFloat localWinBottom = [self convertPoint:CGPointMake(0.0, win.bounds.size.height) fromView:win].y;
-        expY = round(localWinBottom - winSafeBottom - expSide - 2.0);
+        CGRect selfInWin = [win convertRect:self.bounds fromView:self];
+        if (CGRectGetMaxY(selfInWin) <= win.bounds.size.height + 2.0) {
+            CGFloat localWinBottom = [self convertPoint:CGPointMake(0.0, win.bounds.size.height) fromView:win].y;
+            expY = round(localWinBottom - restBottom - expSide);
+        } else {
+            // Spotify is sliding stockBar downward off-screen (e.g. full-screen push): ride along smoothly.
+            expY = round(h - restBottom - expSide);
+        }
     } else {
-        expY = MAX(0.0, round(h - winSafeBottom - expSide - 2.0));
+        expY = round(h - restBottom - expSide);
     }
     NSUInteger leftCount = MAX((NSUInteger)1, _leftSourceIndices.count);
     CGFloat maxLeftW = MAX(expSide, w - expMargin * 2.0 - (_rightSourceIndex != NSNotFound ? (expSide + 14.0) : 0.0));
@@ -1326,12 +1348,12 @@ static void applyClearIconShadow(UIView *view) {
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (_scrollCollapsed) {
-        BOOL inLeft = _leftCircle.userInteractionEnabled && !_leftCircle.hidden && CGRectContainsPoint(_leftCircle.frame, point);
-        BOOL inRight = _rightCircle.userInteractionEnabled && !_rightCircle.hidden && CGRectContainsPoint(_rightCircle.frame, point);
-        if (!inLeft && !inRight) {
-            return SGRNowPlayingBarHitTest(self, point, event);
-        }
+    BOOL inLeft = _leftCircle.userInteractionEnabled && !_leftCircle.hidden && CGRectContainsPoint(_leftCircle.frame, point);
+    BOOL inRight = _rightCircle.userInteractionEnabled && !_rightCircle.hidden && CGRectContainsPoint(_rightCircle.frame, point);
+    if (!inLeft && !inRight) {
+        UIView *miniHit = SGRNowPlayingBarHitTest(self, point, event);
+        if (miniHit) return miniHit;
+        if (_scrollCollapsed) return nil;
     }
     UIView *hit = [super hitTest:point withEvent:event];
     return (hit == self) ? nil : hit;
