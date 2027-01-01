@@ -2194,23 +2194,11 @@ static void itemDidLayOut(UIView *item) {
     suppressTabBarCurtainView((UIView *)self);
 }
 - (void)setHidden:(BOOL)hidden {
-    if (hidden && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
-        sg_bannerFromBarLayoutActive = NO;
-        if (sg_liveConnectionBannerText != nil) {
-            sg_liveConnectionBannerText = nil;
-            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
-        }
-    }
+    (void)hidden;
     %orig(YES);
 }
 - (void)setAlpha:(CGFloat)alpha {
-    if (alpha < 0.01 && sg_activeMessageBarItems.count == 0 && sg_bannerFromBarLayoutActive) {
-        sg_bannerFromBarLayoutActive = NO;
-        if (sg_liveConnectionBannerText != nil) {
-            sg_liveConnectionBannerText = nil;
-            dispatch_async(dispatch_get_main_queue(), ^{ refreshActiveConnectionBanner(YES); });
-        }
-    }
+    (void)alpha;
     %orig(0.0);
 }
 %end
