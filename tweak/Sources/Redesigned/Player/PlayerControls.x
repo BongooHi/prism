@@ -1059,19 +1059,20 @@ static void syncSliderTrackLayersToLiveWidth(UISlider *slider, CGFloat prevWidth
     }
 
     // Keep UIKit / Spotify visual element containers synchronized to live slider.bounds.
+    BOOL widthChanged = (prevWidth >= 80.0 && fabs(w - prevWidth) > 0.5);
     for (UIView *sub in slider.subviews) {
         if (sub.hidden || sub.alpha < 0.01) continue;
         NSString *cls = NSStringFromClass(sub.class);
         BOOL isVisualElem = [cls containsString:@"VisualElement"] || [cls containsString:@"TrackContainer"];
-        BOOL matchesPrevFull = (prevWidth >= 80.0 && fabs(sub.bounds.size.width - prevWidth) <= 2.5 && sub.bounds.size.height >= h * 0.5);
+        BOOL matchesPrevFull = (widthChanged && fabs(sub.bounds.size.width - prevWidth) <= 2.5 && sub.bounds.size.height >= h * 0.5);
         if ((isVisualElem || matchesPrevFull) && !CGRectEqualToRect(sub.frame, b)) {
             sub.frame = b;
             [sub setNeedsLayout];
         }
     }
 
-    // Recompute any full-width background track sublayer frame & pill corner radius if it lagged
-    // behind a bounds expansion, without ever stretching an active elapsed/buffered fill to 100%.
+    // Recompute any standalone full-width background track sublayer frame & pill corner radius if it
+    // lagged behind a bounds expansion, without touching UIView-backed layers or right-side unfilled tracks.
     float span = slider.maximumValue - slider.minimumValue;
     CGFloat norm = (span > 0.0f) ? MAX(0.0, MIN(1.0, (double)(slider.value - slider.minimumValue) / (double)span)) : 0.0;
     CGFloat expectedFillW = norm * w;
@@ -1080,9 +1081,11 @@ static void syncSliderTrackLayersToLiveWidth(UISlider *slider, CGFloat prevWidth
     [CATransaction setDisableActions:YES];
     for (CALayer *layer in slider.layer.sublayers) {
         if (layer.hidden || layer.opacity < 0.01f) continue;
+        if ([layer.delegate isKindOfClass:UIView.class]) continue;
         CGRect lf = layer.frame;
         if (lf.size.height < 1.0 || lf.size.height > 16.0) continue;
-        BOOL wasPrevFull = (prevWidth >= 80.0 && fabs(lf.size.width - prevWidth) <= 2.5);
+        if (fabs(lf.origin.x) > 2.0) continue;
+        BOOL wasPrevFull = (widthChanged && fabs(lf.size.width - prevWidth) <= 2.5);
         BOOL looksLikeStaleBg = (lf.size.width >= w * 0.55 && lf.size.width < w - 1.0 && fabs(lf.size.width - expectedFillW) > 6.0);
         if (wasPrevFull || looksLikeStaleBg) {
             lf.origin.x = 0.0;

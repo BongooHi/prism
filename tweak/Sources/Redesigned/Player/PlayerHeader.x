@@ -204,7 +204,11 @@ static BOOL sg_headerTransitioning;
 static BOOL sg_inMarqueeLayoutSync;
 
 static BOOL isMarqueeView(UIView *v) {
-    return v && [NSStringFromClass(v.class) localizedCaseInsensitiveContainsString:@"marquee"];
+    if (!v) return NO;
+    NSString *cls = NSStringFromClass(v.class);
+    // Exclude Spotify 9.2.4's MarqueeLabelFadeMaskView so we never hook or mask the mask view itself.
+    if ([cls localizedCaseInsensitiveContainsString:@"mask"]) return NO;
+    return [cls localizedCaseInsensitiveContainsString:@"marquee"];
 }
 
 // UIView-backed gradient mask attached per-MarqueeLabel so Title and Artist never bleed fade masks
@@ -340,6 +344,11 @@ static void syncSingleMarqueeMask(UIView *marquee, CGFloat allowedWidth, BOOL is
 
     // Non-scrolling text that fits cleanly (e.g. "Bossfight"): remove mask completely so neither edge clips.
     if (!overflows) {
+        SGRHeaderFadeMaskView *existingMv = objc_getAssociatedObject(marquee, &kLabelMaskViewKey);
+        if (existingMv) {
+            [existingMv.layer removeAnimationForKey:@"sgr.maskBoundsSync"];
+            [existingMv.layer removeAnimationForKey:@"sgr.maskPosSync"];
+        }
         if (marquee.maskView) marquee.maskView = nil;
         if (marquee.layer.mask) marquee.layer.mask = nil;
         objc_setAssociatedObject(marquee, &kLabelPrevBoundsWidthKey, @(liveW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -370,10 +379,14 @@ static void syncSingleMarqueeMask(UIView *marquee, CGFloat allowedWidth, BOOL is
     }
 
     // Synchronize mask frame to live marquee.bounds in lockstep with any active UIKit or Core Animation.
-    if (!CGRectEqualToRect(mv.frame, mb)) {
-        if (inUIKitAnim) {
+    if (inUIKitAnim) {
+        [mv.layer removeAnimationForKey:@"sgr.maskBoundsSync"];
+        [mv.layer removeAnimationForKey:@"sgr.maskPosSync"];
+        if (!CGRectEqualToRect(mv.frame, mb)) {
             mv.frame = mb;
-        } else if (boundsAnim && [boundsAnim isKindOfClass:CABasicAnimation.class]) {
+        }
+    } else if (boundsAnim && [boundsAnim isKindOfClass:CABasicAnimation.class]) {
+        if (!CGRectEqualToRect(mv.frame, mb)) {
             CALayer *ml = mv.layer;
             CALayer *pres = ml.presentationLayer ?: ml;
             CGRect fromBounds = pres.bounds;
@@ -404,7 +417,11 @@ static void syncSingleMarqueeMask(UIView *marquee, CGFloat allowedWidth, BOOL is
                 pCopy.toValue = [NSValue valueWithCGPoint:toPos];
                 [ml addAnimation:pCopy forKey:@"sgr.maskPosSync"];
             }
-        } else {
+        }
+    } else {
+        [mv.layer removeAnimationForKey:@"sgr.maskBoundsSync"];
+        [mv.layer removeAnimationForKey:@"sgr.maskPosSync"];
+        if (!CGRectEqualToRect(mv.frame, mb)) {
             [UIView performWithoutAnimation:^{
                 [CATransaction begin];
                 [CATransaction setDisableActions:YES];
