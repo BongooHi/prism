@@ -10,6 +10,7 @@
 #import "Shared/Flags/Flags.h"
 #import "Shared/Gestures/Gestures.h"
 #import "Shared/Haptics/Haptics.h"
+#import "Shared/ListeningStats/ListeningStats.h"
 #import "Shared/LiveActivity/LiveActivity.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsMeanings/Meanings.h"
@@ -269,6 +270,13 @@ SGModSection *SGAudioHapticsSection(void) {
 }
 
 SGModSection *SGGeneralSection(void) {
+    SGModRow *listeningStats = SGWithBadge(
+        SGPageRow(@"Listening Stats", ^UIViewController *{ return SGListeningStatsPage(); }),
+        @"chart.bar.fill",
+        [UIColor colorWithRed:0.18 green:0.78 blue:0.44 alpha:1.0]
+    );
+    listeningStats.value = ^NSString *{ return SGListeningStatsRowSummary(); };
+
     SGModRow *artistHeaders = SGWithSymbol(SGPageRow(@"Artist Headers", ^UIViewController *{ return SGArtistHeaderSourcesPage(); }), @"music.mic");
     artistHeaders.value = ^NSString *{
         NSUInteger custom = SGCustomArtistHeaderCount();
@@ -289,6 +297,7 @@ SGModSection *SGGeneralSection(void) {
             return SGRedesignedUIStored() ? SGRHomeSettingsPage() : SGHomeSettingsPage();
         }), @"house.fill"),
         artistHeaders,
+        listeningStats,
         blocked,
         SGWithSymbol(SGPageRow(@"Privacy & Clutter", ^UIViewController *{ return SGPrivacySettingsPage(); }), @"hand.raised.fill"),
         power,
