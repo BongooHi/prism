@@ -160,9 +160,12 @@ static CGFloat untransformedX(UIView *arranged, UIView *view, CGPoint point, UIV
 }
 
 static CGFloat moveTo(UIView *arranged, UIView *view, CGPoint point, UIView *host, CGFloat x) {
-    if (!arranged) return -1;
+    if (!arranged || !view || !host) return -1;
+    if (arranged.bounds.size.width < 1.0 || view.bounds.size.width < 1.0 || host.bounds.size.width < 100.0) return -1;
     CGFloat from = untransformedX(arranged, view, point, host);
-    CGAffineTransform transform = CGAffineTransformMakeTranslation(round(x - from), 0);
+    CGFloat limit = host.bounds.size.width * 0.65;
+    CGFloat dx = MAX(-limit, MIN(limit, round(x - from)));
+    CGAffineTransform transform = CGAffineTransformMakeTranslation(dx, 0);
     if (!CGAffineTransformEqualToTransform(arranged.transform, transform)) arranged.transform = transform;
     return from;
 }
@@ -318,15 +321,16 @@ static void lowerRow(UIView *row) {
             break;
         }
     }
-    // Never bake in coordinates measured while PlayerMorph has scaled overlay.layer.sublayerTransform;
-    // the post-transition relayout runs as soon as sublayerTransform returns to identity.
-    if (SGRPlayerIsTransitioning() || !CATransform3DIsIdentity(player.layer.sublayerTransform)) return;
+    // Never bake in coordinates measured while PlayerMorph has scaled overlay.layer.sublayerTransform
+    // or while an inline Lyrics/Queue transition is mid-flight; post-transition reconciliation runs once settled.
+    if (SGRPlayerIsTransitioning() || SGRPlayerOverlayIsTransitioning() || !CATransform3DIsIdentity(player.layer.sublayerTransform)) return;
+    if (player.bounds.size.height < 200.0 || arranged.bounds.size.height < 10.0) return;
 
     // Where the container put `arranged`, `arranged`'s own transform left out, and where it belongs.
     CGFloat middle = [container convertPoint:arranged.center toView:player].y;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
-    CGFloat move = MAX(0, round(target - middle));
+    CGFloat move = MAX(0.0, MIN(72.0, round(target - middle)));
     CGAffineTransform down = CGAffineTransformMakeTranslation(0, move);
     if (!CGAffineTransformEqualToTransform(arranged.transform, down)) arranged.transform = down;
 
@@ -356,31 +360,26 @@ static void lowerRow(UIView *row) {
     });
 }
 
+static BOOL sg_inReconcileFooter;
+static void reconcileFooterIn(UIView *host);
+
+void SGRPlayerReconcileFooterLayout(void) {
+    UIView *host = sg_footerHost;
+    if (!host || !host.window || SGRPlayerIsTransitioning() || SGRPlayerOverlayIsTransitioning()) return;
+    reconcileFooterIn(host);
+}
+
 void SGRPlayerRefreshFooterLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIView *host = sg_footerHost;
-        if (!host || !host.window || SGRPlayerIsTransitioning()) return;
-        lowerRow(host);
-        if (sg_connectView) {
-            applyDynamicRouteIconOnConnect(sg_connectView, connectGlyphIn(sg_connectView));
-        }
+        SGRPlayerReconcileFooterLayout();
     });
 }
 
-%hook _TtC20NowPlaying_ModesImpl18FooterElementsUnit
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    UIView *host = ((UIViewController *)self).viewIfLoaded;
-    if (host) {
-        sg_footerHost = host;
-        lowerRow(host);
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIView *host = ((UIViewController *)self).viewIfLoaded;
-    if (!host) return;
+static void reconcileFooterIn(UIView *host) {
+    if (!host || sg_inReconcileFooter) return;
+    CGFloat width = host.bounds.size.width;
+    if (width < 100.0 || host.bounds.size.height < 10.0) return;
+    sg_inReconcileFooter = YES;
     sg_footerHost = host;
     // The unit lays out before its row does, and the moves are measured from where the row put things.
     UIStackView *row = SGRowIn(host);
@@ -394,8 +393,7 @@ void SGRPlayerRefreshFooterLayout(void) {
         row = fallback;
     }
     [row layoutIfNeeded];
-    CGFloat width = host.bounds.size.width, middleY = CGRectGetMidY(host.bounds);
-    if (width < 100.0) return;
+    CGFloat middleY = CGRectGetMidY(host.bounds);
     BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
 
     UIView *share = SGRFindByIdentifier(host, @"ShareButtonNowPlayingView", &kShareKey);
@@ -449,12 +447,30 @@ void SGRPlayerRefreshFooterLayout(void) {
     SGRPlayerLyricsChanged();
 
     lowerRow(host);
+    sg_inReconcileFooter = NO;
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         SGLog(@"redesign player: footer lyrics at %.0f, connect %.0f (%@) to %.0f, queue %.0f to %.0f, share %@", lyrics.center.x,
               connectFrom, glyph ? @"glyph" : @"button", round(width * kMiddle), queueFrom, round(width * (rtl ? kLeading : kTrailing)), share ? @"gone" : @"not found");
     });
+}
+
+%hook _TtC20NowPlaying_ModesImpl18FooterElementsUnit
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host) {
+        sg_footerHost = host;
+        reconcileFooterIn(host);
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (!host) return;
+    reconcileFooterIn(host);
 }
 %end
 

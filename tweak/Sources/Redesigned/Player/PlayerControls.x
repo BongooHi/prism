@@ -125,6 +125,13 @@ static UIView *commonHorizontalStackFor(UIView *a, UIView *b, UIView *c, UIView 
     return nil;
 }
 
+static void enforceIdentityTransform(UIView *v) {
+    if (!v) return;
+    if (!CGAffineTransformIsIdentity(v.transform)) {
+        v.transform = CGAffineTransformIdentity;
+    }
+}
+
 static void normalizeControlTransform(UIView *v) {
     if (!v) return;
     // Strip any accidental non-uniform or residual scale/rotation while keeping pure translations intact.
@@ -152,21 +159,23 @@ static void layoutControlRow(UIView *host) {
 }
 
 static void applyTransportSideControls(UIView *host) {
-    if (!host) return;
+    if (!host || host.bounds.size.width < 120.0 || host.bounds.size.height < 20.0) return;
+    if (SGRPlayerIsTransitioning() || SGRPlayerOverlayIsTransitioning()) return;
     UIView *prev = SGRFindByIdentifier(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey);
     UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
     UIView *next = SGRFindByIdentifier(host, @"SPTNowPlayingNextTrackButton", &kNextKey);
     UIView *prevArr = nil, *playArr = nil, *nextArr = nil;
     UIStackView *stack = (UIStackView *)commonHorizontalStackFor(prev, play, next, host, &prevArr, &playArr, &nextArr);
     if (!stack || !prevArr || !playArr || !nextArr) return;
-    normalizeControlTransform(stack);
+    // Only prevArr / nextArr (under hideSide=YES) may carry pure horizontal translations;
+    // the stack, play slot, and inner buttons stay strictly at CGAffineTransformIdentity.
+    enforceIdentityTransform(stack);
     normalizeControlTransform(prevArr);
-    normalizeControlTransform(playArr);
+    enforceIdentityTransform(playArr);
     normalizeControlTransform(nextArr);
-    normalizeControlTransform(prev);
-    normalizeControlTransform(play);
-    normalizeControlTransform(next);
-    if (!CGAffineTransformIsIdentity(playArr.transform)) playArr.transform = CGAffineTransformIdentity;
+    enforceIdentityTransform(prev);
+    enforceIdentityTransform(play);
+    enforceIdentityTransform(next);
 
     BOOL hideSide = SGFlag(SGRKeyHideShuffleRepeat, NO);
     SPTPlayerState *state = SGPlayerState();
@@ -277,9 +286,8 @@ static void applyTransportSideControls(UIView *host) {
             }
         });
 
-        normalizeControlTransform(arr);
-        normalizeControlTransform(btn);
-        if (!CGAffineTransformIsIdentity(arr.transform)) arr.transform = CGAffineTransformIdentity;
+        enforceIdentityTransform(arr);
+        enforceIdentityTransform(btn);
 
         UIImageSymbolWeight symWeight = active ? UIImageSymbolWeightSemibold : UIImageSymbolWeightMedium;
         [glyph setSymbol:symbol pointSize:20.0 weight:symWeight animated:NO];
@@ -317,49 +325,66 @@ static void applyTransportSideControls(UIView *host) {
             v.userInteractionEnabled = YES;
             v.accessibilityElementsHidden = NO;
         }
+        BOOL validSizes = (prevArr.bounds.size.width >= 16.0 && playArr.bounds.size.width >= 16.0 && nextArr.bounds.size.width >= 16.0);
         CGFloat playX = [stack convertPoint:playArr.center toView:host].x;
         CGFloat prevX = [stack convertPoint:prevArr.center toView:host].x;
         CGFloat nextX = [stack convertPoint:nextArr.center toView:host].x;
-        CGFloat targetDist = round(host.bounds.size.width * 0.30);
+        CGFloat targetDist = MAX(64.0, MIN(round(host.bounds.size.width * 0.30), round(host.bounds.size.width * 0.36)));
         BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
         CGFloat currentPrevDist = rtl ? (prevX - playX) : (playX - prevX);
         CGFloat currentNextDist = rtl ? (playX - nextX) : (nextX - playX);
-        CGFloat prevDelta = (currentPrevDist > 1.0) ? (targetDist - currentPrevDist) : 0.0;
-        CGFloat nextDelta = (currentNextDist > 1.0) ? (targetDist - currentNextDist) : 0.0;
-        prevDelta = MAX(-72.0, MIN(72.0, prevDelta));
-        nextDelta = MAX(-72.0, MIN(72.0, nextDelta));
-        CGFloat prevShift = rtl ? prevDelta : -prevDelta;
-        CGFloat nextShift = rtl ? -nextDelta : nextDelta;
-        CGAffineTransform prevT = CGAffineTransformMakeTranslation(round(prevShift), 0);
-        CGAffineTransform nextT = CGAffineTransformMakeTranslation(round(nextShift), 0);
-        if (!CGAffineTransformEqualToTransform(prevArr.transform, prevT)) prevArr.transform = prevT;
-        if (!CGAffineTransformEqualToTransform(nextArr.transform, nextT)) nextArr.transform = nextT;
+        if (validSizes && currentPrevDist > 10.0 && currentNextDist > 10.0) {
+            CGFloat prevDelta = MAX(-72.0, MIN(72.0, targetDist - currentPrevDist));
+            CGFloat nextDelta = MAX(-72.0, MIN(72.0, targetDist - currentNextDist));
+            CGFloat prevShift = rtl ? prevDelta : -prevDelta;
+            CGFloat nextShift = rtl ? -nextDelta : nextDelta;
+            CGAffineTransform prevT = CGAffineTransformMakeTranslation(round(prevShift), 0);
+            CGAffineTransform nextT = CGAffineTransformMakeTranslation(round(nextShift), 0);
+            if (!CGAffineTransformEqualToTransform(prevArr.transform, prevT)) prevArr.transform = prevT;
+            if (!CGAffineTransformEqualToTransform(nextArr.transform, nextT)) nextArr.transform = nextT;
+        } else {
+            enforceIdentityTransform(prevArr);
+            enforceIdentityTransform(nextArr);
+        }
     } else {
-        if (!CGAffineTransformEqualToTransform(prevArr.transform, CGAffineTransformIdentity)) prevArr.transform = CGAffineTransformIdentity;
-        if (!CGAffineTransformEqualToTransform(nextArr.transform, CGAffineTransformIdentity)) nextArr.transform = CGAffineTransformIdentity;
+        enforceIdentityTransform(prevArr);
+        enforceIdentityTransform(nextArr);
     }
 }
 
 static void alignScrubBarToEdgeMargin(UIView *host);
 static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, NSString *symbol);
 static void playGlyph(UIView *host);
-static char kAlignedWidthsKey;
+static void syncRollingTimeViews(void);
+static BOOL sg_inReconcileControls;
+
+static void reconcileTransportControlsIn(UIView *host) {
+    if (!host || sg_inReconcileControls) return;
+    if (host.bounds.size.width < 120.0 || host.bounds.size.height < 20.0) return;
+    sg_inReconcileControls = YES;
+    sg_controlsHost = host;
+    layoutControlRow(host);
+    skipGlyph(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
+    skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
+    playGlyph(host);
+    applyTransportSideControls(host);
+    sg_inReconcileControls = NO;
+}
+
+void SGRPlayerReconcileControlsLayout(void) {
+    if (SGRPlayerIsTransitioning() || SGRPlayerOverlayIsTransitioning()) return;
+    if (sg_controlsHost && sg_controlsHost.window) {
+        reconcileTransportControlsIn(sg_controlsHost);
+    }
+    if (sg_durationHost && sg_durationHost.window) {
+        alignScrubBarToEdgeMargin(sg_durationHost);
+        syncRollingTimeViews();
+    }
+}
 
 void SGRPlayerRefreshControlsLayout(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (SGRPlayerIsTransitioning()) return;
-        if (sg_controlsHost && sg_controlsHost.window) {
-            layoutControlRow(sg_controlsHost);
-            skipGlyph(sg_controlsHost, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
-            skipGlyph(sg_controlsHost, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
-            playGlyph(sg_controlsHost);
-            applyTransportSideControls(sg_controlsHost);
-        }
-        if (sg_durationHost && sg_durationHost.window) {
-            UIView *slider = SGRFindByIdentifier(sg_durationHost, @"SPTNowPlayingSliderV2", &kSliderKey);
-            if (slider) objc_setAssociatedObject(slider, &kAlignedWidthsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            alignScrubBarToEdgeMargin(sg_durationHost);
-        }
+        SGRPlayerReconcileControlsLayout();
     });
 }
 
@@ -480,7 +505,12 @@ static void playGlyph(UIView *host) {
     }
     UIImageView *disc = nil;
     for (UIView *sub in button.subviews) {
-        if ([sub isKindOfClass:UIImageView.class] && CGSizeEqualToSize(sub.bounds.size, button.bounds.size)) disc = (UIImageView *)sub;
+        if ([sub isKindOfClass:UIImageView.class] &&
+            fabs(sub.bounds.size.width - button.bounds.size.width) <= 2.0 &&
+            fabs(sub.bounds.size.height - button.bounds.size.height) <= 2.0 &&
+            sub.bounds.size.width > 1.0) {
+            disc = (UIImageView *)sub;
+        }
     }
     if (!disc) {
         logMissing(@"the play button's disc");
@@ -513,7 +543,7 @@ static void playGlyph(UIView *host) {
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
     sg_controlsHost = host;
-    applyTransportSideControls(host);
+    reconcileTransportControlsIn(host);
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -521,7 +551,7 @@ static void playGlyph(UIView *host) {
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
     sg_controlsHost = host;
-    applyTransportSideControls(host);
+    reconcileTransportControlsIn(host);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -529,12 +559,7 @@ static void playGlyph(UIView *host) {
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
     // The unit lays out before its row does, and the glyphs are centred on the buttons in it.
-    layoutControlRow(host);
-    sg_controlsHost = host;
-    skipGlyph(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
-    skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
-    playGlyph(host);
-    applyTransportSideControls(host);
+    reconcileTransportControlsIn(host);
 }
 %end
 
@@ -593,6 +618,11 @@ static NSTimer *sg_syncedTimer;
 static NSInteger sg_lastSyncedElapsed = -1;
 static NSInteger sg_lastSyncedDuration = -1;
 static NSString *sg_lastSyncedTrackURI;
+
+static void syncRollingTimeViews(void) {
+    if (sg_elapsedRolling && sg_elapsedRolling.window) [sg_elapsedRolling syncFromSource];
+    if (sg_remainingRolling && sg_remainingRolling.window) [sg_remainingRolling syncFromSource];
+}
 
 static NSString *formatTimeSec(NSInteger totalSec, BOOL negative) {
     if (totalSec < 0) totalSec = 0;
@@ -805,7 +835,7 @@ static void updateSyncedTimerSchedule(void) {
     }
     [self updateContainerFrameForWidth:totalW];
     CGFloat h = MAX(self.bounds.size.height, ceil(_monoFont.lineHeight));
-    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW - 1.0) : 0.0;
+    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
     for (NSUInteger i = 0; i < _slotLabels.count && i < widths.count; i++) {
         CGFloat w = widths[i].doubleValue;
         UILabel *slot = _slotLabels[i];
@@ -825,8 +855,10 @@ static void updateSyncedTimerSchedule(void) {
     NSString *fallback = src.text ?: src.attributedText.string ?: @"";
     if (!_currentText.length && fallback.length) {
         [self applyText:fallback];
+    } else if (_currentText.length) {
+        [self layoutSlotsForText:_currentText];
     } else {
-        [self updateContainerFrameForWidth:[self totalWidthForText:_currentText ?: fallback]];
+        [self updateContainerFrameForWidth:[self totalWidthForText:fallback]];
     }
     triggerSyncedTimerUpdate();
     updateSyncedTimerSchedule();
@@ -872,7 +904,7 @@ static void updateSyncedTimerSchedule(void) {
 
     // Precompute exact untransformed slot frames before setting any animation transforms.
     NSMutableArray<NSValue *> *slotFrames = [NSMutableArray arrayWithCapacity:next.length];
-    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW - 2.0) : 0.0;
+    CGFloat x = _rightAligned ? (self.bounds.size.width - totalW) : 0.0;
     for (NSUInteger i = 0; i < next.length; i++) {
         CGFloat w = [self slotWidthForChar:[next substringWithRange:NSMakeRange(i, 1)]];
         [slotFrames addObject:[NSValue valueWithCGRect:CGRectMake(x, 0, w, h)]];
@@ -941,175 +973,324 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
     return label;
 }
 
-static BOOL isLeadingAttrCtrl(NSLayoutAttribute a) {
-    return a == NSLayoutAttributeLeading || a == NSLayoutAttributeLeft;
+static BOOL isAncestorOrGuideForView(id item, UIView *view) {
+    if (!item || !view) return NO;
+    if ([item isKindOfClass:UIView.class]) {
+        UIView *ancestor = (UIView *)item;
+        return ancestor != view && [view isDescendantOfView:ancestor];
+    }
+    if ([item isKindOfClass:UILayoutGuide.class]) {
+        UIView *owner = ((UILayoutGuide *)item).owningView;
+        return owner != nil && (owner == view || [view isDescendantOfView:owner]);
+    }
+    return NO;
 }
 
-static BOOL isTrailingAttrCtrl(NSLayoutAttribute a) {
-    return a == NSLayoutAttributeTrailing || a == NSLayoutAttributeRight;
+static BOOL isHorizontalConstraintForTarget(NSLayoutConstraint *c, UIView *target) {
+    if (!c || !c.active) return NO;
+    NSLayoutAttribute a = NSLayoutAttributeNotAnAttribute;
+    if (c.firstItem == target) a = c.firstAttribute;
+    else if (c.secondItem == target) a = c.secondAttribute;
+    else return NO;
+    return a == NSLayoutAttributeLeading || a == NSLayoutAttributeLeft || a == NSLayoutAttributeLeadingMargin
+        || a == NSLayoutAttributeTrailing || a == NSLayoutAttributeRight || a == NSLayoutAttributeTrailingMargin
+        || a == NSLayoutAttributeWidth || a == NSLayoutAttributeCenterX || a == NSLayoutAttributeCenterXWithinMargins;
 }
 
+static BOOL adjustEdgeConstraintByDelta(NSLayoutConstraint *c, UIView *target, CGFloat deltaLeft, CGFloat deltaRight, BOOL rtl) {
+    if (!c || !c.active || c.relation != NSLayoutRelationEqual || fabs(c.multiplier - 1.0) > 0.001) return NO;
+    BOOL isFirst = (c.firstItem == target);
+    BOOL isSecond = (!isFirst && c.secondItem == target);
+    if (!isFirst && !isSecond) return NO;
+    id other = isFirst ? c.secondItem : c.firstItem;
+    if (!isAncestorOrGuideForView(other, target)) return NO;
+
+    NSLayoutAttribute attr = isFirst ? c.firstAttribute : c.secondAttribute;
+    CGFloat delta = 0.0;
+    if (attr == NSLayoutAttributeLeft) {
+        delta = deltaLeft;
+    } else if (attr == NSLayoutAttributeRight) {
+        delta = deltaRight;
+    } else if (attr == NSLayoutAttributeLeading || attr == NSLayoutAttributeLeadingMargin) {
+        delta = rtl ? -deltaRight : deltaLeft;
+    } else if (attr == NSLayoutAttributeTrailing || attr == NSLayoutAttributeTrailingMargin) {
+        delta = rtl ? -deltaLeft : deltaRight;
+    } else {
+        return NO;
+    }
+
+    CGFloat signedDelta = isFirst ? delta : -delta;
+    if (fabs(signedDelta) <= 0.25) return NO;
+    c.constant += signedDelta;
+    return YES;
+}
+
+static BOOL adjustWidthConstraintByDelta(NSLayoutConstraint *c, UIView *target, CGFloat wantW, CGFloat curW) {
+    if (!c || !c.active || c.relation != NSLayoutRelationEqual || fabs(c.multiplier - 1.0) > 0.001) return NO;
+    if (c.firstItem != target || c.firstAttribute != NSLayoutAttributeWidth) return NO;
+    if (c.secondItem != nil && !(c.secondAttribute == NSLayoutAttributeWidth && isAncestorOrGuideForView(c.secondItem, target))) {
+        return NO;
+    }
+    CGFloat dw = wantW - curW;
+    if (fabs(dw) <= 0.25) return NO;
+    c.constant += dw;
+    return YES;
+}
+
+static char kSliderPinLeadKey, kSliderPinTrailKey, kSliderLastWidthKey;
 static BOOL sg_inAlignScrub = NO;
 
-static void alignScrubBarToEdgeMargin(UIView *host) {
-    if (sg_inAlignScrub) return;
-    if (!host || host.bounds.size.width < 120.0 || SGRPlayerIsTransitioning()) return;
-    UIView *slider = SGRFindByIdentifier(host, @"SPTNowPlayingSliderV2", &kSliderKey);
-    if (!slider || slider.bounds.size.width < 40.0) return;
+static void syncSliderTrackLayersToLiveWidth(UISlider *slider, CGFloat prevWidth) {
+    if (!slider) return;
+    CGRect b = slider.bounds;
+    CGFloat w = b.size.width;
+    CGFloat h = b.size.height;
+    if (w < 120.0 || h < 1.0) return;
 
-    // Skip redundant transform measurement/re-assignment once cleanly aligned for current host+slider width.
-    CGSize curPair = CGSizeMake(round(host.bounds.size.width * 2.0), round(slider.bounds.size.width * 2.0));
-    NSValue *prevPair = objc_getAssociatedObject(slider, &kAlignedWidthsKey);
-    if (prevPair && CGSizeEqualToSize(prevPair.CGSizeValue, curPair)) return;
+    if (slider.clipsToBounds) slider.clipsToBounds = NO;
 
-    sg_inAlignScrub = YES;
+    // Never allow a stale narrow layer mask to clip the right side of the scrubber track.
+    CALayer *mask = slider.layer.mask;
+    if (mask && fabs(mask.frame.size.width - w) > 0.5) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        mask.frame = b;
+        [CATransaction commit];
+    }
 
-    // Always reset transform to identity BEFORE measuring track bounds so overhang never compounds!
-    CGAffineTransform prevTx = slider.transform;
-    slider.transform = CGAffineTransformIdentity;
-
-    // Locate the outermost non-full-width row/wrapper containing the slider inside DurationElementUnit.
-    UIView *target = slider;
-    for (UIView *v = slider; v && v != host; v = v.superview) {
-        if (v.superview && v.superview.bounds.size.width >= host.bounds.size.width - 1.0 &&
-            v.bounds.size.width < host.bounds.size.width - 1.0) {
-            target = v;
-            break;
+    // Keep UIKit / Spotify visual element containers synchronized to live slider.bounds.
+    for (UIView *sub in slider.subviews) {
+        if (sub.hidden || sub.alpha < 0.01) continue;
+        NSString *cls = NSStringFromClass(sub.class);
+        BOOL isVisualElem = [cls containsString:@"VisualElement"] || [cls containsString:@"TrackContainer"];
+        BOOL matchesPrevFull = (prevWidth >= 80.0 && fabs(sub.bounds.size.width - prevWidth) <= 2.5 && sub.bounds.size.height >= h * 0.5);
+        if ((isVisualElem || matchesPrevFull) && !CGRectEqualToRect(sub.frame, b)) {
+            sub.frame = b;
+            [sub setNeedsLayout];
         }
     }
 
-    UIView *parent = target.superview ?: host;
+    // Recompute any full-width background track sublayer frame & pill corner radius if it lagged
+    // behind a bounds expansion, without ever stretching an active elapsed/buffered fill to 100%.
+    float span = slider.maximumValue - slider.minimumValue;
+    CGFloat norm = (span > 0.0f) ? MAX(0.0, MIN(1.0, (double)(slider.value - slider.minimumValue) / (double)span)) : 0.0;
+    CGFloat expectedFillW = norm * w;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *layer in slider.layer.sublayers) {
+        if (layer.hidden || layer.opacity < 0.01f) continue;
+        CGRect lf = layer.frame;
+        if (lf.size.height < 1.0 || lf.size.height > 16.0) continue;
+        BOOL wasPrevFull = (prevWidth >= 80.0 && fabs(lf.size.width - prevWidth) <= 2.5);
+        BOOL looksLikeStaleBg = (lf.size.width >= w * 0.55 && lf.size.width < w - 1.0 && fabs(lf.size.width - expectedFillW) > 6.0);
+        if (wasPrevFull || looksLikeStaleBg) {
+            lf.origin.x = 0.0;
+            lf.size.width = w;
+            layer.frame = lf;
+            if (layer.cornerRadius > 0.1) {
+                layer.cornerRadius = lf.size.height * 0.5;
+            }
+        }
+    }
+    [CATransaction commit];
+}
+
+static void alignScrubBarToEdgeMargin(UIView *host) {
+    if (sg_inAlignScrub) return;
+    if (!host || host.bounds.size.width < 120.0 || SGRPlayerIsTransitioning() || SGRPlayerOverlayIsTransitioning()) return;
+    UIView *slider = SGRFindByIdentifier(host, @"SPTNowPlayingSliderV2", &kSliderKey);
+    if (!slider || !slider.superview || slider.bounds.size.height < 1.0) return;
+
     CGFloat wantLead = SGRPlayerEdgeMargin;
-    CGFloat wantTrail = SGRPlayerEdgeMargin;
-    CGFloat wantMaxX = host.bounds.size.width - wantTrail;
+    CGFloat wantMaxX = host.bounds.size.width - SGRPlayerEdgeMargin;
     CGFloat wantW = MAX(80.0, wantMaxX - wantLead);
 
-    // Clear any internal layout margins on intermediate stack/container views so they don't add inset.
-    for (UIView *v = slider.superview; v && v != host; v = v.superview) {
+    // O(1) live invariant check: skip all work when slider already spans [wantLead, wantMaxX] at identity transform.
+    CGRect curRect = [host convertRect:slider.bounds fromView:slider];
+    if (CGAffineTransformIsIdentity(slider.transform) &&
+        fabs(CGRectGetMinX(curRect) - wantLead) <= 0.5 &&
+        fabs(CGRectGetMaxX(curRect) - wantMaxX) <= 0.5) {
+        if (slider.clipsToBounds) slider.clipsToBounds = NO;
+        return;
+    }
+
+    sg_inAlignScrub = YES;
+    BOOL rtl = (host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft);
+
+    // Always remove any legacy horizontal scale/translation transform on the slider itself so
+    // track width, thumb shape, and drag scrub hit-testing stay 1:1 with live slider.bounds.
+    enforceIdentityTransform(slider);
+    CGFloat oldSliderW = slider.bounds.size.width;
+
+    // Build top-down ancestor chain from host's direct child down to slider.
+    NSMutableArray<UIView *> *chain = [NSMutableArray array];
+    for (UIView *v = slider; v && v != host; v = v.superview) {
+        [chain insertObject:v atIndex:0];
+    }
+
+    // Remove clipping and horizontal layout margins on intermediate non-scroll containers.
+    BOOL clearedMargins = NO;
+    for (UIView *v in chain) {
+        if (![v isKindOfClass:UIScrollView.class] && v.clipsToBounds) v.clipsToBounds = NO;
+        if (v != slider) normalizeControlTransform(v);
         if ([v isKindOfClass:UIStackView.class]) {
             UIStackView *sv = (UIStackView *)v;
-            if (sv.isLayoutMarginsRelativeArrangement && (sv.directionalLayoutMargins.leading > 0.5 || sv.directionalLayoutMargins.trailing > 0.5)) {
+            if (sv.axis == UILayoutConstraintAxisVertical && sv.isLayoutMarginsRelativeArrangement &&
+                (sv.directionalLayoutMargins.leading > 0.5 || sv.directionalLayoutMargins.trailing > 0.5)) {
                 NSDirectionalEdgeInsets m = sv.directionalLayoutMargins;
                 m.leading = 0.0;
                 m.trailing = 0.0;
                 sv.directionalLayoutMargins = m;
+                clearedMargins = YES;
             }
         }
     }
+    if (clearedMargins) [host layoutIfNeeded];
 
-    // Measure the slider's true painted track rect in `host` coordinates (scanning both subviews and
-    // sublayers so custom capsule tracks drawn directly with CALayer/CAShapeLayer are caught).
-    CGRect sliderRectInHost = [host convertRect:slider.bounds fromView:slider];
-    __block CGRect trackRectInHost = CGRectNull;
-    SGForEachView(slider, ^(UIView *v) {
-        if (v == slider || v.hidden || v.alpha < 0.01) return;
-        CGFloat h = v.bounds.size.height;
-        CGFloat w = v.bounds.size.width;
-        if (h > 0.5 && h <= 24.0 && w > slider.bounds.size.width * 0.55) {
-            CGRect r = [host convertRect:v.bounds fromView:v];
-            if (CGRectIsNull(trackRectInHost) || r.size.width > trackRectInHost.size.width) {
-                trackRectInHost = r;
-            }
+    // Walk top-down adjusting existing equality constraints by exact delta against live host edges
+    // (automatically accounts for layoutMarginsGuide / safeAreaLayoutGuide without double-insetting).
+    for (UIView *v in chain) {
+        CGRect vr = [host convertRect:v.bounds fromView:v];
+        CGFloat curMinX = CGRectGetMinX(vr);
+        CGFloat curMaxX = CGRectGetMaxX(vr);
+        CGFloat curW = vr.size.width;
+        if (v != slider && curMinX <= wantLead + 0.5 && curMaxX >= wantMaxX - 0.5) {
+            continue;
         }
-    });
-    if (CGRectIsNull(trackRectInHost)) {
-        for (CALayer *sub in slider.layer.sublayers) {
-            if (sub.hidden || sub.opacity < 0.01) continue;
-            CGFloat h = sub.bounds.size.height;
-            CGFloat w = sub.bounds.size.width;
-            if (h > 0.5 && h <= 24.0 && w > slider.bounds.size.width * 0.55) {
-                CGRect r = [host.layer convertRect:sub.bounds fromLayer:sub];
-                if (CGRectIsNull(trackRectInHost) || r.size.width > trackRectInHost.size.width) {
-                    trackRectInHost = r;
+        CGFloat deltaLeft = wantLead - curMinX;
+        CGFloat deltaRight = wantMaxX - curMaxX;
+        if (fabs(deltaLeft) <= 0.5 && fabs(deltaRight) <= 0.5) continue;
+
+        NSMutableArray<UIView *> *owners = [NSMutableArray array];
+        for (UIView *o = v; o; o = o.superview) {
+            [owners addObject:o];
+            if (o == host) break;
+        }
+
+        BOOL mutated = NO;
+        for (UIView *owner in owners) {
+            for (NSLayoutConstraint *c in owner.constraints) {
+                if (adjustEdgeConstraintByDelta(c, v, deltaLeft, deltaRight, rtl)) {
+                    mutated = YES;
+                } else if (adjustWidthConstraintByDelta(c, v, wantW, curW)) {
+                    mutated = YES;
                 }
             }
         }
-    }
-    if (CGRectIsNull(trackRectInHost) && [slider isKindOfClass:UISlider.class]) {
-        CGRect tr = [(UISlider *)slider trackRectForBounds:slider.bounds];
-        if (!CGRectIsEmpty(tr) && tr.size.width > 40.0) {
-            trackRectInHost = [host convertRect:tr fromView:slider];
-        }
+        if (mutated) [host layoutIfNeeded];
     }
 
-    CGFloat leftOverhang = 0.0;
-    CGFloat rightOverhang = 0.0;
-    if (!CGRectIsNull(trackRectInHost) && trackRectInHost.size.width > 40.0) {
-        leftOverhang = MAX(0.0, CGRectGetMinX(sliderRectInHost) - CGRectGetMinX(trackRectInHost));
-        rightOverhang = MAX(0.0, CGRectGetMaxX(trackRectInHost) - CGRectGetMaxX(sliderRectInHost));
-    }
-
-    // Update Auto Layout leading/trailing constraints owned by any ancestor between `parent` and `host`.
-    CGFloat targetLeadInParent = wantLead + leftOverhang;
-    CGFloat targetTrailInParent = wantTrail + rightOverhang;
-    NSMutableArray<UIView *> *owners = [NSMutableArray array];
-    for (UIView *o = parent; o; o = o.superview) {
-        [owners addObject:o];
-        if (o == host) break;
-    }
-    BOOL updatedConstraint = NO;
-    for (UIView *owner in owners) {
-        for (NSLayoutConstraint *c in owner.constraints) {
-            if (c.firstItem == target && isLeadingAttrCtrl(c.firstAttribute)) {
-                if (fabs(c.constant - targetLeadInParent) > 0.25) { c.constant = targetLeadInParent; updatedConstraint = YES; }
-            } else if (c.secondItem == target && isLeadingAttrCtrl(c.secondAttribute)) {
-                if (fabs(c.constant + targetLeadInParent) > 0.25) { c.constant = -targetLeadInParent; updatedConstraint = YES; }
-            } else if (c.firstItem == target && isTrailingAttrCtrl(c.firstAttribute)) {
-                if (fabs(c.constant + targetTrailInParent) > 0.25) { c.constant = -targetTrailInParent; updatedConstraint = YES; }
-            } else if (c.secondItem == target && isTrailingAttrCtrl(c.secondAttribute)) {
-                if (fabs(c.constant - targetTrailInParent) > 0.25) { c.constant = targetTrailInParent; updatedConstraint = YES; }
+    // Re-verify live slider edges in host; if Spotify pinned slider to a narrower sibling/guide
+    // or laid it out without standard ancestor constraints, pin slider strictly to host's exact
+    // [SGRPlayerEdgeMargin, host.width - SGRPlayerEdgeMargin] horizontal edges.
+    CGRect postRect = [host convertRect:slider.bounds fromView:slider];
+    BOOL stillOff = (fabs(CGRectGetMinX(postRect) - wantLead) > 0.75 || fabs(CGRectGetMaxX(postRect) - wantMaxX) > 0.75);
+    if (stillOff) {
+        if (slider.translatesAutoresizingMaskIntoConstraints) {
+            CGRect desiredInHost = CGRectMake(wantLead, postRect.origin.y, wantW, postRect.size.height);
+            CGRect desiredInParent = [slider.superview convertRect:desiredInHost fromView:host];
+            if (!CGRectEqualToRect(slider.frame, desiredInParent)) {
+                slider.frame = desiredInParent;
             }
+        } else {
+            NSLayoutConstraint *pinLead = objc_getAssociatedObject(slider, &kSliderPinLeadKey);
+            NSLayoutConstraint *pinTrail = objc_getAssociatedObject(slider, &kSliderPinTrailKey);
+
+            NSMutableArray<UIView *> *owners = [NSMutableArray array];
+            for (UIView *o = slider; o; o = o.superview) {
+                [owners addObject:o];
+                if (o == host) break;
+            }
+            if ([slider.superview isKindOfClass:UIStackView.class]) {
+                UIStackView *parentStack = (UIStackView *)slider.superview;
+                if (parentStack.axis == UILayoutConstraintAxisVertical && parentStack.alignment != UIStackViewAlignmentFill) {
+                    parentStack.alignment = UIStackViewAlignmentFill;
+                }
+            }
+            for (UIView *owner in owners) {
+                BOOL isStackOwner = [owner isKindOfClass:UIStackView.class];
+                for (NSLayoutConstraint *c in [owner.constraints copy]) {
+                    if (c == pinLead || c == pinTrail) continue;
+                    if (isStackOwner && [c.identifier hasPrefix:@"UISV-"]) continue;
+                    if (isHorizontalConstraintForTarget(c, slider)) {
+                        c.active = NO;
+                    }
+                }
+            }
+
+            if (!pinLead || pinLead.secondItem != host) {
+                pinLead.active = NO;
+                pinLead = [slider.leftAnchor constraintEqualToAnchor:host.leftAnchor constant:wantLead];
+                pinLead.priority = UILayoutPriorityRequired - 1;
+                objc_setAssociatedObject(slider, &kSliderPinLeadKey, pinLead, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (!pinTrail || pinTrail.secondItem != host) {
+                pinTrail.active = NO;
+                pinTrail = [slider.rightAnchor constraintEqualToAnchor:host.rightAnchor constant:-SGRPlayerEdgeMargin];
+                pinTrail.priority = UILayoutPriorityRequired - 1;
+                objc_setAssociatedObject(slider, &kSliderPinTrailKey, pinTrail, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (fabs(pinLead.constant - wantLead) > 0.25) pinLead.constant = wantLead;
+            if (fabs(pinTrail.constant + SGRPlayerEdgeMargin) > 0.25) pinTrail.constant = -SGRPlayerEdgeMargin;
+            if (!pinLead.active) pinLead.active = YES;
+            if (!pinTrail.active) pinTrail.active = YES;
+            [host layoutIfNeeded];
         }
     }
-    if (updatedConstraint) [host layoutIfNeeded];
 
-    // Measure the true final untransformed visual track edges and eliminate any remaining 2-6pt
-    // cap/thumb overhang via a precise horizontal transform on `slider` (survives Auto Layout).
-    CGRect finalTrack = CGRectNull;
-    __block CGRect found = CGRectNull;
-    SGForEachView(slider, ^(UIView *v) {
-        if (v == slider || v.hidden || v.alpha < 0.01) return;
-        CGFloat h = v.bounds.size.height;
-        CGFloat w = v.bounds.size.width;
-        if (h > 0.5 && h <= 24.0 && w > slider.bounds.size.width * 0.55) {
-            CGRect r = [host convertRect:v.bounds fromView:v];
-            if (CGRectIsNull(found) || r.size.width > found.size.width) found = r;
-        }
-    });
-    if (!CGRectIsNull(found)) finalTrack = found;
-    else if ([slider isKindOfClass:UISlider.class]) {
-        CGRect tr = [(UISlider *)slider trackRectForBounds:slider.bounds];
-        if (tr.size.width > 40.0) finalTrack = [host convertRect:tr fromView:slider];
+    if ([slider isKindOfClass:UISlider.class]) {
+        syncSliderTrackLayersToLiveWidth((UISlider *)slider, oldSliderW);
     }
-    if (CGRectIsNull(finalTrack)) finalTrack = [host convertRect:slider.bounds fromView:slider];
-
-    CGFloat dx = wantLead - CGRectGetMinX(finalTrack);
-    CGFloat dRight = wantMaxX - CGRectGetMaxX(finalTrack);
-    CGFloat curW = finalTrack.size.width;
-    CGAffineTransform nextTx = CGAffineTransformIdentity;
-    if (fabs(dx) > 0.25 || fabs(dRight) > 0.25) {
-        CGFloat scaleX = (curW > 40.0 && fabs(curW - wantW) > 0.5 && fabs(curW - wantW) < 28.0) ? (wantW / curW) : 1.0;
-        CGFloat finalMidX = CGRectGetMidX(finalTrack);
-        CGFloat wantMidX = wantLead + wantW * 0.5;
-        CGFloat shiftX = (scaleX != 1.0) ? (wantMidX - finalMidX) : (fabs(dx) < 28.0 ? dx : 0.0);
-        nextTx = CGAffineTransformConcat(CGAffineTransformMakeScale(scaleX, 1.0),
-                                         CGAffineTransformMakeTranslation(round(shiftX * 2.0) / 2.0, 0.0));
-    }
-    if (!CGAffineTransformEqualToTransform(prevTx, nextTx) || !CGAffineTransformEqualToTransform(slider.transform, nextTx)) {
-        slider.transform = nextTx;
-    }
-    if (!CGRectIsNull(found) || slider.bounds.size.width > 120.0) {
-        CGSize finalPair = CGSizeMake(round(host.bounds.size.width * 2.0), round(slider.bounds.size.width * 2.0));
-        objc_setAssociatedObject(slider, &kAlignedWidthsKey, [NSValue valueWithCGSize:finalPair], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (fabs(slider.bounds.size.width - oldSliderW) > 0.5) {
+        [slider setNeedsLayout];
+        [slider layoutIfNeeded];
+        [slider setNeedsDisplay];
     }
 
+    CGRect finalRect = [host convertRect:slider.bounds fromView:slider];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        SGLog(@"redesign player: scrub aligned to %.1f..%.1f (raw track %.1f..%.1f, tx %.1f)",
-              wantLead, wantMaxX, CGRectGetMinX(finalTrack), CGRectGetMaxX(finalTrack), nextTx.tx);
+        SGLog(@"redesign player: scrub aligned to %.1f..%.1f (live slider %.1f..%.1f, width %.1f)",
+              wantLead, wantMaxX, CGRectGetMinX(finalRect), CGRectGetMaxX(finalRect), finalRect.size.width);
     });
     sg_inAlignScrub = NO;
 }
+
+%hook _TtCO17NowPlaying_ECMKit11ProgressBar6Slider
+- (CGRect)trackRectForBounds:(CGRect)bounds {
+    CGRect r = %orig(bounds);
+    if ([((UIView *)self).accessibilityIdentifier isEqualToString:@"SPTNowPlayingSliderV2"] &&
+        bounds.size.width >= 120.0 && r.size.height > 0.0) {
+        return CGRectMake(0.0, r.origin.y, bounds.size.width, r.size.height);
+    }
+    return r;
+}
+
+- (void)layoutSubviews {
+    %orig;
+    UISlider *slider = (UISlider *)self;
+    if (![slider.accessibilityIdentifier isEqualToString:@"SPTNowPlayingSliderV2"] || slider.bounds.size.width < 120.0) return;
+    NSNumber *prevObj = objc_getAssociatedObject(slider, &kSliderLastWidthKey);
+    CGFloat prevW = prevObj ? prevObj.doubleValue : 0.0;
+    CGFloat curW = slider.bounds.size.width;
+    syncSliderTrackLayersToLiveWidth(slider, prevW);
+    if (fabs(curW - prevW) > 0.5) {
+        objc_setAssociatedObject(slider, &kSliderLastWidthKey, @(curW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [slider setNeedsDisplay];
+    }
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *v = (UIView *)self;
+    if ([v.accessibilityIdentifier isEqualToString:@"SPTNowPlayingSliderV2"]) {
+        CGRect b = v.bounds;
+        CGFloat dy = MAX(0.0, (44.0 - b.size.height) * 0.5);
+        if (CGRectContainsPoint(CGRectInset(b, -12.0, -dy), point)) return YES;
+    }
+    return %orig;
+}
+%end
 
 // The action the play button's own UIButton sends (objc-methods.txt: -[PlayButtonView uiButtonTapped]).
 // Only the player's button turns the glyph: the sticky header and every page with a play button of
@@ -1151,6 +1332,7 @@ static void alignScrubBarToEdgeMargin(UIView *host) {
     SGRequireClasses(@[
         @"_TtC20NowPlaying_ModesImpl28PlaybackControlsElementsUnit",
         @"_TtC20NowPlaying_ModesImpl19DurationElementUnit",
+        @"_TtCO17NowPlaying_ECMKit11ProgressBar6Slider",
         @"_TtC28EncoreConsumerMobile_BaseKit14PlayButtonView",
         @"SPTEncoreIconView",
     ]);

@@ -1002,6 +1002,9 @@ static id sg_canvasTransitionToken;
         [sg_npCanvasView syncActiveVisualState];
     }, ^(__unused id owner) {
         [[SGCanvasManager shared] setPlayerTransitioning:NO];
+        if (sg_npPlane && sg_npPlane.window) {
+            sg_npPlaneOnScreen = YES;
+        }
         SGRPlayerCanvasRefreshVisibility();
     });
 

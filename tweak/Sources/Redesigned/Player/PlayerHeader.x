@@ -1,7 +1,10 @@
 // Player redesign: Apple Music top pull-down grabber handle, with the ⋯ action button moved down
 // beside the song title & Add button (so it rides cleanly up beside the thumbnail when Lyrics or
 // Inline Queue opens, matching Apple Music).
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
+#import <string.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Player/PlayerState.h"
@@ -9,7 +12,7 @@
 #import "Player.h"
 #import "PlayerMenu.h"
 
-static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kOrigLeftFadeKey, kLastMaskScrollingKey, kStarLockTrailingKey, kFadeMaskViewKey;
+static char kCloseKey, kMoreKey, kGrabberKey, kMovedMoreKey, kQuickLyricsKey, kQuickQueueKey, kAddKey, kStarGlyphKey, kStarTapKey, kLikedStateKey, kTitleLabelKey, kMaxWidthKey, kZeroWidthKey, kLastRoomKey, kLastOpenKey, kStarLockTrailingKey, kManagedMarqueeKey, kLabelMaskViewKey, kLabelMaskWidthKey, kLabelMaskStateKey, kLabelPrevBoundsWidthKey, kMarqueeClassSwizzledKey;
 static const CGFloat kHeaderEdgeMargin = SGRPlayerEdgeMargin;
 static const CGFloat kHeaderInlineThumbSide = 66.0;
 static const CGFloat kHeaderInlineThumbGap = 12.0;
@@ -197,32 +200,30 @@ static CGRect visualRectForButton(UIView *arranged, UIView *host) {
     return outer.size.width >= 38.0 ? CGRectInset(outer, 10.0, 0.0) : outer;
 }
 
-static BOOL marqueeIsScrolling(UIView *marquee) {
-    if (!marquee) return NO;
-    __block BOOL scrolling = NO;
-    SGForEachView(marquee, ^(UIView *child) {
-        if (scrolling) return;
-        if ([child isKindOfClass:UIScrollView.class]) {
-            UIScrollView *sv = (UIScrollView *)child;
-            CALayer *pres = sv.layer.presentationLayer ?: sv.layer;
-            if (fabs(sv.contentOffset.x) > 1.0 || fabs(pres.bounds.origin.x) > 1.0) {
-                scrolling = YES;
-                return;
-            }
-        }
-        CALayer *pres = child.layer.presentationLayer ?: child.layer;
-        if (fabs(pres.affineTransform.tx) > 1.0 || fabs(child.transform.tx) > 1.0) {
-            scrolling = YES;
-            return;
-        }
-        if ([child isKindOfClass:UILabel.class] || child.layer.animationKeys.count > 0) {
-            if (pres.frame.origin.x < -1.0 || fabs(pres.position.x - child.layer.position.x) > 1.0) {
-                scrolling = YES;
-            }
-        }
-    });
-    return scrolling;
+static BOOL sg_headerTransitioning;
+static BOOL sg_inMarqueeLayoutSync;
+
+static BOOL isMarqueeView(UIView *v) {
+    return v && [NSStringFromClass(v.class) localizedCaseInsensitiveContainsString:@"marquee"];
 }
+
+// UIView-backed gradient mask attached per-MarqueeLabel so Title and Artist never bleed fade masks
+// onto each other, and UIKit animates mask frame/bounds in lockstep with the active spring animator.
+@interface SGRHeaderFadeMaskView : UIView
+@end
+
+@implementation SGRHeaderFadeMaskView
++ (Class)layerClass { return CAGradientLayer.class; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    CAGradientLayer *g = (CAGradientLayer *)self.layer;
+    g.startPoint = CGPointMake(0.0, 0.5);
+    g.endPoint = CGPointMake(1.0, 0.5);
+    return self;
+}
+@end
 
 static NSDictionary *marqueeMaskNoActions(void) {
     static NSDictionary *none;
@@ -234,68 +235,279 @@ static NSDictionary *marqueeMaskNoActions(void) {
     return none;
 }
 
-static void syncGradientLayerLeftFade(CAGradientLayer *grad, BOOL scrolling, BOOL isPaused) {
-    if (!grad || grad.colors.count < 3) return;
-    // Only touch horizontal gradients (startPoint.x != endPoint.x).
-    if (fabs(grad.endPoint.x - grad.startPoint.x) < 0.25) return;
-    BOOL wantLeftFade = scrolling && !isPaused;
-    NSNumber *prev = objc_getAssociatedObject(grad, &kLastMaskScrollingKey);
-    if (prev && prev.boolValue == wantLeftFade && grad.colors.count == 4) return;
-    objc_setAssociatedObject(grad, &kLastMaskScrollingKey, @(wantLeftFade), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    NSNumber *origLeft = objc_getAssociatedObject(grad, &kOrigLeftFadeKey);
-    if (!origLeft) {
-        CGFloat saved = 0.06;
-        if (grad.locations.count >= 4) {
-            CGFloat loc1 = grad.locations[1].doubleValue;
-            if (loc1 > 0.005 && loc1 < 0.35) saved = loc1;
-        }
-        origLeft = @(saved);
-        objc_setAssociatedObject(grad, &kOrigLeftFadeKey, origLeft, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static CGFloat measureLabelNaturalWidth(UILabel *lbl) {
+    if (!lbl) return 0.0;
+    CGFloat maxH = MAX(24.0, lbl.bounds.size.height);
+    NSAttributedString *attr = lbl.attributedText;
+    if (attr.length > 0) {
+        CGRect r = [attr boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, maxH)
+                                      options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading)
+                                      context:nil];
+        if (r.size.width > 0.5) return ceil(r.size.width);
     }
-
-    CGFloat rightStop = 0.90;
-    if (grad.locations.count >= 4) rightStop = grad.locations[2].doubleValue;
-    else if (grad.locations.count == 3) rightStop = grad.locations[1].doubleValue;
-    rightStop = MAX(0.0, MIN(1.0, rightStop));
-
-    id opaque = (id)UIColor.whiteColor.CGColor;
-    id clear = (id)UIColor.clearColor.CGColor;
-    id rightColor = grad.colors.lastObject ?: clear;
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    grad.actions = marqueeMaskNoActions();
-    if (wantLeftFade) {
-        CGFloat leftStop = MIN(rightStop, origLeft.doubleValue);
-        grad.colors = @[clear, opaque, opaque, rightColor];
-        grad.locations = @[@0.0, @(leftStop), @(rightStop), @1.0];
-    } else {
-        grad.colors = @[opaque, opaque, opaque, rightColor];
-        grad.locations = @[@0.0, @0.0, @(rightStop), @1.0];
+    NSString *txt = lbl.text;
+    if (txt.length > 0) {
+        UIFont *font = lbl.font ?: [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+        CGSize sz = [txt sizeWithAttributes:@{NSFontAttributeName: font}];
+        if (sz.width > 0.5) return ceil(sz.width);
     }
-    [CATransaction commit];
+    return 0.0;
 }
 
-static void syncInternalMarqueeMasks(UIView *marquee, BOOL scrolling, BOOL isPaused) {
-    if (!marquee) return;
-    if ([marquee.layer.mask isKindOfClass:CAGradientLayer.class]) {
-        syncGradientLayerLeftFade((CAGradientLayer *)marquee.layer.mask, scrolling, isPaused);
+static CGFloat marqueeNaturalTextWidth(UIView *marquee) {
+    if (!marquee) return 0.0;
+    // If marquee itself is a UILabel subclass, its own text is always the single un-duplicated string.
+    if ([marquee isKindOfClass:UILabel.class]) {
+        CGFloat w = measureLabelNaturalWidth((UILabel *)marquee);
+        if (w > 0.5) return w;
     }
+    __block CGFloat best = 0.0;
     SGForEachView(marquee, ^(UIView *v) {
-        if ([v.layer isKindOfClass:CAGradientLayer.class]) {
-            syncGradientLayerLeftFade((CAGradientLayer *)v.layer, scrolling, isPaused);
+        if (v == marquee || ![v isKindOfClass:UILabel.class]) return;
+        CGFloat w = measureLabelNaturalWidth((UILabel *)v);
+        if (w > best) best = w;
+    });
+    return best;
+}
+
+// Returns strictly positive horizontal scroll displacement past x=0 (in points).
+// Unlike comparing presentation.position.x vs model.position.x (which falsely fires during every
+// Full <-> Compact width resize even on non-scrolling labels like "Bossfight"), this only triggers
+// when content is genuinely scrolled past the leading edge by >0.5pt.
+static CGFloat marqueeActualScrollOffset(UIView *marquee) {
+    if (!marquee || sg_headerTransitioning) return 0.0;
+    BOOL rtl = (marquee.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft);
+    __block CGFloat maxOffset = 0.0;
+    SGForEachView(marquee, ^(UIView *child) {
+        if (child == marquee) return;
+        if ([child isKindOfClass:UIScrollView.class]) {
+            UIScrollView *sv = (UIScrollView *)child;
+            CALayer *pres = sv.layer.presentationLayer ?: sv.layer;
+            CGFloat off = rtl
+                ? MAX(0.0, sv.contentSize.width - sv.bounds.size.width - sv.contentOffset.x)
+                : MAX(sv.contentOffset.x, pres.bounds.origin.x);
+            if (off > maxOffset) maxOffset = off;
+            return;
         }
-        if ([v.layer.mask isKindOfClass:CAGradientLayer.class]) {
-            syncGradientLayerLeftFade((CAGradientLayer *)v.layer.mask, scrolling, isPaused);
+        if ([child isKindOfClass:UILabel.class] || child.layer.animationKeys.count > 0) {
+            CALayer *pres = child.layer.presentationLayer ?: child.layer;
+            CGFloat txOff = rtl
+                ? MAX(pres.affineTransform.tx, child.transform.tx)
+                : MAX(-pres.affineTransform.tx, -child.transform.tx);
+            if (txOff > maxOffset) maxOffset = txOff;
+            if (!rtl) {
+                CGFloat frameLeftShift = -CGRectGetMinX(pres.frame);
+                if (frameLeftShift > maxOffset) maxOffset = frameLeftShift;
+            } else {
+                CGFloat parentW = child.superview ? child.superview.bounds.size.width : 0.0;
+                CGFloat frameRightShift = CGRectGetMaxX(pres.frame) - parentW;
+                if (frameRightShift > maxOffset) maxOffset = frameRightShift;
+            }
         }
     });
+    return maxOffset;
+}
+
+static void stripChildMarqueeMasks(UIView *marquee) {
+    if (!marquee) return;
+    SGForEachView(marquee, ^(UIView *v) {
+        if (v == marquee) return;
+        if (v.maskView) v.maskView = nil;
+        if ([v.layer.mask isKindOfClass:CAGradientLayer.class]) {
+            v.layer.mask = nil;
+        }
+    });
+}
+
+static void syncSingleMarqueeMask(UIView *marquee, CGFloat allowedWidth, BOOL isPaused) {
+    if (!marquee) return;
+    if (!marquee.clipsToBounds) marquee.clipsToBounds = YES;
+    stripChildMarqueeMasks(marquee);
+
+    CGRect mb = marquee.bounds;
+    CGFloat liveW = mb.size.width;
+    CGFloat liveH = mb.size.height;
+    if (liveW <= 1.0 || liveH <= 1.0) {
+        if (marquee.maskView) marquee.maskView = nil;
+        if (marquee.layer.mask) marquee.layer.mask = nil;
+        return;
+    }
+
+    // Use live container width (never a stale compact width after exiting Lyrics/Queue).
+    CGFloat checkW = (allowedWidth > 1.0 && !sg_headerTransitioning) ? MIN(liveW, allowedWidth) : liveW;
+    CGFloat textW = marqueeNaturalTextWidth(marquee);
+    BOOL overflows = (textW > checkW + 1.0);
+
+    // Non-scrolling text that fits cleanly (e.g. "Bossfight"): remove mask completely so neither edge clips.
+    if (!overflows) {
+        if (marquee.maskView) marquee.maskView = nil;
+        if (marquee.layer.mask) marquee.layer.mask = nil;
+        objc_setAssociatedObject(marquee, &kLabelPrevBoundsWidthKey, @(liveW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    BOOL inUIKitAnim = (UIView.inheritedAnimationDuration > 0.0);
+    CAAnimation *boundsAnim = [marquee.layer animationForKey:@"bounds.size"] ?: [marquee.layer animationForKey:@"bounds"];
+    BOOL animatingBounds = inUIKitAnim || (boundsAnim != nil);
+
+    NSNumber *prevWObj = objc_getAssociatedObject(marquee, &kLabelPrevBoundsWidthKey);
+    CGFloat prevW = (prevWObj && prevWObj.doubleValue > 1.0) ? prevWObj.doubleValue : liveW;
+
+    SGRHeaderFadeMaskView *mv = objc_getAssociatedObject(marquee, &kLabelMaskViewKey);
+    if (!mv) {
+        CGFloat initW = (inUIKitAnim && fabs(prevW - liveW) > 1.0) ? prevW : liveW;
+        mv = [[SGRHeaderFadeMaskView alloc] initWithFrame:CGRectMake(0.0, 0.0, initW, liveH)];
+        objc_setAssociatedObject(marquee, &kLabelMaskViewKey, mv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (marquee.maskView != mv) {
+        if (marquee.layer.mask && marquee.layer.mask != mv.layer) marquee.layer.mask = nil;
+        if (inUIKitAnim && fabs(prevW - liveW) > 1.0) {
+            [UIView performWithoutAnimation:^{
+                mv.frame = CGRectMake(0.0, 0.0, prevW, liveH);
+            }];
+        }
+        marquee.maskView = mv;
+    }
+
+    // Synchronize mask frame to live marquee.bounds in lockstep with any active UIKit or Core Animation.
+    if (!CGRectEqualToRect(mv.frame, mb)) {
+        if (inUIKitAnim) {
+            mv.frame = mb;
+        } else if (boundsAnim && [boundsAnim isKindOfClass:CABasicAnimation.class]) {
+            CALayer *ml = mv.layer;
+            CALayer *pres = ml.presentationLayer ?: ml;
+            CGRect fromBounds = pres.bounds;
+            CGPoint fromPos = pres.position;
+            CGPoint toPos = CGPointMake(CGRectGetMidX(mb), CGRectGetMidY(mb));
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            ml.bounds = mb;
+            ml.position = toPos;
+            [CATransaction commit];
+
+            if (fromBounds.size.width > 1.0 && fromBounds.size.height > 1.0) {
+                CABasicAnimation *bCopy = [boundsAnim copy];
+                bCopy.keyPath = @"bounds";
+                bCopy.additive = NO;
+                bCopy.byValue = nil;
+                bCopy.removedOnCompletion = YES;
+                bCopy.fromValue = [NSValue valueWithCGRect:fromBounds];
+                bCopy.toValue = [NSValue valueWithCGRect:mb];
+                [ml addAnimation:bCopy forKey:@"sgr.maskBoundsSync"];
+
+                CABasicAnimation *pCopy = [boundsAnim copy];
+                pCopy.keyPath = @"position";
+                pCopy.additive = NO;
+                pCopy.byValue = nil;
+                pCopy.removedOnCompletion = YES;
+                pCopy.fromValue = [NSValue valueWithCGPoint:fromPos];
+                pCopy.toValue = [NSValue valueWithCGPoint:toPos];
+                [ml addAnimation:pCopy forKey:@"sgr.maskPosSync"];
+            }
+        } else {
+            [UIView performWithoutAnimation:^{
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                mv.frame = mb;
+                [CATransaction commit];
+            }];
+        }
+    }
+
+    CGFloat scrollOff = marqueeActualScrollOffset(marquee);
+    BOOL wantLeftFade = (!isPaused && !sg_headerTransitioning && !animatingBounds && scrollOff > 0.5);
+    BOOL rtl = (marquee.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft);
+
+    NSInteger stateKey = (wantLeftFade ? 2 : 0) | (rtl ? 4 : 0) | 1;
+    NSNumber *prevState = objc_getAssociatedObject(mv, &kLabelMaskStateKey);
+    NSNumber *prevMaskW = objc_getAssociatedObject(mv, &kLabelMaskWidthKey);
+    if (!prevState || prevState.integerValue != stateKey || !prevMaskW || fabs(prevMaskW.doubleValue - liveW) > 0.5) {
+        objc_setAssociatedObject(mv, &kLabelMaskStateKey, @(stateKey), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(mv, &kLabelMaskWidthKey, @(liveW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        CGFloat rightFadePx = MIN(16.0, liveW * 0.14);
+        CGFloat leftFadePx = MIN(12.0, liveW * 0.10);
+        CGFloat rightStop = MAX(0.0, MIN(1.0, (liveW - rightFadePx) / liveW));
+        CGFloat leftStop = wantLeftFade ? MAX(0.0, MIN(rightStop, leftFadePx / liveW)) : 0.0;
+
+        CAGradientLayer *grad = (CAGradientLayer *)mv.layer;
+        id opaque = (id)UIColor.whiteColor.CGColor;
+        id clear = (id)UIColor.clearColor.CGColor;
+
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        grad.actions = marqueeMaskNoActions();
+        if (!rtl) {
+            if (wantLeftFade) {
+                grad.colors = @[clear, opaque, opaque, clear];
+                grad.locations = @[@0.0, @(leftStop), @(rightStop), @1.0];
+            } else {
+                grad.colors = @[opaque, opaque, opaque, clear];
+                grad.locations = @[@0.0, @0.0, @(rightStop), @1.0];
+            }
+        } else {
+            CGFloat rtlLeftStop = MAX(0.0, MIN(1.0, rightFadePx / liveW));
+            CGFloat rtlRightStop = wantLeftFade ? MAX(rtlLeftStop, MIN(1.0, (liveW - leftFadePx) / liveW)) : 1.0;
+            if (wantLeftFade) {
+                grad.colors = @[clear, opaque, opaque, clear];
+                grad.locations = @[@0.0, @(rtlLeftStop), @(rtlRightStop), @1.0];
+            } else {
+                grad.colors = @[clear, opaque, opaque, opaque];
+                grad.locations = @[@0.0, @(rtlLeftStop), @1.0, @1.0];
+            }
+        }
+        [CATransaction commit];
+    }
+
+    objc_setAssociatedObject(marquee, &kLabelPrevBoundsWidthKey, @(liveW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// One-time class-level layoutSubviews hook for Spotify's MarqueeLabel class(es), acting strictly on
+// Now Playing header instances tagged with kManagedMarqueeKey so Spotify's own marquee passes can
+// never re-attach a stale/narrow CAGradientLayer mask or clip non-scrolling text.
+static void installMarqueeLayoutHookIfNeeded(UIView *marquee) {
+    if (!marquee) return;
+    objc_setAssociatedObject(marquee, &kManagedMarqueeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    Class cls = object_getClass(marquee);
+    if (!cls || cls == UIView.class || cls == UILabel.class) return;
+    const char *cname = class_getName(cls);
+    if (!cname || strncmp(cname, "NSKVONotifying_", 15) == 0) return;
+    if (objc_getAssociatedObject(cls, &kMarqueeClassSwizzledKey)) return;
+
+    SEL sel = @selector(layoutSubviews);
+    Method inherited = class_getInstanceMethod(cls, sel);
+    if (!inherited) return;
+    Method own = NULL;
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; i++) {
+        if (method_getName(methods[i]) == sel) { own = methods[i]; break; }
+    }
+    free(methods);
+    IMP replaced = own ? method_getImplementation(own)
+                       : class_getMethodImplementation(class_getSuperclass(cls), sel);
+    if (!replaced) return;
+
+    IMP override = imp_implementationWithBlock(^(UIView *selfView) {
+        ((void (*)(id, SEL))replaced)(selfView, sel);
+        if (sg_inMarqueeLayoutSync || !objc_getAssociatedObject(selfView, &kManagedMarqueeKey)) return;
+        sg_inMarqueeLayoutSync = YES;
+        syncSingleMarqueeMask(selfView, 0.0, SGPlayerState().isPaused);
+        sg_inMarqueeLayoutSync = NO;
+    });
+    if (own) {
+        method_setImplementation(own, override);
+    } else if (!class_addMethod(cls, sel, override, method_getTypeEncoding(inherited))) {
+        return;
+    }
+    objc_setAssociatedObject(cls, &kMarqueeClassSwizzledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void SGRPlayerResetMarquee(UIView *element, BOOL paused) {
     if (!element) return;
     SGForEachView(element, ^(UIView *v) {
-        if (![NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) return;
+        if (!isMarqueeView(v)) return;
+        installMarqueeLayoutHookIfNeeded(v);
         [NSObject cancelPreviousPerformRequestsWithTarget:v];
         SEL shutdownSel = NSSelectorFromString(@"shutdownLabel");
         SEL pauseSel = NSSelectorFromString(@"pauseLabel");
@@ -326,57 +538,10 @@ void SGRPlayerResetMarquee(UIView *element, BOOL paused) {
             }
         });
         [CATransaction commit];
-        syncInternalMarqueeMasks(v, NO, paused);
-        if (!paused) {
+        syncSingleMarqueeMask(v, sg_lastAllowedWidth, YES);
+        if (!paused && !sg_headerTransitioning) {
             [v setNeedsLayout];
             [v layoutIfNeeded];
-        }
-    });
-}
-
-// UIView-backed gradient mask so UIKit animates its frame/bounds with the exact same
-// UIViewPropertyAnimator spring as titleElement during compact <-> full Now Playing transitions
-// (eliminates the ~600ms narrow-width title clip and post-animation word jump on close).
-@interface SGRHeaderFadeMaskView : UIView
-@end
-
-@implementation SGRHeaderFadeMaskView
-+ (Class)layerClass { return CAGradientLayer.class; }
-- (instancetype)initWithFrame:(CGRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    self.userInteractionEnabled = NO;
-    self.backgroundColor = UIColor.clearColor;
-    CAGradientLayer *g = (CAGradientLayer *)self.layer;
-    g.startPoint = CGPointMake(0.0, 0.5);
-    g.endPoint = CGPointMake(1.0, 0.5);
-    return self;
-}
-@end
-
-static void syncInternalMarqueeMaskBounds(UIView *marquee) {
-    if (!marquee) return;
-    CGRect mb = marquee.bounds;
-    if (mb.size.width < 1.0 || mb.size.height < 1.0) return;
-    if ([marquee.layer.mask isKindOfClass:CAGradientLayer.class]) {
-        CAGradientLayer *g = (CAGradientLayer *)marquee.layer.mask;
-        if (!CGRectEqualToRect(g.frame, mb)) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            g.frame = mb;
-            [CATransaction commit];
-        }
-    }
-    SGForEachView(marquee, ^(UIView *v) {
-        CGRect vb = v.bounds;
-        if (vb.size.width < 1.0 || vb.size.height < 1.0) return;
-        if ([v.layer.mask isKindOfClass:CAGradientLayer.class]) {
-            CAGradientLayer *g = (CAGradientLayer *)v.layer.mask;
-            if (!CGRectEqualToRect(g.frame, vb)) {
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                g.frame = vb;
-                [CATransaction commit];
-            }
         }
     });
 }
@@ -386,87 +551,37 @@ void SGRPlayerApplyMarqueeMask(UIView *element, CGFloat allowedWidth, BOOL isPau
     sg_titleElementRef = element;
     sg_lastAllowedWidth = allowedWidth;
 
-    __block BOOL anyScrolling = NO;
+    // Never share a single fade mask across both Title and Artist (otherwise a scrolling Title
+    // clips the left edge of a short non-scrolling Artist like "Bossfight" -> "ossfight").
+    if (element.maskView) element.maskView = nil;
+    if (element.layer.mask) element.layer.mask = nil;
+
+    __block BOOL foundMarquee = NO;
     SGForEachView(element, ^(UIView *v) {
-        if (![NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) return;
-        BOOL scrolling = !isPaused && marqueeIsScrolling(v);
-        if (scrolling) anyScrolling = YES;
-        syncInternalMarqueeMasks(v, scrolling, isPaused);
-        syncInternalMarqueeMaskBounds(v);
+        if (!isMarqueeView(v)) return;
+        foundMarquee = YES;
+        installMarqueeLayoutHookIfNeeded(v);
+        syncSingleMarqueeMask(v, allowedWidth, isPaused);
     });
-
-    CGRect bounds = element.bounds;
-    BOOL inAnim = UIView.inheritedAnimationDuration > 0.0;
-    if (bounds.size.height < 1.0 || (!inAnim && allowedWidth >= bounds.size.width - 0.5)) {
-        if (element.maskView) element.maskView = nil;
-        if (element.layer.mask) element.layer.mask = nil;
-        return;
+    // Fallback if Spotify uses plain UILabels without a MarqueeLabel wrapper: never leave a stale mask on fitting labels.
+    if (!foundMarquee) {
+        SGForEachView(element, ^(UIView *v) {
+            if (![v isKindOfClass:UILabel.class]) return;
+            if (v.layer.mask && measureLabelNaturalWidth((UILabel *)v) <= v.bounds.size.width + 1.0) {
+                v.layer.mask = nil;
+            }
+        });
     }
-
-    SGRHeaderFadeMaskView *maskView = objc_getAssociatedObject(element, &kFadeMaskViewKey);
-    if (!maskView) {
-        maskView = [[SGRHeaderFadeMaskView alloc] initWithFrame:CGRectMake(0, 0, MAX(0, allowedWidth), bounds.size.height)];
-        objc_setAssociatedObject(element, &kFadeMaskViewKey, maskView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (element.maskView != maskView) {
-        if (element.layer.mask && element.layer.mask != maskView.layer) element.layer.mask = nil;
-        element.maskView = maskView;
-    }
-
-    CGFloat targetW = MAX(0.0, MIN(allowedWidth, bounds.size.width));
-    BOOL needsRightFade = (allowedWidth < bounds.size.width - 0.5);
-    BOOL wantLeftFade = anyScrolling && !isPaused;
-    CGFloat rightFade = needsRightFade ? MIN(16.0, targetW) : 0.0;
-    CGFloat rightStop = (targetW > 0 && needsRightFade) ? MAX(0.0, (targetW - rightFade) / targetW) : 1.0;
-    CGFloat leftFade = MIN(14.0, targetW * 0.15);
-    CGFloat leftStop = (wantLeftFade && targetW > 0) ? MIN(rightStop, leftFade / targetW) : 0.0;
-
-    CGRect frame = CGRectMake(0, 0, targetW, bounds.size.height);
-    if (!CGRectEqualToRect(maskView.frame, frame)) {
-        if (inAnim) {
-            // Animate maskView frame with the active UIViewPropertyAnimator spring (zero late pop).
-            maskView.frame = frame;
-        } else {
-            [UIView performWithoutAnimation:^{
-                maskView.frame = frame;
-            }];
-        }
-    }
-
-    CAGradientLayer *mask = (CAGradientLayer *)maskView.layer;
-    NSInteger colorState = (wantLeftFade ? 2 : 0) | (needsRightFade ? 1 : 0);
-    NSNumber *prevState = objc_getAssociatedObject(mask, &kLastMaskScrollingKey);
-    if (prevState && prevState.integerValue == colorState) return;
-    objc_setAssociatedObject(mask, &kLastMaskScrollingKey, @(colorState), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    id white = (id)UIColor.whiteColor.CGColor;
-    id clear = (id)UIColor.clearColor.CGColor;
-    id rightColor = needsRightFade ? clear : white;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    if (wantLeftFade) {
-        mask.colors = @[clear, white, white, rightColor];
-        mask.locations = @[@0.0, @(leftStop), @(rightStop), @1.0];
-    } else {
-        mask.colors = @[white, white, white, rightColor];
-        mask.locations = @[@0.0, @0.0, @(rightStop), @1.0];
-    }
-    [CATransaction commit];
 }
-
-static BOOL sg_headerTransitioning;
 
 static BOOL titleNeedsMarqueeScroll(UIView *element, CGFloat allowedWidth) {
     if (!element || allowedWidth <= 20.0) return NO;
     __block BOOL overflows = NO;
     SGForEachView(element, ^(UIView *v) {
         if (overflows) return;
-        if ([v isKindOfClass:UILabel.class]) {
-            UILabel *lbl = (UILabel *)v;
-            if (lbl.text.length > 0) {
-                CGSize nat = [lbl sizeThatFits:CGSizeMake(CGFLOAT_MAX, MAX(20.0, lbl.bounds.size.height))];
-                if (nat.width > allowedWidth + 1.5) overflows = YES;
-            }
+        if (isMarqueeView(v)) {
+            CGFloat w = v.bounds.size.width > 1.0 ? MIN(v.bounds.size.width, allowedWidth) : allowedWidth;
+            if (marqueeNaturalTextWidth(v) > w + 1.0) overflows = YES;
         }
     });
     return overflows;
@@ -843,8 +958,9 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
             titleElement.transform = CGAffineTransformIdentity;
         }
         SGForEachView(titleElement, ^(UIView *v) {
-            if ([NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) {
+            if (isMarqueeView(v)) {
                 v.clipsToBounds = YES;
+                installMarqueeLayoutHookIfNeeded(v);
             }
         });
     }
@@ -869,6 +985,7 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
 
     // Suppress Spotify's Smart Shuffle exclude (×) button & dead leading spacers, then drive outerRow's
     // Auto Layout leading/trailing constraints with consistent spacing constants.
+    BOOL rowConstraintsMutated = NO;
     if (row) {
         if (row.clipsToBounds) row.clipsToBounds = NO;
         NSUInteger titleIdx = titleElement ? [row.arrangedSubviews indexOfObject:titleElement] : NSNotFound;
@@ -919,16 +1036,16 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
         for (UIView *owner in owners) {
             for (NSLayoutConstraint *c in owner.constraints) {
                 if (c.firstItem == outerRow && isLeadingAttr(c.firstAttribute)) {
-                    if (fabs(c.constant - localLeading) > 0.5) c.constant = localLeading;
+                    if (fabs(c.constant - localLeading) > 0.5) { c.constant = localLeading; rowConstraintsMutated = YES; }
                     adjustedLeading = YES;
                 } else if (c.secondItem == outerRow && isLeadingAttr(c.secondAttribute)) {
-                    if (fabs(c.constant + localLeading) > 0.5) c.constant = -localLeading;
+                    if (fabs(c.constant + localLeading) > 0.5) { c.constant = -localLeading; rowConstraintsMutated = YES; }
                     adjustedLeading = YES;
                 } else if (c.firstItem == outerRow && isTrailingAttr(c.firstAttribute)) {
-                    if (fabs(c.constant + localTrailing) > 0.5) c.constant = -localTrailing;
+                    if (fabs(c.constant + localTrailing) > 0.5) { c.constant = -localTrailing; rowConstraintsMutated = YES; }
                     adjustedTrailing = YES;
                 } else if (c.secondItem == outerRow && isTrailingAttr(c.secondAttribute)) {
-                    if (fabs(c.constant - localTrailing) > 0.5) c.constant = localTrailing;
+                    if (fabs(c.constant - localTrailing) > 0.5) { c.constant = localTrailing; rowConstraintsMutated = YES; }
                     adjustedTrailing = YES;
                 }
             }
@@ -936,7 +1053,10 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
 
         if (titleElement && showAdd && addArranged && addArranged.superview == row) {
             CGFloat wantGap = MAX(0.0, kHeaderTitleToActionsGap - leftPad);
-            [row setCustomSpacing:wantGap afterView:titleElement];
+            if (fabs([row customSpacingAfterView:titleElement] - wantGap) > 0.5) {
+                [row setCustomSpacing:wantGap afterView:titleElement];
+                rowConstraintsMutated = YES;
+            }
         }
 
         if (!adjustedLeading || !adjustedTrailing) {
@@ -944,10 +1064,13 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
             if (!adjustedLeading) f.origin.x = localLeading;
             CGFloat targetW = MAX(80.0, (pinParent.bounds.size.width - localTrailing) - f.origin.x);
             f.size.width = targetW;
-            outerRow.frame = f;
+            if (!CGRectEqualToRect(outerRow.frame, f)) {
+                outerRow.frame = f;
+                rowConstraintsMutated = YES;
+            }
         }
 
-        if (layoutNow) {
+        if (layoutNow && rowConstraintsMutated) {
             [pinParent layoutIfNeeded];
             if (pinParent != host) [host layoutIfNeeded];
             [outerRow layoutIfNeeded];
@@ -1021,30 +1144,39 @@ static void layoutHeaderRow(UIView *host, BOOL inlineOpen, BOOL layoutNow) {
     }
 
     if (titleElement && titleElement.bounds.size.height >= 1) {
-        CGRect elemFrame = SGFrameIn(titleElement, host);
-        CGFloat targetMinX = layoutNow ? CGRectGetMinX(elemFrame) : wantLeading;
-        CGFloat allowed = MAX(80.0, rightLimit - kHeaderTitleToActionsGap - targetMinX);
+        // Always derive available width from the authoritative mode leading edge (`wantLeading`),
+        // so a transient compact-mode X (96pt) can never leak into Full mode's maxWidth constraint.
+        CGFloat allowed = MAX(80.0, rightLimit - kHeaderTitleToActionsGap - wantLeading);
         NSLayoutConstraint *maxW = objc_getAssociatedObject(titleElement, &kMaxWidthKey);
+        BOOL maxWMutated = NO;
         if (!maxW) {
             maxW = [titleElement.widthAnchor constraintLessThanOrEqualToConstant:allowed];
             maxW.priority = UILayoutPriorityRequired - 1;
             objc_setAssociatedObject(titleElement, &kMaxWidthKey, maxW, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            maxWMutated = YES;
         }
-        if (fabs(maxW.constant - allowed) > 0.5) maxW.constant = allowed;
-        if (!maxW.active) maxW.active = YES;
+        if (fabs(maxW.constant - allowed) > 0.5) {
+            maxW.constant = allowed;
+            maxWMutated = YES;
+        }
+        if (!maxW.active) {
+            maxW.active = YES;
+            maxWMutated = YES;
+        }
 
-        // Always flush layout & sync the title fade mask + inner MarqueeLabel bounds synchronously
-        // inside the active layout/animation pass (both layoutNow==YES and during animated transitions)
-        // so closing Lyrics/Queue immediately expands the title width without a 600ms delayed clip/jump.
-        [host layoutIfNeeded];
-        if (row) [row layoutIfNeeded];
-        [titleElement layoutIfNeeded];
-        SGForEachView(titleElement, ^(UIView *v) {
-            if ([NSStringFromClass(v.class) containsString:@"MarqueeLabel"]) {
-                [v setNeedsLayout];
-                [v layoutIfNeeded];
-            }
-        });
+        // Flush layout & inner MarqueeLabel bounds synchronously whenever constraints changed or
+        // inside an animated Full <-> Compact transition (zero redundant relayout loops at rest).
+        if (!layoutNow || maxWMutated || rowConstraintsMutated) {
+            [host layoutIfNeeded];
+            if (row) [row layoutIfNeeded];
+            [titleElement layoutIfNeeded];
+            SGForEachView(titleElement, ^(UIView *v) {
+                if (isMarqueeView(v)) {
+                    [v setNeedsLayout];
+                    [v layoutIfNeeded];
+                }
+            });
+        }
 
         BOOL paused = SGPlayerState().isPaused;
         if (layoutNow) {

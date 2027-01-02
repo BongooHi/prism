@@ -238,6 +238,13 @@ static SGRPlayerCoverWatcher *sg_coverWatcher;
     %init;
     sg_coverWatcher = [SGRPlayerCoverWatcher new];
     SGAddPlayerStateObserver(sg_coverWatcher);
+    SGRObservePlayerTransition(sg_coverWatcher, nil, ^(__unused id owner) {
+        SGRArtworkField *field = sg_field;
+        if (field && field.window && !SGAppIsBackgrounded()) {
+            field.hidden = NO;
+            field.renderingSuspended = NO;
+        }
+    });
     [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         SGRArtworkField *field = sg_field;
         if (field && field.window && !field.hidden && !SGAppIsBackgrounded()) {

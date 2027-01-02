@@ -24,6 +24,8 @@ static NSHashTable<UIView *> *sg_tilts;
 // The cover of each tilt view once found. A frame Spotify sets on a scaled view becomes its scaled
 // size, leaving bounds that no longer match the tilt view's, so the cover is not looked for by size again.
 static NSMapTable<UIView *, UIView *> *sg_covers;
+static __weak UIView *sg_cachedCoverList;
+static BOOL sg_inAlignCoverMargin;
 
 static CGFloat currentScale(void) {
     SPTPlayerState *state = SGPlayerState();
@@ -33,15 +35,27 @@ static CGFloat currentScale(void) {
 
 // The child of the tilt view the size of the cover.
 static UIView *coverIn(UIView *tilt) {
+    if (!tilt) return nil;
     UIView *cover = [sg_covers objectForKey:tilt];
     if (cover.superview == tilt) return cover;
+    UIView *fallback = nil;
+    CGFloat bestArea = 0.0;
+    CGSize tb = tilt.bounds.size;
     for (UIView *sub in tilt.subviews) {
-        if (![sub isKindOfClass:SGRShadowPlate.class] && CGSizeEqualToSize(sub.bounds.size, tilt.bounds.size)) {
+        if ([sub isKindOfClass:SGRShadowPlate.class]) continue;
+        CGSize sb = sub.bounds.size;
+        if (fabs(sb.width - tb.width) <= 2.0 && fabs(sb.height - tb.height) <= 2.0 && sb.width > 1.0) {
             [sg_covers setObject:sub forKey:tilt];
             return sub;
         }
+        CGFloat area = sb.width * sb.height;
+        if (sb.width >= kCoverMinWidth * 0.5 && sb.height >= kCoverMinWidth * 0.5 && area > bestArea) {
+            bestArea = area;
+            fallback = sub;
+        }
     }
-    return nil;
+    if (fallback) [sg_covers setObject:fallback forKey:tilt];
+    return fallback;
 }
 
 static BOOL inCoverCell(UIView *tilt) {
@@ -120,10 +134,23 @@ static UIView *showingTilt(void) {
     return nil;
 }
 
+static void recordCoverListFor(UIView *tilt) {
+    for (UIView *v = tilt; v; v = v.superview) {
+        if ([v isKindOfClass:UICollectionView.class]) {
+            sg_cachedCoverList = v;
+            return;
+        }
+    }
+}
+
 UIView *SGRPlayerCoverList(void) {
     for (UIView *v = showingTilt(); v; v = v.superview) {
-        if ([v isKindOfClass:UICollectionView.class]) return v;
+        if ([v isKindOfClass:UICollectionView.class]) {
+            sg_cachedCoverList = v;
+            return v;
+        }
     }
+    if (sg_cachedCoverList && sg_cachedCoverList.superview) return sg_cachedCoverList;
     return nil;
 }
 
@@ -208,6 +235,64 @@ void SGRPlayerSetCoverHidden(BOOL hidden) {
     sg_hiddenPlate = plate;
 }
 
+void SGRPlayerReconcileArtworkVisibility(BOOL inlineOpen) {
+    UIView *list = SGRPlayerCoverList();
+    if (inlineOpen) {
+        if (list && list.alpha > 0.001) {
+            [list.layer removeAnimationForKey:@"opacity"];
+            list.alpha = 0.0;
+        }
+        return;
+    }
+
+    if (list) {
+        [list.layer removeAnimationForKey:@"opacity"];
+        if (list.hidden) list.hidden = NO;
+        if (list.alpha < 0.99) list.alpha = 1.0;
+        if (!list.userInteractionEnabled) list.userInteractionEnabled = YES;
+    }
+
+    if (!SGRPlayerIsTransitioning()) {
+        sg_hiddenCover = nil;
+        sg_hiddenPlate = nil;
+    }
+
+    BOOL canvasSuppresses = SGRPlayerCanvasSuppressesStaticCover();
+    if (!canvasSuppresses && sg_canvasDimmingCover) {
+        sg_canvasDimmingCover = NO;
+    }
+
+    CGFloat scale = currentScale();
+    for (UIView *tilt in sg_tilts.allObjects) {
+        if (!tilt.window || tilt.bounds.size.width < kCoverMinWidth || !inCoverCell(tilt)) continue;
+        recordCoverListFor(tilt);
+        UIView *cover = coverIn(tilt);
+        if (!cover) continue;
+        CGRect bounds = tilt.bounds;
+        if (bounds.size.width < kCoverMinWidth || bounds.size.height < kCoverMinWidth) continue;
+        CGPoint middle = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+        if (!CGSizeEqualToSize(cover.bounds.size, bounds.size)) {
+            cover.bounds = (CGRect){CGPointZero, bounds.size};
+        }
+        if (!CGPointEqualToPoint(cover.center, middle)) cover.center = middle;
+        SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
+        if (!CGRectEqualToRect(plate.bounds, cover.bounds)) plate.bounds = cover.bounds;
+        if (!CGPointEqualToPoint(plate.center, cover.center)) plate.center = cover.center;
+        scaleCover(tilt, scale);
+
+        if (!canvasSuppresses && cover != sg_hiddenCover) {
+            [cover.layer removeAnimationForKey:@"opacity"];
+            [plate.layer removeAnimationForKey:@"opacity"];
+            if (cover.hidden) cover.hidden = NO;
+            if (cover.alpha < 0.99) cover.alpha = 1.0;
+            if (plate && plate.hidden) plate.hidden = NO;
+            if (plate && plate.alpha < 0.99) plate.alpha = 1.0;
+        } else if (canvasSuppresses) {
+            applyCanvasCoverAlpha(tilt);
+        }
+    }
+}
+
 #pragma mark - the paused shrink
 
 static void scaleEveryCover(BOOL animated) {
@@ -221,7 +306,8 @@ static void scaleEveryCover(BOOL animated) {
 }
 
 static void alignCoverMargin(UIView *tilt) {
-    if (!tilt || SGRCurrentArtworkLayout() != SGRArtworkLayoutSmall || SGRPlayerIsTransitioning()) return;
+    if (sg_inAlignCoverMargin) return;
+    if (!tilt || SGRCurrentArtworkLayout() != SGRArtworkLayoutSmall || SGRPlayerIsTransitioning() || SGRPlayerOverlayIsTransitioning()) return;
     UIView *band = nil;
     UIView *wrapper = nil;
     for (UIView *v = tilt.superview; v; v = v.superview) {
@@ -233,9 +319,13 @@ static void alignCoverMargin(UIView *tilt) {
         if (v.bounds.size.width >= 360 && !wrapper) break;
     }
     if (!wrapper || !band) return;
+    sg_inAlignCoverMargin = YES;
     CGFloat want = SGRPlayerEdgeMargin;
     BOOL changed = NO;
     for (NSLayoutConstraint *c in band.constraints) {
+        if (!c.active || c.relation != NSLayoutRelationEqual) continue;
+        id other = (c.firstItem == wrapper) ? c.secondItem : ((c.secondItem == wrapper) ? c.firstItem : nil);
+        if (!other || (other != band && !([other isKindOfClass:UILayoutGuide.class] && ((UILayoutGuide *)other).owningView == band))) continue;
         if (c.firstItem == wrapper && (c.firstAttribute == NSLayoutAttributeLeading || c.firstAttribute == NSLayoutAttributeLeft)) {
             if (fabs(c.constant - want) > 0.5) { c.constant = want; changed = YES; }
         } else if (c.secondItem == wrapper && (c.secondAttribute == NSLayoutAttributeLeading || c.secondAttribute == NSLayoutAttributeLeft)) {
@@ -247,13 +337,22 @@ static void alignCoverMargin(UIView *tilt) {
         }
     }
     if (changed) [band layoutIfNeeded];
+    sg_inAlignCoverMargin = NO;
 }
+
+%hook _TtC35NowPlaying_ContentLayerPlatformImpl24AccessibleCollectionView
+- (void)layoutSubviews {
+    %orig;
+    sg_cachedCoverList = (UIView *)self;
+}
+%end
 
 %hook _TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView
 - (void)layoutSubviews {
     %orig;
     UIView *tilt = (UIView *)self;
     if (tilt.bounds.size.width < kCoverMinWidth || !inCoverCell(tilt)) return;
+    recordCoverListFor(tilt);
     alignCoverMargin(tilt);
     UIView *cover = coverIn(tilt);
     if (!cover) return;
@@ -392,6 +491,7 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
         dispatch_once(&once, ^{ SGLog(@"redesign player: transition over, cover scale %.2f", currentScale()); });
     });
     SGRequireClasses(@[
+        @"_TtC35NowPlaying_ContentLayerPlatformImpl24AccessibleCollectionView",
         @"_TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView",
         @"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl",
         @"_TtC22Lyrics_NPVContainerKit19LyricsContainerView",

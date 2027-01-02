@@ -240,6 +240,7 @@ static CGFloat screenRadius(void) {
     [CATransaction commit];
     if (_coverHidden) SGRPlayerSetCoverHidden(NO);
     _coverHidden = NO;
+    SGRPlayerReconcileArtworkVisibility(SGRPlayerLyricsOpen() || SGRPlayerQueueOpen());
     _overlay = nil;
     _container = nil;
 }

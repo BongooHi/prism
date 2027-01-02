@@ -65,6 +65,7 @@ typedef NS_ENUM(NSInteger, SGRPlayerOverlayMode) {
 static char kOverlayKey, kPlateKey, kTitleKey, kFloatZeroHKey;
 static SGRPlayerOverlayMode sg_mode;
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
+static BOOL sg_inReconcile;                 // guards SGRPlayerApplyLayoutForCurrentMode against recursive layout loops
 static NSMutableArray<UIViewPropertyAnimator *> *sg_transitionAnimators;
 static NSUInteger sg_transitionGen;
 static CGRect sg_snapshotCover;             // locked artwork target frame from the last open/close snapshot
@@ -72,8 +73,13 @@ static CGSize sg_snapshotHostSize;
 static __weak UIView *sg_host;              // SPTNowPlayingView
 static __weak UIViewController *sg_info, *sg_duration, *sg_floating;
 static __weak UIView *sg_titleElement;      // the arranged element view holding the title and the artist
+static id sg_overlayTransitionToken;
 
 static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
+
+BOOL SGRPlayerOverlayIsTransitioning(void) {
+    return sg_moving;
+}
 
 #pragma mark - the overlay
 
@@ -86,6 +92,7 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
 @property (nonatomic, readonly) SGRSpicyLyricsView *lyrics;
 @property (nonatomic, readonly) SGRInlineQueueView *queueView;
 - (void)showMode:(SGRPlayerOverlayMode)mode;
+- (void)ensureMode:(SGRPlayerOverlayMode)mode;
 - (void)syncQueueCanvas;
 @end
 
@@ -205,6 +212,19 @@ static BOOL isAnyOverlayOpen(void) { return sg_mode != SGRPlayerOverlayNone; }
     [self syncQueueCanvas];
 }
 
+// Idempotent mount check for layout reconciliation passes (never triggers redundant Queue refreshes).
+- (void)ensureMode:(SGRPlayerOverlayMode)mode {
+    if (mode == SGRPlayerOverlayLyrics) {
+        if (!_lyrics || _lyrics.superview != _stage || _queueView.superview == _stage) {
+            [self showMode:mode];
+        }
+    } else if (mode == SGRPlayerOverlayQueue) {
+        if (!_queueView || _queueView.superview != _stage || _lyrics.superview == _stage) {
+            [self showMode:mode];
+        }
+    }
+}
+
 @end
 
 static SGRPlayerLyricsOverlay *overlayIn(UIView *host) {
@@ -283,8 +303,6 @@ static void placeTitleRow(SGRLyricsLayout l) {
     CGAffineTransform rise = CGAffineTransformMakeTranslation(0, round(lift));
     if (!CGAffineTransformEqualToTransform(info.transform, rise)) info.transform = rise;
     SGRPlayerLayoutHeaderRow(info, open);
-    // Lock header button / Star positions inside the same layout pass so closing Lyrics never jumps.
-    [info layoutIfNeeded];
 }
 
 #pragma mark - opening and closing
@@ -310,21 +328,33 @@ BOOL SGRPlayerQueueOpen(void) {
 // runs while it is up leaves it exactly where the eye has it: the two are worked out from one
 // measurement. Bounds and a centre, not a frame, since both views can be under a transform.
 static void place(SGRPlayerLyricsOverlay *overlay, UIView *host, SGRLyricsLayout l) {
-    if (!CGAffineTransformIsIdentity(overlay.transform)) overlay.transform = CGAffineTransformIdentity;
+    BOOL changed = NO;
+    if (!CGAffineTransformIsIdentity(overlay.transform)) {
+        overlay.transform = CGAffineTransformIdentity;
+        changed = YES;
+    }
     // Keep overlay strictly 1:1 with host.bounds (origin {0,0}) so an off-center CoverArtCellImpl
     // in Spotify's horizontal paging carousel can never shift overlay/stage coordinates off-screen.
-    if (!CGRectEqualToRect(overlay.frame, host.bounds)) overlay.frame = host.bounds;
+    if (!CGRectEqualToRect(overlay.frame, host.bounds)) {
+        overlay.frame = host.bounds;
+        changed = YES;
+    }
     CGRect cover = l.cover, stage = l.stage;
-    overlay.thumb.bounds = (CGRect){CGPointZero, cover.size};
-    overlay.thumb.center = CGPointMake(CGRectGetMidX(cover), CGRectGetMidY(cover));
-    overlay.cover.frame = overlay.thumb.bounds;
+    CGRect thumbBounds = (CGRect){CGPointZero, cover.size};
+    CGPoint thumbCenter = CGPointMake(CGRectGetMidX(cover), CGRectGetMidY(cover));
+    if (!CGRectEqualToRect(overlay.thumb.bounds, thumbBounds)) { overlay.thumb.bounds = thumbBounds; changed = YES; }
+    if (!CGPointEqualToPoint(overlay.thumb.center, thumbCenter)) { overlay.thumb.center = thumbCenter; changed = YES; }
+    if (!CGRectEqualToRect(overlay.cover.frame, overlay.thumb.bounds)) { overlay.cover.frame = overlay.thumb.bounds; changed = YES; }
     [overlay syncQueueCanvas];
     SGRShadowPlate *plate = SGRShadowPlateIn(overlay.thumb, &kPlateKey);
-    plate.bounds = overlay.thumb.bounds;
-    plate.center = CGPointMake(CGRectGetMidX(overlay.thumb.bounds), CGRectGetMidY(overlay.thumb.bounds));
-    overlay.stage.bounds = (CGRect){CGPointZero, stage.size};
-    overlay.stage.center = CGPointMake(CGRectGetMidX(stage), CGRectGetMidY(stage));
-    [overlay setNeedsLayout];
+    CGPoint plateCenter = CGPointMake(CGRectGetMidX(overlay.thumb.bounds), CGRectGetMidY(overlay.thumb.bounds));
+    if (!CGRectEqualToRect(plate.bounds, overlay.thumb.bounds)) { plate.bounds = overlay.thumb.bounds; changed = YES; }
+    if (!CGPointEqualToPoint(plate.center, plateCenter)) { plate.center = plateCenter; changed = YES; }
+    CGRect stageBounds = (CGRect){CGPointZero, stage.size};
+    CGPoint stageCenter = CGPointMake(CGRectGetMidX(stage), CGRectGetMidY(stage));
+    if (!CGRectEqualToRect(overlay.stage.bounds, stageBounds)) { overlay.stage.bounds = stageBounds; changed = YES; }
+    if (!CGPointEqualToPoint(overlay.stage.center, stageCenter)) { overlay.stage.center = stageCenter; changed = YES; }
+    if (changed) [overlay setNeedsLayout];
 }
 
 // Where the thumbnail's view has to go to land on `l.thumb`, as a transform about its own centre: the
@@ -350,11 +380,158 @@ static void syncThumbPlate(SGRPlayerLyricsOverlay *overlay, SGRLyricsLayout l, B
     plate.layer.shadowOpacity = open ? 0.34f : 0.45f;
 }
 
+static void suppressFloatingChips(UIView *view);
+
+// Cleanly stops/finishes/invalidates every in-flight mode transition animator and strips residual
+// layer animations BEFORE a new transition or reconciliation runs. Bumping `sg_transitionGen` FIRST
+// ensures any synchronous/asynchronous stale completion block is an immediate no-op.
+static NSUInteger stopAllTransitionAnimators(void) {
+    NSUInteger nextGen = ++sg_transitionGen;
+    NSArray<UIViewPropertyAnimator *> *active = [sg_transitionAnimators copy];
+    [sg_transitionAnimators removeAllObjects];
+    for (UIViewPropertyAnimator *a in active) {
+        if (a.state == UIViewAnimatingStateActive) {
+            [a stopAnimation:YES];
+        } else if (a.state == UIViewAnimatingStateStopped) {
+            [a finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
+        }
+    }
+    UIView *host = sg_host;
+    SGRPlayerLyricsOverlay *overlay = host ? objc_getAssociatedObject(host, &kOverlayKey) : nil;
+    if (overlay) {
+        [overlay.layer removeAllAnimations];
+        [overlay.thumb.layer removeAllAnimations];
+        [overlay.cover.layer removeAllAnimations];
+        [overlay.stage.layer removeAllAnimations];
+    }
+    UIView *info = sg_info.viewIfLoaded;
+    if (info) {
+        [info.layer removeAllAnimations];
+    }
+    sg_moving = NO;
+    SGRPlayerSetHeaderTransitioning(NO);
+    return nextGen;
+}
+
+// Single authoritative, idempotent reconciler enforcing exact mode invariants for Full Now Playing,
+// Inline Lyrics, and Inline Queue. Safe to invoke from viewDidLayoutSubviews, track changes,
+// presentation callbacks, cancelled swipe-dismiss, and settled animator completions.
+static void reconcileLayoutForCurrentMode(BOOL fullSync) {
+    if (sg_inReconcile) return;
+    if (sg_moving) return;
+
+    UIView *host = sg_host;
+    if (!host || host.bounds.size.height < kLivingHeight) return;
+
+    sg_inReconcile = YES;
+    BOOL open = isAnyOverlayOpen();
+    SGRLyricsLayout l = layoutIn(host);
+    SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
+
+    suppressFloatingChips(sg_floating.viewIfLoaded);
+    SGRPlayerSetHeaderTransitioning(NO);
+
+    if (!open) {
+        // Full Now Playing invariants: no lingering overlay, full-width header, visible artwork,
+        // identity transforms & native icon bounds on transport/footer controls, full-width scrubber.
+        BOOL removedStaleOverlay = NO;
+        if (overlay) {
+            if (!CGAffineTransformIsIdentity(overlay.thumb.transform)) overlay.thumb.transform = CGAffineTransformIdentity;
+            if (overlay.thumb.alpha < 0.99) overlay.thumb.alpha = 1.0;
+            if (!CGAffineTransformIsIdentity(overlay.stage.transform)) overlay.stage.transform = CGAffineTransformIdentity;
+            if (overlay.stage.alpha > 0.001) overlay.stage.alpha = 0.0;
+            if (overlay.superview) {
+                [overlay removeFromSuperview];
+                removedStaleOverlay = YES;
+            }
+        }
+        sg_snapshotCover = CGRectZero;
+        sg_snapshotHostSize = CGSizeZero;
+
+        if (fullSync || removedStaleOverlay) {
+            [SGRPlayerField() setLyricsReadabilityActive:NO animated:NO];
+            [[SGCanvasManager shared] setInlineLyricsOccluding:NO];
+            [[SGCanvasManager shared] setSurfaceVisible:NO role:SGCanvasSurfaceQueue];
+            SGRPlayerCanvasRefreshVisibility();
+        }
+        SGRPlayerReconcileArtworkVisibility(NO);
+
+        placeTitleRow(l);
+        if (fullSync || removedStaleOverlay) {
+            SGRPlayerLyricsChanged();
+            if (!SGRPlayerIsTransitioning()) {
+                SGRPlayerReconcileControlsLayout();
+                SGRPlayerReconcileFooterLayout();
+            }
+        }
+        sg_inReconcile = NO;
+        return;
+    }
+
+    // Inline Lyrics / Inline Queue invariants.
+    if (l.ok) {
+        overlay = overlayIn(host);
+        if (overlay.hidden) overlay.hidden = NO;
+        if (overlay.alpha < 0.99) overlay.alpha = 1.0;
+        place(overlay, host, l);
+        [overlay ensureMode:sg_mode];
+        if (!overlay.cover.image) {
+            UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+            if (art) overlay.cover.image = art;
+        }
+        if (overlay.thumb.alpha < 0.99) overlay.thumb.alpha = 1.0;
+        CGAffineTransform away = thumbTransform(l);
+        if (!CGAffineTransformEqualToTransform(overlay.thumb.transform, away)) overlay.thumb.transform = away;
+        overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+        syncThumbPlate(overlay, l, YES);
+        if (overlay.stage.alpha < 0.99) overlay.stage.alpha = 1.0;
+        if (!CGAffineTransformIsIdentity(overlay.stage.transform)) overlay.stage.transform = CGAffineTransformIdentity;
+        [overlay syncQueueCanvas];
+        if (sg_mode == SGRPlayerOverlayLyrics) {
+            if (!CGAffineTransformIsIdentity(overlay.lyrics.transform)) overlay.lyrics.transform = CGAffineTransformIdentity;
+            if (!CGRectEqualToRect(overlay.lyrics.frame, overlay.stage.bounds)) overlay.lyrics.frame = overlay.stage.bounds;
+        } else if (sg_mode == SGRPlayerOverlayQueue) {
+            if (!CGAffineTransformIsIdentity(overlay.queueView.transform)) overlay.queueView.transform = CGAffineTransformIdentity;
+            if (!CGRectEqualToRect(overlay.queueView.frame, overlay.stage.bounds)) overlay.queueView.frame = overlay.stage.bounds;
+        }
+        placeTitleRow(l);
+        SGRPlayerReconcileArtworkVisibility(YES);
+    }
+
+    if (fullSync) {
+        SGRPlayerLyricsChanged();
+        if (!SGRPlayerIsTransitioning()) {
+            SGRPlayerReconcileControlsLayout();
+            SGRPlayerReconcileFooterLayout();
+        }
+    }
+    sg_inReconcile = NO;
+}
+
+void SGRPlayerApplyLayoutForCurrentMode(BOOL animated) {
+    if (sg_inReconcile) return;
+    if (animated) {
+        stopAllTransitionAnimators();
+    } else if (sg_moving) {
+        // Never fight an actively running 0.48s open/close spring from a mid-flight layout pass.
+        return;
+    }
+    reconcileLayoutForCurrentMode(YES);
+}
+
 static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     UIView *host = sg_host;
-    if (targetMode == sg_mode) return;
+    if (targetMode == sg_mode) {
+        if (!sg_moving) SGRPlayerApplyLayoutForCurrentMode(NO);
+        return;
+    }
     if (!host) {
         SGLog(@"redesign player: overlay requested before the player laid out");
+        if (targetMode == SGRPlayerOverlayNone) {
+            stopAllTransitionAnimators();
+            sg_mode = SGRPlayerOverlayNone;
+            SGRPlayerLyricsChanged();
+        }
         return;
     }
     BOOL wasOpen = (sg_mode != SGRPlayerOverlayNone);
@@ -386,13 +563,9 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
         return;
     }
 
-    // Cancel any in-flight open/close animators cleanly before starting a new transition.
-    for (UIViewPropertyAnimator *a in sg_transitionAnimators) {
-        [a stopAnimation:YES];
-    }
-    [sg_transitionAnimators removeAllObjects];
+    // Always cancel/invalidate any in-flight transition animators BEFORE starting a new mode transition.
     if (!sg_transitionAnimators) sg_transitionAnimators = [NSMutableArray array];
-    NSUInteger transitionGen = ++sg_transitionGen;
+    NSUInteger transitionGen = stopAllTransitionAnimators();
 
     BOOL canvasActive = SGRPlayerCanvasSuppressesStaticCover();
     // Lock static cover suppression immediately BEFORE flipping modes so Canvas tracks never
@@ -409,6 +582,13 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     // Darken ONLY the moving artwork background layer strictly behind all Lyrics/Queue UI.
     [SGRPlayerField() setLyricsReadabilityActive:(targetMode == SGRPlayerOverlayLyrics || targetMode == SGRPlayerOverlayQueue) animated:animated];
 
+    // Closing to Full mode when cover rect cannot be measured (e.g. off-window / mid-dismiss):
+    // skip animated thumb fly-back and reconcile Full mode invariants immediately so artwork never vanishes.
+    if (!willOpen && (CGRectIsNull(l.cover) || CGRectIsEmpty(l.cover))) {
+        SGRPlayerApplyLayoutForCurrentMode(NO);
+        return;
+    }
+
     SGRPlayerLyricsOverlay *overlay = overlayIn(host);
     // Lock/snapshot the artwork frame before starting open/close so mid-transition layouts can't shift it.
     if (!CGRectIsNull(l.cover) && !CGRectIsEmpty(l.cover)) {
@@ -418,25 +598,44 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
     CGAffineTransform away = thumbTransform(l);
 
     // Direct swap between Inline Lyrics <-> Inline Queue while already open: keep thumbnail & title
-    // rock steady and smoothly crossfade the stage content!
+    // rock steady (reconciling immediately in case we interrupted an open spring!) and smoothly
+    // crossfade the stage content with a token-guarded interruptible animator.
     if (wasOpen && willOpen) {
-        place(overlay, host, l);
-        [overlay showMode:targetMode];
-        overlay.thumb.alpha = 1.0;
-        overlay.thumb.transform = away;
-        overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
-        syncThumbPlate(overlay, l, YES);
-        [overlay syncQueueCanvas];
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            place(overlay, host, l);
+            [overlay showMode:targetMode];
+            if (!overlay.cover.image && picture) overlay.cover.image = picture;
+            overlay.thumb.alpha = 1.0;
+            overlay.thumb.transform = away;
+            overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
+            syncThumbPlate(overlay, l, YES);
+            placeTitleRow(l);
+            SGRPlayerReconcileArtworkVisibility(YES);
+            [overlay syncQueueCanvas];
+            [overlay layoutIfNeeded];
+            [CATransaction commit];
+        }];
         if (animated && !SGRReduceMotion()) {
-            overlay.stage.alpha = 0;
+            overlay.stage.alpha = 0.0;
             overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
-            [UIView animateWithDuration:kOverlaySwapDuration delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
-                overlay.stage.alpha = 1;
+            UIViewPropertyAnimator *swapAnim = [[UIViewPropertyAnimator alloc] initWithDuration:kOverlaySwapDuration curve:UIViewAnimationCurveEaseInOut animations:^{
+                overlay.stage.alpha = 1.0;
                 overlay.stage.transform = CGAffineTransformIdentity;
-            } completion:nil];
+            }];
+            swapAnim.interruptible = YES;
+            [sg_transitionAnimators addObject:swapAnim];
+            [swapAnim addCompletion:^(__unused UIViewAnimatingPosition pos) {
+                if (transitionGen != sg_transitionGen) return;
+                [sg_transitionAnimators removeAllObjects];
+                SGRPlayerApplyLayoutForCurrentMode(NO);
+            }];
+            [swapAnim startAnimation];
         } else {
-            overlay.stage.alpha = 1;
+            overlay.stage.alpha = 1.0;
             overlay.stage.transform = CGAffineTransformIdentity;
+            SGRPlayerApplyLayoutForCurrentMode(NO);
         }
         return;
     }
@@ -465,70 +664,31 @@ static void setOverlayMode(SGRPlayerOverlayMode targetMode, BOOL animated) {
             overlay.stage.alpha = 0;
             overlay.stage.transform = CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
             [overlay showMode:targetMode];
-            SGRPlayerCoverList().alpha = 0;
+            SGRPlayerReconcileArtworkVisibility(YES);
         }
         [overlay layoutIfNeeded];
         [CATransaction commit];
     }];
 
-    void (^move)(void) = ^{
-        if (canvasActive) {
-            overlay.thumb.transform = willOpen ? away : awayCompact;
-            overlay.thumb.alpha = willOpen ? 1.0 : 0.0;
-            overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
-            syncThumbPlate(overlay, l, YES);
-        } else {
-            overlay.thumb.alpha = 1.0;
-            overlay.thumb.transform = willOpen ? away : CGAffineTransformIdentity;
-            overlay.cover.layer.cornerRadius = thumbRadius(l, willOpen);
-            syncThumbPlate(overlay, l, willOpen);
-        }
-        placeTitleRow(l);
-        sg_floating.viewIfLoaded.alpha = 0;
-    };
     void (^show)(void) = ^{
         overlay.stage.alpha = willOpen ? 1 : 0;
         overlay.stage.transform = willOpen ? CGAffineTransformIdentity
                                            : CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
     };
-    void (^settled)(BOOL) = ^(BOOL finished) {
+    void (^settled)(BOOL) = ^(__unused BOOL finished) {
         if (transitionGen != sg_transitionGen) return;
         [sg_transitionAnimators removeAllObjects];
         sg_moving = NO;
         SGRPlayerSetHeaderTransitioning(NO);
-        UIView *info = sg_info.viewIfLoaded;
-        if (info) SGRPlayerLayoutHeaderRow(info, isAnyOverlayOpen());
-        if (sg_mode != SGRPlayerOverlayNone) {
-            overlay.stage.alpha = 1.0;
-            if (!CGAffineTransformIsIdentity(overlay.stage.transform)) {
-                overlay.stage.transform = CGAffineTransformIdentity;
-            }
-            [overlay syncQueueCanvas];
-            [overlay setNeedsLayout];
-            [overlay layoutIfNeeded];
-            return;
-        }
-        SGRPlayerCanvasRefreshVisibility();
-        if (SGRPlayerCanvasSuppressesStaticCover()) {
-            SGRPlayerSetCoverHiddenForCanvasImmediate(YES);
-        } else {
-            SGRPlayerSetCoverHiddenForCanvas(NO);
-        }
-        SGRPlayerCoverList().alpha = 1;
-        sg_snapshotCover = CGRectZero;
-        sg_snapshotHostSize = CGSizeZero;
-        overlay.thumb.alpha = 1.0;
-        [overlay removeFromSuperview];
+        SGRPlayerApplyLayoutForCurrentMode(NO);
     };
 
     if (!animated || SGRReduceMotion()) {
-        move();
-        show();
         settled(YES);
     } else if (willOpen) {
         // Coordinated open springs:
-        // 1) Shrink cover + shift title leading edge to thumb.maxX + 12pt immediately (0.38s spring).
-        // 2) Lift title row vertically with a 0.06s lead-in (0.44s spring) so the shrinking cover has
+        // 1) Shrink cover + shift title leading edge to thumb.maxX + 12pt immediately (0.46s spring).
+        // 2) Lift title row vertically with a 0.08s lead-in (0.50s spring) so the shrinking cover has
         //    already cleared x = 96pt before the title arrives beside it — zero overlap on any frame.
         sg_moving = YES;
         SGRPlayerSetHeaderTransitioning(YES);
@@ -721,27 +881,10 @@ static void suppressFloatingChips(UIView *view) {
     }
 }
 
-// A layout pass, a new track or a turn of the phone: the state is put back where it belongs without
-// animating, since the frames it is measured from have just changed.
+// A layout pass, a new track or a turn of the phone: delegates to the lightweight non-looping
+// reconciler pass (guarded against recursive layout loops and skipped while a mode spring runs).
 static void replace(void) {
-    UIView *host = sg_host;
-    if (!host || sg_moving) return;   // a pass in the middle of the transition would cut it short
-    SGRLyricsLayout l = layoutIn(host);
-    BOOL open = isAnyOverlayOpen();
-    if (open && !l.ok) return;
-    placeTitleRow(l);
-    suppressFloatingChips(sg_floating.viewIfLoaded);
-    if (!open) return;
-    SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
-    if (!overlay.superview) return;
-    place(overlay, host, l);
-    overlay.thumb.transform = thumbTransform(l);
-    overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
-    syncThumbPlate(overlay, l, YES);
-    [overlay syncQueueCanvas];
-    if (sg_mode == SGRPlayerOverlayLyrics) overlay.lyrics.frame = overlay.stage.bounds;
-    else if (sg_mode == SGRPlayerOverlayQueue) overlay.queueView.frame = overlay.stage.bounds;
-    SGRPlayerCoverList().alpha = 0;
+    reconcileLayoutForCurrentMode(NO);
 }
 
 #pragma mark - the units
@@ -755,32 +898,58 @@ static void replace(void) {
         sg_host = host;
         SGLog(@"redesign player: the lyrics have the player's view %.0fx%.0f", host.bounds.size.width, host.bounds.size.height);
     }
-    replace();
+    reconcileLayoutForCurrentMode(NO);
+    if (!sg_moving && !SGRPlayerIsTransitioning()) {
+        SGRPlayerReconcileControlsLayout();
+        SGRPlayerReconcileFooterLayout();
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host && host.bounds.size.height >= kLivingHeight) sg_host = host;
+    if (sg_moving && !isAnyOverlayOpen()) stopAllTransitionAnimators();
     SGKaraokeRefreshIfNeeded();
     SGRPlayerLyricsChanged();
     if (sg_mode == SGRPlayerOverlayLyrics) {
-        SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(((UIViewController *)self).viewIfLoaded, &kOverlayKey);
+        SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
         [overlay.lyrics refreshLyricsIfNeeded];
     }
+    SGRPlayerApplyLayoutForCurrentMode(NO);
 }
 
-// The bar morphs back out of a full size cover as the player closes, so the thumbnail is put away first.
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host && host.bounds.size.height >= kLivingHeight) sg_host = host;
+    SGRPlayerApplyLayoutForCurrentMode(NO);
+}
+
+// The bar morphs back out of a full size cover as the player closes, so the thumbnail is put away first
+// and any in-flight inline transition animator is cancelled cleanly before dismissal.
 - (void)viewWillDisappear:(BOOL)animated {
     SGRPlayerDismissLyricsTimingTray();
-    if (isAnyOverlayOpen()) setOverlayMode(SGRPlayerOverlayNone, NO);
+    if (isAnyOverlayOpen()) {
+        setOverlayMode(SGRPlayerOverlayNone, NO);
+    } else if (sg_moving) {
+        stopAllTransitionAnimators();
+        SGRPlayerApplyLayoutForCurrentMode(NO);
+    }
     %orig;
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    if (isAnyOverlayOpen()) setOverlayMode(SGRPlayerOverlayNone, NO);
+    if (isAnyOverlayOpen()) {
+        setOverlayMode(SGRPlayerOverlayNone, NO);
+    } else if (sg_moving) {
+        stopAllTransitionAnimators();
+    }
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     SGRPlayerLyricsOverlay *overlay = host ? objc_getAssociatedObject(host, &kOverlayKey) : nil;
     if (overlay.superview) [overlay removeFromSuperview];
+    SGRPlayerReconcileArtworkVisibility(NO);
 }
 %end
 
@@ -845,6 +1014,7 @@ static void replace(void) {
     NSUInteger gen = ++_generation;
     if (SGAppIsBackgrounded()) return;
     SGRPlayerLyricsChanged();
+    SGRPlayerApplyLayoutForCurrentMode(NO);
     if (sg_mode == SGRPlayerOverlayLyrics && sg_host) {
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
         [overlay.lyrics refreshLyricsIfNeeded];
@@ -855,6 +1025,7 @@ static void replace(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gen != self->_generation || SGAppIsBackgrounded()) return;
             SGRPlayerLyricsChanged();
+            SGRPlayerApplyLayoutForCurrentMode(NO);
         });
     }
 }
@@ -868,6 +1039,11 @@ static SGRPlayerLyricsWatcher *sg_watcher;
     %init;
     sg_watcher = [SGRPlayerLyricsWatcher new];
     SGAddPlayerStateObserver(sg_watcher);
+    sg_overlayTransitionToken = [NSObject new];
+    SGRObservePlayerTransition(sg_overlayTransitionToken, nil, ^(__unused id owner) {
+        // Reconcile after presentation completes OR after a cancelled swipe-to-dismiss returns to Now Playing.
+        SGRPlayerApplyLayoutForCurrentMode(NO);
+    });
     [NSNotificationCenter.defaultCenter addObserverForName:SGLyricsStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         SGRPlayerLyricsChanged();
     }];

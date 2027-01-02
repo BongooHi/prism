@@ -53,6 +53,9 @@ void SGRPlayerSetCoverHidden(BOOL hidden);
 // keeping the paging collection view interactive for swipe-to-skip and double-tap gestures.
 void SGRPlayerSetCoverHiddenForCanvas(BOOL hidden);
 void SGRPlayerSetCoverHiddenForCanvasImmediate(BOOL hidden);
+// Deterministically reconciles static cover visibility, bounds, transforms, and collection view alpha
+// for Full Now Playing (`inlineOpen == NO`) vs inline Lyrics/Queue (`inlineOpen == YES`).
+void SGRPlayerReconcileArtworkVisibility(BOOL inlineOpen);
 // Refreshes Now Playing Canvas visibility after inline Lyrics / Queue open or close.
 void SGRPlayerCanvasRefreshVisibility(void);
 // Re-aligns Now Playing Canvas & controls blur bounds when TrackInformationUnit lays out.
@@ -71,6 +74,11 @@ BOOL SGRPlayerLyricsAvailable(void);
 BOOL SGRPlayerLyricsOpen(void);
 // Whether the player is showing the inline Continue Playing queue.
 BOOL SGRPlayerQueueOpen(void);
+// YES while an inline Lyrics / Queue transition spring is actively in flight.
+BOOL SGRPlayerOverlayIsTransitioning(void);
+// Single authoritative, idempotent reconciler for Full Now Playing vs Inline Lyrics vs Inline Queue.
+// Stops/invalidates stale animators when `animated == YES` and enforces exact mode invariants.
+void SGRPlayerApplyLayoutForCurrentMode(BOOL animated);
 // Shows inline lyrics, or puts the cover back; does nothing when there are none to show.
 void SGRPlayerToggleLyrics(void);
 // Shows the inline Continue Playing queue on the same Now Playing screen, or puts the cover back.
@@ -98,7 +106,9 @@ void SGRPlayerPrepareHeaderTransition(UIView *host);
 void SGRPlayerSetHeaderTransitioning(BOOL moving);
 void SGRPlayerRefreshHeaderLayout(void);
 void SGRPlayerRefreshControlsLayout(void);
+void SGRPlayerReconcileControlsLayout(void);
 void SGRPlayerRefreshFooterLayout(void);
+void SGRPlayerReconcileFooterLayout(void);
 void SGRPlayerRefreshFooterTint(void);
 // Reads Spotify's real playback context name (playlist/album/artist) from the hidden header unit.
 NSString *SGRPlayerNativeContextTitle(void);
