@@ -299,7 +299,7 @@ static UIView *makeHairline(void) {
     [nc addObserver:self selector:@selector(handleStatsDidChange:) name:SGListeningStatsDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(handleFontDidChange:) name:SGAppFontDidChangeNotification object:nil];
 
-    [self reloadStatsShowingSpinner:YES];
+    [self reloadStatsShowingSpinner:YES flushActive:YES];
 }
 
 - (void)dealloc {
@@ -311,7 +311,7 @@ static UIView *makeHairline(void) {
     SGApplyTopScrollEdgeEffect(_scrollView);
     SGModPageDidAppear();
     if (_hasLoadedOnce) {
-        [self reloadStatsShowingSpinner:NO];
+        [self reloadStatsShowingSpinner:NO flushActive:YES];
     }
 }
 
@@ -650,7 +650,7 @@ static UIView *makeHairline(void) {
     }
 }
 
-- (void)reloadStatsShowingSpinner:(BOOL)showSpinner {
+- (void)reloadStatsShowingSpinner:(BOOL)showSpinner flushActive:(BOOL)flushActive {
     _loadGeneration++;
     NSUInteger gen = _loadGeneration;
     SGListeningStatsTimeframe tf = _timeframe;
@@ -659,9 +659,8 @@ static UIView *makeHairline(void) {
         [_spinner startAnimating];
     }
 
-    // Flush active playing track session so ongoing plays >= 30s appear immediately.
     __weak typeof(self) weakSelf = self;
-    SGListeningStatsFlushActiveSessionWithCompletion(^{
+    void (^runQuery)(void) = ^{
         [SGListeningStatsDB.shared fetchSummaryForTimeframe:tf completion:^(SGListeningStatsSummary *summary) {
             __strong typeof(weakSelf) s = weakSelf;
             if (!s || s->_loadGeneration != gen) return;
@@ -669,7 +668,14 @@ static UIView *makeHairline(void) {
             [s->_spinner stopAnimating];
             [s renderSummary:summary generation:gen];
         }];
-    });
+    };
+
+    if (flushActive) {
+        // Flush active playing track session so ongoing plays >= 30s appear immediately.
+        SGListeningStatsFlushActiveSessionWithCompletion(runQuery);
+    } else {
+        runQuery();
+    }
 }
 
 - (void)renderSummary:(SGListeningStatsSummary *)summary generation:(NSUInteger)generation {
@@ -755,7 +761,7 @@ static UIView *makeHairline(void) {
     NSInteger idx = sender.selectedSegmentIndex;
     if (idx < SGListeningStatsTimeframeToday || idx > SGListeningStatsTimeframeAllTime) return;
     _timeframe = (SGListeningStatsTimeframe)idx;
-    [self reloadStatsShowingSpinner:NO];
+    [self reloadStatsShowingSpinner:NO flushActive:YES];
 }
 
 - (void)confirmResetStats {
@@ -771,7 +777,7 @@ static UIView *makeHairline(void) {
         s->_resetButton.enabled = NO;
         SGListeningStatsResetAll(^(__unused BOOL ok) {
             SGPlayFeedback(SGFeedbackToggle);
-            [weakSelf reloadStatsShowingSpinner:NO];
+            [weakSelf reloadStatsShowingSpinner:NO flushActive:NO];
         });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
@@ -780,7 +786,8 @@ static UIView *makeHairline(void) {
 
 - (void)handleStatsDidChange:(__unused NSNotification *)note {
     if (self.view.window) {
-        [self reloadStatsShowingSpinner:NO];
+        // Query-only reload so a notification triggered by a flush never re-flushes into a loop.
+        [self reloadStatsShowingSpinner:NO flushActive:NO];
     }
 }
 
@@ -794,7 +801,7 @@ static UIView *makeHairline(void) {
         NSFontAttributeName: statsFont(12.5, UIFontWeightBold, NO),
         NSForegroundColorAttributeName: SGGreen(),
     } forState:UIControlStateSelected];
-    [self reloadStatsShowingSpinner:NO];
+    [self reloadStatsShowingSpinner:NO flushActive:NO];
 }
 
 @end

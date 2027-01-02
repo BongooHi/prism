@@ -557,6 +557,7 @@ static UIView *makeSheetHairline(void) {
 
 - (void)setWorking:(BOOL)working statusText:(NSString *)statusText {
     _working = working;
+    self.modalInPresentation = working;
     if (!self.isViewLoaded) return;
     _closeButton.enabled = !working;
     _categoriesCard.userInteractionEnabled = !working;

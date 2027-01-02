@@ -109,6 +109,7 @@ static int64_t extractDurationMs(SPTPlayerState *state, NSDictionary *metadata) 
     CFTimeInterval _segmentStartMediaTime;
     BOOL _sessionLogged;
     BOOL _sessionCompleted;
+    BOOL _lastPersistedCompleted;
     BOOL _repeatingTrack;
     double _lastObservedPositionSec;
     CFTimeInterval _lastStateMediaTime;
@@ -263,19 +264,21 @@ static int64_t extractDurationMs(SPTPlayerState *state, NSDictionary *metadata) 
     int64_t thresholdMs = validListenThresholdMs(_durationMs);
     if (_accumulatedMs < thresholdMs) return;
 
-    BOOL newlyCompleted = _sessionCompleted;
     if (!_sessionCompleted && _durationMs > 0) {
         int64_t posMs = (int64_t)llround(_lastObservedPositionSec * 1000.0);
         if (_accumulatedMs >= (int64_t)(_durationMs * 0.85) ||
             (posMs >= _durationMs - 4000 && _accumulatedMs >= thresholdMs)) {
             _sessionCompleted = YES;
-            newlyCompleted = YES;
         }
     }
 
-    // Avoid redundant writes if already logged with virtually identical duration and same completion state.
-    if (_sessionLogged && !flushDB && !newlyCompleted && (_accumulatedMs - _lastPersistedMs) < 5000) {
-        return;
+    BOOL newlyCompleted = _sessionCompleted && !_lastPersistedCompleted;
+
+    // Never enqueue a duplicate write if neither completion state nor listened duration progressed
+    // (even when flushDB == YES, preventing flush -> notification -> reload feedback loops).
+    if (_sessionLogged && !newlyCompleted) {
+        if (_accumulatedMs <= _lastPersistedMs) return;
+        if (!flushDB && (_accumulatedMs - _lastPersistedMs) < 5000) return;
     }
 
     SGListeningStatsRecord *rec = [SGListeningStatsRecord new];
@@ -292,6 +295,7 @@ static int64_t extractDurationMs(SPTPlayerState *state, NSDictionary *metadata) 
 
     _sessionLogged = YES;
     _lastPersistedMs = _accumulatedMs;
+    _lastPersistedCompleted = _sessionCompleted;
     [SGListeningStatsDB.shared enqueueRecord:rec flushImmediately:(flushDB || newlyCompleted)];
 }
 
@@ -315,6 +319,7 @@ static int64_t extractDurationMs(SPTPlayerState *state, NSDictionary *metadata) 
     _lastPersistedMs = 0;
     _sessionLogged = NO;
     _sessionCompleted = NO;
+    _lastPersistedCompleted = NO;
     _repeatingTrack = NO;
     _lastObservedPositionSec = 0.0;
     _lastStateMediaTime = 0.0;
@@ -367,6 +372,7 @@ static int64_t extractDurationMs(SPTPlayerState *state, NSDictionary *metadata) 
     _lastPersistedMs = 0;
     _sessionLogged = NO;
     _sessionCompleted = NO;
+    _lastPersistedCompleted = NO;
     _isAccumulating = NO;
     _segmentStartMediaTime = 0.0;
     _lastObservedPositionSec = statePositionSeconds(state);
@@ -490,6 +496,7 @@ static int64_t extractDurationMs(SPTPlayerState *state, NSDictionary *metadata) 
     _lastPersistedMs = 0;
     _sessionLogged = NO;
     _sessionCompleted = NO;
+    _lastPersistedCompleted = NO;
     if (wasPlaying) {
         _segmentStartMediaTime = CACurrentMediaTime();
         [self armCheckpointTimerIfNeeded];

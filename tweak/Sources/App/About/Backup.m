@@ -175,7 +175,7 @@ static NSUInteger countValidEmbeddedFiles(NSArray *files) {
     return count;
 }
 
-static NSUInteger restoreEmbeddedFiles(NSArray *files, NSString *destDir, BOOL clearExisting, BOOL refreshArtistHeaderCache) {
+static NSUInteger restoreEmbeddedFiles(NSArray *files, NSString *destDir, BOOL clearExisting, BOOL skipExisting, BOOL refreshArtistHeaderCache) {
     if (![files isKindOfClass:NSArray.class] || !destDir.length) return 0;
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -195,9 +195,10 @@ static NSUInteger restoreEmbeddedFiles(NSArray *files, NSString *destDir, BOOL c
         NSString *b64 = item[@"data"];
         if (![relFile isKindOfClass:NSString.class] || ![b64 isKindOfClass:NSString.class]) continue;
         if (!isSafeRelativePath(relFile)) continue;
+        NSString *dest = [destDir stringByAppendingPathComponent:relFile];
+        if (skipExisting && [fm fileExistsAtPath:dest]) continue;
         NSData *bytes = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (!bytes.length || bytes.length > kMaxHookFileBytes) continue;
-        NSString *dest = [destDir stringByAppendingPathComponent:relFile];
         [fm createDirectoryAtPath:dest.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
         if ([bytes writeToFile:dest options:NSDataWritingAtomic error:nil]) {
             restored++;
@@ -347,12 +348,13 @@ static NSUInteger applyLyricsOverridesOffMain(NSArray<NSDictionary *> *trackEntr
             [cache setTimingOffsetMs:offset forTrackURI:canon];
             if (prov.length || offset != 0) applied++;
         } else {
+            // Safe Merge: preserve existing local per-track overrides and timing offsets; only fill missing entries.
             BOOL touched = NO;
-            if (prov.length) {
+            if (prov.length && [cache providerOverrideForTrackURI:canon].length == 0) {
                 [cache setProviderOverride:prov forTrackURI:canon];
                 touched = YES;
             }
-            if (offset != 0) {
+            if (offset != 0 && [cache timingOffsetMsForTrackURI:canon] == 0) {
                 [cache setTimingOffsetMs:offset forTrackURI:canon];
                 touched = YES;
             }
@@ -362,15 +364,18 @@ static NSUInteger applyLyricsOverridesOffMain(NSArray<NSDictionary *> *trackEntr
 
     if (globalOffsetObj) {
         NSInteger gOff = MAX((NSInteger)-5000, MIN((NSInteger)5000, globalOffsetObj.integerValue));
-        if (overwrite || gOff != 0) {
+        if (overwrite) {
             SGLyricsSetGlobalTimingOffsetMs(gOff);
             if (gOff != 0) applied++;
+        } else if (gOff != 0 && SGLyricsGlobalTimingOffsetMs() == 0) {
+            SGLyricsSetGlobalTimingOffsetMs(gOff);
+            applied++;
         }
     }
 
     if ([localFiles isKindOfClass:NSArray.class] && localFiles.count > 0) {
         NSString *lyricsDir = [documentsDir() stringByAppendingPathComponent:@"Lyrics"];
-        applied += restoreEmbeddedFiles(localFiles, lyricsDir, overwrite, NO);
+        applied += restoreEmbeddedFiles(localFiles, lyricsDir, overwrite, !overwrite, NO);
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -644,10 +649,11 @@ void SGExportSettings(void) {
     // then gather Settings, Lyrics Overrides/Offsets, and Artist Headers counts on a utility queue.
     SGListeningStatsFetchBackupCount(^(NSUInteger playCount, int64_t totalListenedMs) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            // Category 1: Prism Settings
+            // Category 1: Prism Settings (exclude global lyrics timing offset, which lives under Lyrics Overrides & Offsets)
             NSDictionary *defaults = storedDefaults();
             __block NSUInteger settingsCount = 0;
             [defaults enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, __unused BOOL *stop) {
+                if ([key isEqualToString:SGKeyLyricsGlobalTimingOffsetMs]) return;
                 if (isSetting(key) && [NSJSONSerialization isValidJSONObject:@[value]]) settingsCount++;
             }];
 
@@ -730,6 +736,7 @@ void SGExportSettings(void) {
                 if (selectedMask & SGBackupCategorySettings) {
                     NSMutableDictionary *settings = [NSMutableDictionary dictionary];
                     [storedDefaults() enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, __unused BOOL *stop) {
+                        if ([key isEqualToString:SGKeyLyricsGlobalTimingOffsetMs]) return;
                         if (isSetting(key) && [NSJSONSerialization isValidJSONObject:@[value]]) settings[key] = value;
                     }];
                     payload[@"settings"] = settings;
@@ -937,6 +944,15 @@ static SGParsedBackupBundle *parseBackupBundleOffMain(NSData *data) {
             bundle.localLyricsFiles = lyricsObj[@"localLyricsFiles"];
         }
     }
+    if (bundle.normalizedSettings[SGKeyLyricsGlobalTimingOffsetMs]) {
+        id legacyOffset = bundle.normalizedSettings[SGKeyLyricsGlobalTimingOffsetMs];
+        if (!bundle.lyricsGlobalOffsetMs && [legacyOffset isKindOfClass:NSNumber.class]) {
+            bundle.lyricsGlobalOffsetMs = (NSNumber *)legacyOffset;
+        }
+        NSMutableDictionary<NSString *, id> *trimmed = [bundle.normalizedSettings mutableCopy];
+        [trimmed removeObjectForKey:SGKeyLyricsGlobalTimingOffsetMs];
+        bundle.normalizedSettings = trimmed;
+    }
     if (!bundle.localLyricsFiles.count && hooks) {
         NSDictionary *legacyLyrics = [hooks[@"customLyrics"] isKindOfClass:NSDictionary.class] ? hooks[@"customLyrics"] : nil;
         if ([legacyLyrics[@"files"] isKindOfClass:NSArray.class]) {
@@ -1081,7 +1097,7 @@ static void executeSelectiveImport(SGParsedBackupBundle *bundle,
 
         // 3. Custom Artist Headers
         if ((selectedMask & SGBackupCategoryArtistHeaders) && bundle.artistHeaderFiles.count > 0) {
-            NSUInteger restoredHeaders = restoreEmbeddedFiles(bundle.artistHeaderFiles, SGArtistHeadersDirectory(), NO, YES);
+            NSUInteger restoredHeaders = restoreEmbeddedFiles(bundle.artistHeaderFiles, SGArtistHeadersDirectory(), NO, NO, YES);
             [summaryLines addObject:[NSString stringWithFormat:@"• %lu custom artist %@",
                 (unsigned long)restoredHeaders, restoredHeaders == 1 ? @"header" : @"headers"]];
             SGLog(@"import: restored %lu custom artist headers", (unsigned long)restoredHeaders);
